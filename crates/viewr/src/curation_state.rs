@@ -84,6 +84,7 @@ mod key {
     pub(super) const RESTORED_FILES: &str = "Restored {files}";
     pub(super) const NOTHING_RESTORED: &str = "Nothing restored";
     pub(super) const REOPEN_FOLDER: &str = "reopen the source folder to refresh its view";
+    pub(super) const RESTORED_OUTSIDE_VIEW: &str = "{restored}; {reopen}";
     pub(super) const CAN_RETRY: &str = "{files} can retry with U";
     pub(super) const NEEDS_RESOLUTION_ONE: &str =
         "{files} needs the blocking condition resolved, then U can retry";
@@ -142,6 +143,7 @@ mod key {
         RESTORED_FILES,
         NOTHING_RESTORED,
         REOPEN_FOLDER,
+        RESTORED_OUTSIDE_VIEW,
         CAN_RETRY,
         NEEDS_RESOLUTION_ONE,
         NEEDS_RESOLUTION_MANY,
@@ -320,6 +322,20 @@ fn files_sentence(language: Language, source: &'static str, files: &str) -> Stri
 /// Substitute a translated count phrase into a translated sentence.
 fn with_files(language: Language, source: &'static str, count: usize) -> String {
     files_sentence(language, source, &file_count(language, count))
+}
+
+/// Join a restored-count clause to the reopen reminder once.
+///
+/// Each language owns the punctuation between the two already translated
+/// halves. Inserted text is not scanned again.
+fn restored_outside_view(language: Language, restored: &str, reopen: &str) -> String {
+    const _: () = crate::locale::assert_cataloged(key::RESTORED_OUTSIDE_VIEW);
+    language
+        .fill(
+            key::RESTORED_OUTSIDE_VIEW,
+            &[("restored", restored), ("reopen", reopen)],
+        )
+        .into_string()
 }
 
 /// Source-bound destructive action that failed before or during mutation.
@@ -523,7 +539,11 @@ pub(crate) fn restore_result_message(language: Language, counts: RestoreOutcomeC
         if active_playlist {
             return restored_clause;
         }
-        return format!("{restored_clause}; {}", language.text(key::REOPEN_FOLDER));
+        return restored_outside_view(
+            language,
+            &restored_clause,
+            language.text(key::REOPEN_FOLDER),
+        );
     }
     if restored == 0 && failure_total == 1 {
         return first_failure.map_or_else(
@@ -1205,6 +1225,45 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn restore_outside_view_fills_each_half_once() {
+        let counts = RestoreOutcomeCounts {
+            restored: 2,
+            retry_now: 0,
+            resolve_then_retry: 0,
+            manual_review: 0,
+            terminal: 0,
+            first_failure: None,
+            active_playlist: false,
+        };
+        assert_eq!(
+            restore_result_message(EN, counts),
+            "Restored 2 files; reopen the source folder to refresh its view"
+        );
+        assert_eq!(
+            restore_result_message(Language::Spanish, counts),
+            "Se restauraron 2 archivos; vuelva a abrir la carpeta de origen para actualizar su vista"
+        );
+        assert_eq!(
+            restore_result_message(Language::French, counts),
+            "2 fichiers restauré(s) ; rouvrez le dossier source pour actualiser son affichage"
+        );
+        assert_eq!(
+            restore_result_message(Language::German, counts),
+            "2 Dateien wiederhergestellt; öffnen Sie den Quellordner erneut, um die Ansicht zu aktualisieren"
+        );
+        assert_eq!(
+            restored_outside_view(EN, "keep {reopen}", "keep {restored}"),
+            "keep {reopen}; keep {restored}"
+        );
+        let pseudo = restore_result_message(Language::Pseudo, counts);
+        assert!(pseudo.contains('2'));
+        assert!(pseudo.contains("reopen the source folder to refresh its view"));
+        assert!(pseudo.contains(crate::locale::PSEUDO_MARKS.0));
+        assert!(!pseudo.contains("{restored}"));
+        assert!(!pseudo.contains("{reopen}"));
     }
 
     #[test]

@@ -1510,6 +1510,12 @@ const MESSAGES: &[Message] = &[
         german: "öffnen Sie den Quellordner erneut, um die Ansicht zu aktualisieren",
     },
     Message {
+        english: "{restored}; {reopen}",
+        spanish: "{restored}; {reopen}",
+        french: "{restored} ; {reopen}",
+        german: "{restored}; {reopen}",
+    },
+    Message {
         english: "{files} can retry with U",
         spanish: "{files} se pueden reintentar con U",
         french: "{files} peuvent être réessayés avec U",

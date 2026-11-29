@@ -106,6 +106,9 @@ and organized by user-visible concern.
 - An open-status heading fills its file name once. A brace inside that name
   stays literal. English stays Opening night.png. German puts the file name
   first.
+- Dock section labels use cataloged display text. English stays TOOLS, SPOT
+  HEAL, and FOLDER PREVIEWS. The sentence-case names used by menus stay
+  unchanged.
 
 ## 0.7.9 - 2026-11-27
 

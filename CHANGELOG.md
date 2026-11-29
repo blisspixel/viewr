@@ -109,6 +109,11 @@ and organized by user-visible concern.
 - Dock section labels use cataloged display text. English stays TOOLS, SPOT
   HEAL, and FOLDER PREVIEWS. The sentence-case names used by menus stay
   unchanged.
+- A clean restore outside the open folder fills its sentence once. The
+  restored-count clause and the reopen reminder are inserted once. A brace
+  inside either half stays literal. English stays Restored 2 files; reopen
+  the source folder to refresh its view. French keeps a space before the
+  semicolon. Mixed restore results still join a variable clause list.
 
 ## 0.7.9 - 2026-11-27
 

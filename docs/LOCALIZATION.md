@@ -232,6 +232,11 @@ of by review:
   `chrome::dock_panel_headings_follow_the_selected_language` proves a dock
   section label. The catalog owns the display case. English stays TOOLS,
   SPOT HEAL, and FOLDER PREVIEWS.
+  `curation_state::restore_outside_view_fills_each_half_once` proves a clean
+  restore outside the open folder. The restored-count clause and the reopen
+  reminder are inserted once. A brace inside either half stays literal.
+  English stays Restored 2 files; reopen the source folder to refresh its
+  view. French keeps a space before the semicolon.
 
 A user-visible sentence has exactly one owner. The empty-state card and the top
 status line share `shortcuts::open_status`, and a test asserts they agree in

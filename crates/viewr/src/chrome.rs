@@ -30,6 +30,9 @@ const EXPAND_TOOLS: &str = "Expand tools panel";
 const COLLAPSE_FOLDER: &str = "Collapse folder previews";
 const EXPAND_FOLDER: &str = "Expand folder previews";
 const COPY_TOOLS: &str = "Tools";
+const COPY_TOOLS_HEADING: &str = "TOOLS";
+const COPY_SPOT_HEAL_HEADING: &str = "SPOT HEAL";
+const COPY_FOLDER_PREVIEWS_HEADING: &str = "FOLDER PREVIEWS";
 const COPY_IMAGE_INFORMATION: &str = "Image Information";
 const COPY_LEFT: &str = "Left";
 const COPY_RIGHT: &str = "Right";
@@ -96,6 +99,9 @@ const CHROME_COPY: &[&str] = &[
     COLLAPSE_FOLDER,
     EXPAND_FOLDER,
     COPY_TOOLS,
+    COPY_TOOLS_HEADING,
+    COPY_SPOT_HEAL_HEADING,
+    COPY_FOLDER_PREVIEWS_HEADING,
     COPY_IMAGE_INFORMATION,
     COPY_LEFT,
     COPY_RIGHT,
@@ -150,6 +156,24 @@ const CHROME_COPY: &[&str] = &[
     COPY_RATING_UNREADABLE,
     COPY_RATING_UNSUPPORTED,
 ];
+
+/// Dock section label. The catalog owns the display case.
+pub(crate) fn tools_panel_heading(language: Language) -> &'static str {
+    const _: () = crate::locale::assert_cataloged(COPY_TOOLS_HEADING);
+    language.text(COPY_TOOLS_HEADING)
+}
+
+/// Dock section label. The catalog owns the display case.
+pub(crate) fn spot_heal_panel_heading(language: Language) -> &'static str {
+    const _: () = crate::locale::assert_cataloged(COPY_SPOT_HEAL_HEADING);
+    language.text(COPY_SPOT_HEAL_HEADING)
+}
+
+/// Dock section label. The catalog owns the display case.
+pub(crate) fn folder_previews_heading(language: Language) -> &'static str {
+    const _: () = crate::locale::assert_cataloged(COPY_FOLDER_PREVIEWS_HEADING);
+    language.text(COPY_FOLDER_PREVIEWS_HEADING)
+}
 
 fn panel_side_label(language: Language, panel: &str, side: &'static str) -> String {
     const _: () = crate::locale::assert_cataloged(COPY_PANEL_SIDE);
@@ -1352,6 +1376,46 @@ mod tests {
     /// Assertions state the English copy, so the projection is built with it.
     const EN: Language = Language::English;
     const TRANSLATED: [Language; 3] = [Language::Spanish, Language::French, Language::German];
+
+    #[test]
+    fn dock_panel_headings_follow_the_selected_language() {
+        assert_eq!(super::tools_panel_heading(EN), "TOOLS");
+        assert_eq!(super::spot_heal_panel_heading(EN), "SPOT HEAL");
+        assert_eq!(super::folder_previews_heading(EN), "FOLDER PREVIEWS");
+        assert_eq!(
+            super::tools_panel_heading(Language::Spanish),
+            "HERRAMIENTAS"
+        );
+        assert_eq!(
+            super::spot_heal_panel_heading(Language::Spanish),
+            "CORRECCIÓN PUNTUAL"
+        );
+        assert_eq!(
+            super::folder_previews_heading(Language::Spanish),
+            "VISTAS PREVIAS DE CARPETA"
+        );
+        assert_eq!(super::tools_panel_heading(Language::French), "OUTILS");
+        assert_eq!(
+            super::spot_heal_panel_heading(Language::French),
+            "CORRECTION PONCTUELLE"
+        );
+        assert_eq!(
+            super::folder_previews_heading(Language::French),
+            "APERÇUS DU DOSSIER"
+        );
+        assert_eq!(super::tools_panel_heading(Language::German), "WERKZEUGE");
+        assert_eq!(
+            super::spot_heal_panel_heading(Language::German),
+            "BEREICHSREPARATUR"
+        );
+        assert_eq!(
+            super::folder_previews_heading(Language::German),
+            "ORDNERVORSCHAUEN"
+        );
+        let pseudo = super::folder_previews_heading(Language::Pseudo);
+        assert!(pseudo.contains("FOLDER PREVIEWS"));
+        assert!(pseudo.contains(crate::locale::PSEUDO_MARKS.0));
+    }
 
     /// Every string this projection can show has all four languages.
     #[test]

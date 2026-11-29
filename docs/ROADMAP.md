@@ -974,9 +974,9 @@ Make viewing excellent, not merely functional.
   its sentence once. A rating value fills its phrase once. An edit failure
   fills its sentence once. A Trash or delete failure fills its sentence once.
   A permanent-delete sentence fills its privacy-safe file name once. An
-  open-status heading fills its file name once. Other composed status lines
-  are still migrated one seam at a time, each with the coverage test in
-  `docs/LOCALIZATION.md`.
+  open-status heading fills its file name once. A dock section label uses its
+  cataloged display text. Other composed status lines are still migrated one
+  seam at a time, each with the coverage test in `docs/LOCALIZATION.md`.
 
 Definition of done: viewing feels polished and obvious, the default image
 background follows the operating system live, persistent chrome stays compact and

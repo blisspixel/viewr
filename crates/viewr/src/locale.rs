@@ -896,6 +896,12 @@ const MESSAGES: &[Message] = &[
         german: "Bereichsreparatur",
     },
     Message {
+        english: "SPOT HEAL",
+        spanish: "CORRECCIÓN PUNTUAL",
+        french: "CORRECTION PONCTUELLE",
+        german: "BEREICHSREPARATUR",
+    },
+    Message {
         english: "Finish Spot Heal",
         spanish: "Finalizar corrección puntual",
         french: "Terminer la correction ponctuelle",
@@ -996,6 +1002,12 @@ const MESSAGES: &[Message] = &[
         spanish: "Vistas previas de carpeta",
         french: "Aperçus du dossier",
         german: "Ordnervorschauen",
+    },
+    Message {
+        english: "FOLDER PREVIEWS",
+        spanish: "VISTAS PREVIAS DE CARPETA",
+        french: "APERÇUS DU DOSSIER",
+        german: "ORDNERVORSCHAUEN",
     },
     Message {
         english: "System",

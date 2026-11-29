@@ -6,7 +6,8 @@
 
 use crate::chrome::{
     ChromeControl, ChromeInput, ChromeViewModel, DisclosureDirection, DisclosureView, DockInput,
-    PanelKind, PositionedPanel, ToolControlView,
+    PanelKind, PositionedPanel, ToolControlView, folder_previews_heading, spot_heal_panel_heading,
+    tools_panel_heading,
 };
 pub use crate::chrome::{
     ChromeLayout, DockSide, DockState, FILMSTRIP_PANEL_HEIGHT, FILMSTRIP_RAIL_HEIGHT,
@@ -4916,7 +4917,7 @@ fn render_tools_panel(
 
                 if chrome.dock.tools.state == DockState::Expanded {
                     ui.label(
-                        RichText::new(frame.text(tr!("Tools")).to_uppercase())
+                        RichText::new(tools_panel_heading(frame.language))
                             .size(10.0)
                             .color(colors.muted)
                             .strong(),
@@ -5176,7 +5177,7 @@ fn render_heal_panel(
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(frame.text(tr!("Spot Heal")).to_uppercase())
+                    RichText::new(spot_heal_panel_heading(frame.language))
                         .size(11.0)
                         .color(colors.accent)
                         .strong(),
@@ -5418,7 +5419,7 @@ fn render_filmstrip(
                                 actions.push(UiAction::ToggleFilmstripPanelExpansion);
                             }
                             ui.label(
-                                RichText::new(frame.text(tr!("Folder Previews")).to_uppercase())
+                                RichText::new(folder_previews_heading(frame.language))
                                     .size(10.0)
                                     .color(colors.muted)
                                     .strong(),

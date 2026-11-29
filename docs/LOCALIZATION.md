@@ -229,6 +229,9 @@ of by review:
   `shortcuts::open_heading_fills_the_subject_once` proves an open-status
   heading. The file name is inserted once. A brace inside that name stays
   literal. English stays Opening night.png. German puts the file name first.
+  `chrome::dock_panel_headings_follow_the_selected_language` proves a dock
+  section label. The catalog owns the display case. English stays TOOLS,
+  SPOT HEAL, and FOLDER PREVIEWS.
 
 A user-visible sentence has exactly one owner. The empty-state card and the top
 status line share `shortcuts::open_status`, and a test asserts they agree in

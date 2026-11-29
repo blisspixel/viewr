@@ -1516,6 +1516,12 @@ const MESSAGES: &[Message] = &[
         german: "{restored}; {reopen}",
     },
     Message {
+        english: "; ",
+        spanish: "; ",
+        french: " ; ",
+        german: "; ",
+    },
+    Message {
         english: "{files} can retry with U",
         spanish: "{files} se pueden reintentar con U",
         french: "{files} peuvent être réessayés avec U",

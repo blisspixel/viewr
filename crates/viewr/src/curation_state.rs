@@ -85,6 +85,7 @@ mod key {
     pub(super) const NOTHING_RESTORED: &str = "Nothing restored";
     pub(super) const REOPEN_FOLDER: &str = "reopen the source folder to refresh its view";
     pub(super) const RESTORED_OUTSIDE_VIEW: &str = "{restored}; {reopen}";
+    pub(super) const RESTORE_CLAUSE_SEPARATOR: &str = "; ";
     pub(super) const CAN_RETRY: &str = "{files} can retry with U";
     pub(super) const NEEDS_RESOLUTION_ONE: &str =
         "{files} needs the blocking condition resolved, then U can retry";
@@ -144,6 +145,7 @@ mod key {
         NOTHING_RESTORED,
         REOPEN_FOLDER,
         RESTORED_OUTSIDE_VIEW,
+        RESTORE_CLAUSE_SEPARATOR,
         CAN_RETRY,
         NEEDS_RESOLUTION_ONE,
         NEEDS_RESOLUTION_MANY,
@@ -336,6 +338,18 @@ fn restored_outside_view(language: Language, restored: &str, reopen: &str) -> St
             &[("restored", restored), ("reopen", reopen)],
         )
         .into_string()
+}
+
+/// Join mixed restore clauses with the catalog separator and a final period.
+///
+/// The period stays here. None of the four languages puts a space before it.
+/// Clause text is not scanned again.
+fn join_restore_clauses(language: Language, clauses: &[String]) -> String {
+    const _: () = crate::locale::assert_cataloged(key::RESTORE_CLAUSE_SEPARATOR);
+    format!(
+        "{}.",
+        clauses.join(language.text(key::RESTORE_CLAUSE_SEPARATOR))
+    )
 }
 
 /// Source-bound destructive action that failed before or during mutation.
@@ -587,7 +601,7 @@ pub(crate) fn restore_result_message(language: Language, counts: RestoreOutcomeC
     if !active_playlist && restored > 0 {
         clauses.push(language.text(key::REOPEN_FOLDER).to_owned());
     }
-    format!("{}.", clauses.join("; "))
+    join_restore_clauses(language, &clauses)
 }
 
 #[cfg(test)]
@@ -1264,6 +1278,45 @@ mod tests {
         assert!(pseudo.contains(crate::locale::PSEUDO_MARKS.0));
         assert!(!pseudo.contains("{restored}"));
         assert!(!pseudo.contains("{reopen}"));
+    }
+
+    #[test]
+    fn restore_clauses_join_with_the_catalog_separator() {
+        let counts = RestoreOutcomeCounts {
+            restored: 0,
+            retry_now: 0,
+            resolve_then_retry: 0,
+            manual_review: 1,
+            terminal: 1,
+            first_failure: Some(TrashRestoreError::AmbiguousReceipt),
+            active_playlist: true,
+        };
+        assert_eq!(
+            restore_result_message(EN, counts),
+            "Nothing restored; 1 file requires system Trash review; 1 file is no longer available for in-app restore."
+        );
+        assert_eq!(
+            restore_result_message(Language::Spanish, counts),
+            "No se restauró nada; 1 archivo requiere revisión en la papelera del sistema; 1 archivo ya no está disponible para restaurar dentro de la aplicación."
+        );
+        assert_eq!(
+            restore_result_message(Language::French, counts),
+            "Rien n\u{2019}a été restauré ; 1 fichier nécessite une vérification dans la corbeille du système ; 1 fichier n\u{2019}est plus disponible pour une restauration dans l\u{2019}application."
+        );
+        assert_eq!(
+            restore_result_message(Language::German, counts),
+            "Nichts wiederhergestellt; 1 Datei erfordert eine Prüfung im Papierkorb des Systems; 1 Datei steht für die Wiederherstellung in der App nicht mehr zur Verfügung."
+        );
+        assert_eq!(
+            join_restore_clauses(EN, &["keep {left}".to_owned(), "keep ; ".to_owned()]),
+            "keep {left}; keep ; ."
+        );
+        let pseudo = restore_result_message(Language::Pseudo, counts);
+        let (open, close) = crate::locale::PSEUDO_MARKS;
+        assert!(pseudo.contains(&format!("{open}; {close}")));
+        assert!(pseudo.contains('1'));
+        assert!(pseudo.ends_with('.'));
+        assert!(!pseudo.contains("{files}"));
     }
 
     #[test]

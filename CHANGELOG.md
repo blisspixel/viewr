@@ -113,7 +113,11 @@ and organized by user-visible concern.
   restored-count clause and the reopen reminder are inserted once. A brace
   inside either half stays literal. English stays Restored 2 files; reopen
   the source folder to refresh its view. French keeps a space before the
-  semicolon. Mixed restore results still join a variable clause list.
+  semicolon.
+- A mixed restore summary joins its clauses with one catalog separator and
+  keeps the final period. English stays Nothing restored; 1 file requires
+  system Trash review; 1 file is no longer available for in-app restore.
+  French keeps a space before each semicolon.
 
 ## 0.7.9 - 2026-11-27
 

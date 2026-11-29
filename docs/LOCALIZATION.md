@@ -237,6 +237,12 @@ of by review:
   reminder are inserted once. A brace inside either half stays literal.
   English stays Restored 2 files; reopen the source folder to refresh its
   view. French keeps a space before the semicolon.
+  `curation_state::restore_clauses_join_with_the_catalog_separator` proves a
+  mixed restore summary. The clauses join with one catalog separator, and
+  the final period stays. A brace inside a clause stays literal. English
+  stays Nothing restored; 1 file requires system Trash review; 1 file is no
+  longer available for in-app restore. French keeps a space before each
+  semicolon.
 
 A user-visible sentence has exactly one owner. The empty-state card and the top
 status line share `shortcuts::open_status`, and a test asserts they agree in

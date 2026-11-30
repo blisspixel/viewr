@@ -5750,6 +5750,14 @@ fn crop_ratio_menu_label(frame: &UiFrameOwned) -> String {
         .into_string()
 }
 
+fn custom_ratio_width_mark(language: Language) -> &'static str {
+    language.text(tr!("W"))
+}
+
+fn custom_ratio_height_mark(language: Language) -> &'static str {
+    language.text(tr!(":  H"))
+}
+
 fn crop_ratio_picker(ui: &mut egui::Ui, frame: &UiFrameOwned, actions: &mut Vec<UiAction>) {
     let colors = chrome_colors(ui);
     let label = crop_ratio_menu_label(frame);
@@ -5823,7 +5831,7 @@ fn crop_ratio_picker(ui: &mut egui::Ui, frame: &UiFrameOwned, actions: &mut Vec<
         );
         let (mut custom_width, mut custom_height) = frame.custom_crop_ratio;
         ui.horizontal(|ui| {
-            ui.label("W");
+            ui.label(custom_ratio_width_mark(frame.language));
             let width_changed = ui
                 .add(
                     egui::DragValue::new(&mut custom_width)
@@ -5832,7 +5840,7 @@ fn crop_ratio_picker(ui: &mut egui::Ui, frame: &UiFrameOwned, actions: &mut Vec<
                 )
                 .on_hover_text(frame.text(tr!("Custom ratio width")))
                 .changed();
-            ui.label(":  H");
+            ui.label(custom_ratio_height_mark(frame.language));
             let height_changed = ui
                 .add(
                     egui::DragValue::new(&mut custom_height)
@@ -12240,6 +12248,25 @@ mod tests {
             super::crop_ratio_menu_label(&frame),
             "Seitenverhältnis: 3:2"
         );
+    }
+
+    #[test]
+    fn custom_ratio_marks_follow_the_language() {
+        assert_eq!(super::custom_ratio_width_mark(Language::English), "W");
+        assert_eq!(super::custom_ratio_width_mark(Language::Spanish), "An");
+        assert_eq!(super::custom_ratio_width_mark(Language::French), "L");
+        assert_eq!(super::custom_ratio_width_mark(Language::German), "B");
+        assert_eq!(super::custom_ratio_height_mark(Language::English), ":  H");
+        assert_eq!(super::custom_ratio_height_mark(Language::Spanish), ":  Al");
+        assert_eq!(super::custom_ratio_height_mark(Language::French), " :  H");
+        assert_eq!(super::custom_ratio_height_mark(Language::German), ":  H");
+        let width = super::custom_ratio_width_mark(Language::Pseudo);
+        let height = super::custom_ratio_height_mark(Language::Pseudo);
+        assert!(width.contains('W'));
+        assert!(width.contains(crate::locale::PSEUDO_MARKS.0));
+        assert!(height.contains('H'));
+        assert!(height.contains(crate::locale::PSEUDO_MARKS.0));
+        assert!(!height.contains("Al"));
     }
 
     #[test]

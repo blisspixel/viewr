@@ -4321,6 +4321,18 @@ const MESSAGES: &[Message] = &[
         german: "Höhe des eigenen Seitenverhältnisses",
     },
     Message {
+        english: "W",
+        spanish: "An",
+        french: "L",
+        german: "B",
+    },
+    Message {
+        english: ":  H",
+        spanish: ":  Al",
+        french: " :  H",
+        german: ":  H",
+    },
+    Message {
         english: "Use",
         spanish: "Usar",
         french: "Utiliser",

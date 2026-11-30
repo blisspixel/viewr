@@ -265,6 +265,23 @@ pub(crate) fn format_shortcut_keys(keys: &str, primary: &str) -> String {
     keys.replace("{primary}", primary)
 }
 
+const SHORTCUT_ROW: &str = "{keys}  {action}";
+
+/// About row joining a formatted key chord to its cataloged action.
+///
+/// The two spaces stay in every language. They are the gap between the chord
+/// and the action, not sentence punctuation. A brace in the chord stays literal.
+#[must_use]
+pub(crate) fn shortcut_row(language: Language, keys: &str, action: &'static str) -> String {
+    const _: () = crate::locale::assert_cataloged(SHORTCUT_ROW);
+    language
+        .fill(
+            SHORTCUT_ROW,
+            &[("keys", keys), ("action", language.text(action))],
+        )
+        .into_string()
+}
+
 /// Empty, opening, or failed-open copy for the startup card.
 ///
 /// The file name is substituted after translation so a language can place the
@@ -405,6 +422,7 @@ mod tests {
             FAILED_UNNAMED_HEADING,
             RETRY_HEADING,
             RETRY_UNNAMED_HEADING,
+            SHORTCUT_ROW,
         ];
         for group in ABOUT_SHORTCUT_GROUPS {
             visible.push(group.heading);
@@ -527,6 +545,36 @@ mod tests {
                 .iter()
                 .any(|line| line == "F1 / ? Keyboard shortcuts")
         );
+    }
+
+    #[test]
+    fn about_shortcut_row_fills_the_action_once() {
+        assert_eq!(
+            shortcut_row(Language::English, "F5", "Reload file"),
+            "F5  Reload file"
+        );
+        assert_eq!(
+            shortcut_row(Language::Spanish, "F5", "Reload file"),
+            "F5  Volver a cargar el archivo"
+        );
+        assert_eq!(
+            shortcut_row(Language::French, "[ / ]", "Previous / next page or frame"),
+            "[ / ]  Page ou trame précédente / suivante"
+        );
+        assert_eq!(
+            shortcut_row(Language::German, "F5", "Reload file"),
+            "F5  Datei neu laden"
+        );
+        assert_eq!(
+            shortcut_row(Language::English, "keep {action}", "Reload file"),
+            "keep {action}  Reload file"
+        );
+        let pseudo = shortcut_row(Language::Pseudo, "F5", "Reload file");
+        assert!(pseudo.contains("F5"));
+        assert!(pseudo.contains("Reload file"));
+        assert!(pseudo.contains(crate::locale::PSEUDO_MARKS.0));
+        assert!(!pseudo.contains("{keys}"));
+        assert!(!pseudo.contains("{action}"));
     }
 
     #[test]

@@ -979,8 +979,9 @@ Make viewing excellent, not merely functional.
   sentence once. A mixed restore summary joins its clauses with one catalog
   separator. An About shortcut row joins its key chord to the cataloged
   action once. Image Information joins a camera make to its model once.
-  Other composed status lines are still migrated one seam at a time, each
-  with the coverage test in `docs/LOCALIZATION.md`.
+  Capture settings join with one catalog separator. Other composed status
+  lines are still migrated one seam at a time, each with the coverage test
+  in `docs/LOCALIZATION.md`.
 
 Definition of done: viewing feels polished and obvious, the default image
 background follows the operating system live, persistent chrome stays compact and

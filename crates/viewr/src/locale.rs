@@ -3607,6 +3607,12 @@ const MESSAGES: &[Message] = &[
         german: "{megapixels} MP · {aspect}",
     },
     Message {
+        english: " · ",
+        spanish: " · ",
+        french: " · ",
+        german: " · ",
+    },
+    Message {
         english: "{count} B",
         spanish: "{count} B",
         french: "{count} B",

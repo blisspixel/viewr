@@ -1286,6 +1286,18 @@ pub(crate) fn megapixel_aspect_label(language: Language, megapixels: f64, aspect
         .into_string()
 }
 
+const CAPTURE_SETTINGS_SEPARATOR: &str = " · ";
+
+/// Join already localized capture settings with the catalog separator.
+///
+/// The middle dot and its spaces stay in every language, matching the other
+/// Image Information joins. Setting text is not scanned again.
+#[must_use]
+pub(crate) fn join_capture_settings(language: Language, parts: &[&str]) -> String {
+    const _: () = crate::locale::assert_cataloged(CAPTURE_SETTINGS_SEPARATOR);
+    parts.join(language.text(CAPTURE_SETTINGS_SEPARATOR))
+}
+
 fn format_label(format: image::ImageFormat) -> String {
     match format {
         image::ImageFormat::Jpeg => "JPEG",
@@ -1655,6 +1667,35 @@ mod tests {
         let pseudo = megapixel_aspect_label(Language::Pseudo, 24.0, "keep {brace}");
         assert!(pseudo.contains("keep {brace}"));
         assert!(pseudo.contains(crate::locale::PSEUDO_MARKS.0));
+    }
+
+    #[test]
+    fn capture_settings_join_with_the_catalog_separator() {
+        let parts = ["1/125 s", "f/2.8", "ISO 400", "50.0 mm"];
+        let expected = "1/125 s · f/2.8 · ISO 400 · 50.0 mm";
+        for language in [
+            Language::English,
+            Language::Spanish,
+            Language::French,
+            Language::German,
+        ] {
+            assert_eq!(join_capture_settings(language, &parts), expected);
+        }
+        assert_eq!(
+            join_capture_settings(Language::English, &["ISO 400"]),
+            "ISO 400"
+        );
+        assert_eq!(join_capture_settings(Language::English, &[]), "");
+        assert_eq!(
+            join_capture_settings(Language::English, &["keep · ", "keep {dot}"]),
+            "keep ·  · keep {dot}"
+        );
+        let pseudo = join_capture_settings(Language::Pseudo, &["1/125 s", "f/2.8"]);
+        let (open, close) = crate::locale::PSEUDO_MARKS;
+        assert!(pseudo.contains(&format!("{open} · {close}")));
+        assert!(pseudo.contains("1/125 s"));
+        assert!(pseudo.contains("f/2.8"));
+        assert!(!pseudo.contains('{'));
     }
 
     #[test]

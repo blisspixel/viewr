@@ -4267,6 +4267,12 @@ const MESSAGES: &[Message] = &[
         german: "Seitenverhältnis: {ratio}",
     },
     Message {
+        english: "{width}:{height}",
+        spanish: "{width}:{height}",
+        french: "{width}:{height}",
+        german: "{width}:{height}",
+    },
+    Message {
         english: "Free",
         spanish: "Libre",
         french: "Libre",

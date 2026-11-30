@@ -133,6 +133,9 @@ and organized by user-visible concern.
 - The About platform line joins the operating system to the architecture
   once. The slash and its spaces stay in every language. A brace inside
   either half stays literal. English stays linux / x86_64.
+- A fixed crop ratio joins its two numbers once. The colon stays in every
+  language. A brace inside either half stays literal. English stays 3:2.
+  The Aspect menu keeps its existing sentence around that ratio.
 
 ## 0.7.9 - 2026-11-27
 

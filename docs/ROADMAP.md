@@ -981,7 +981,8 @@ Make viewing excellent, not merely functional.
   action once. Image Information joins a camera make to its model once.
   Capture settings join with one catalog separator. An icon identity joins
   its cataloged position to the pixel size once. The About platform line
-  joins the operating system to the architecture once. Other composed status
+  joins the operating system to the architecture once. A fixed crop ratio
+  joins its two numbers once. Other composed status
   lines are still migrated one seam at a time, each with the coverage test
   in `docs/LOCALIZATION.md`.
 

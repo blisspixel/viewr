@@ -121,6 +121,9 @@ and organized by user-visible concern.
 - An About shortcut row joins its key chord to the cataloged action once.
   The two spaces stay in every language. A brace inside the chord stays
   literal. English stays F5 followed by Reload file.
+- Image Information joins a camera make to its model once. Each half is
+  inserted once. A brace inside either half stays literal. English stays
+  Acme Two. A model that already begins with the make stays the model alone.
 
 ## 0.7.9 - 2026-11-27
 

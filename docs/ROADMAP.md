@@ -978,8 +978,9 @@ Make viewing excellent, not merely functional.
   cataloged display text. A clean restore outside the open folder fills its
   sentence once. A mixed restore summary joins its clauses with one catalog
   separator. An About shortcut row joins its key chord to the cataloged
-  action once. Other composed status lines are still migrated one seam at
-  a time, each with the coverage test in `docs/LOCALIZATION.md`.
+  action once. Image Information joins a camera make to its model once.
+  Other composed status lines are still migrated one seam at a time, each
+  with the coverage test in `docs/LOCALIZATION.md`.
 
 Definition of done: viewing feels polished and obvious, the default image
 background follows the operating system live, persistent chrome stays compact and

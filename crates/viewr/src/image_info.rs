@@ -37,8 +37,14 @@ pub struct ImageDetails {
     pub file_bytes: Option<u64>,
     /// Human-readable container/codec name.
     pub format: Option<String>,
-    /// Combined camera make and model.
+    /// Combined camera make and model in English.
+    ///
+    /// Display uses `localized_camera` so the selected language owns the join.
     pub camera: Option<String>,
+    /// Cleaned EXIF make for the open image. Not written to disk.
+    pub(crate) camera_make: Option<String>,
+    /// Cleaned EXIF model for the open image. Not written to disk.
+    pub(crate) camera_model: Option<String>,
     /// Lens model.
     pub lens: Option<String>,
     /// EXIF original capture timestamp.
@@ -113,6 +119,19 @@ impl ImageDetails {
         self.focal_length
             .as_deref()
             .map(|s| language.localize_decimal_string(s))
+    }
+
+    /// Camera make and model formatted for the given language.
+    ///
+    /// A model that already begins with the make stays the model alone.
+    /// Otherwise each language fills `{make} {model}` once.
+    #[must_use]
+    pub(crate) fn localized_camera(&self, language: Language) -> Option<String> {
+        combined_camera(
+            language,
+            self.camera_make.as_deref(),
+            self.camera_model.as_deref(),
+        )
     }
 
     /// ISO sensitivity formatted for the given language.
@@ -246,7 +265,9 @@ fn inspect_metadata(details: &mut ImageDetails, metadata: &Metadata) {
             _ => {}
         }
     }
-    details.camera = combined_camera(make, model);
+    details.camera_make = make;
+    details.camera_model = model;
+    details.camera = details.localized_camera(Language::English);
 }
 
 fn detected_format_from_source(path: &Path, source: &crate::fs::ImageSource) -> Option<String> {
@@ -1292,14 +1313,24 @@ fn clean_text(value: &str) -> Option<String> {
     (!value.is_empty() && value.len() <= MAX_TEXT_BYTES).then(|| value.to_owned())
 }
 
-fn combined_camera(make: Option<String>, model: Option<String>) -> Option<String> {
+const CAMERA_MAKE_MODEL: &str = "{make} {model}";
+
+/// Join a cleaned make and model once. A brace inside either half stays literal.
+fn camera_make_model(language: Language, make: &str, model: &str) -> String {
+    const _: () = crate::locale::assert_cataloged(CAMERA_MAKE_MODEL);
+    language
+        .fill(CAMERA_MAKE_MODEL, &[("make", make), ("model", model)])
+        .into_string()
+}
+
+fn combined_camera(language: Language, make: Option<&str>, model: Option<&str>) -> Option<String> {
     match (make, model) {
         (Some(make), Some(model)) if model.to_lowercase().starts_with(&make.to_lowercase()) => {
-            Some(model)
+            Some(model.to_owned())
         }
-        (Some(make), Some(model)) => Some(format!("{make} {model}")),
-        (Some(make), None) => Some(make),
-        (None, Some(model)) => Some(model),
+        (Some(make), Some(model)) => Some(camera_make_model(language, make, model)),
+        (Some(make), None) => Some(make.to_owned()),
+        (None, Some(model)) => Some(model.to_owned()),
         (None, None) => None,
     }
 }
@@ -1818,6 +1849,46 @@ mod tests {
     }
 
     #[test]
+    fn camera_name_fills_each_half_once() {
+        let details = ImageDetails {
+            camera_make: Some("Acme".into()),
+            camera_model: Some("Two".into()),
+            ..ImageDetails::default()
+        };
+        for language in [
+            Language::English,
+            Language::Spanish,
+            Language::French,
+            Language::German,
+        ] {
+            assert_eq!(
+                details.localized_camera(language).as_deref(),
+                Some("Acme Two")
+            );
+        }
+        let prefixed = ImageDetails {
+            camera_make: Some("Acme".into()),
+            camera_model: Some("Acme One".into()),
+            ..ImageDetails::default()
+        };
+        assert_eq!(
+            prefixed.localized_camera(Language::French).as_deref(),
+            Some("Acme One")
+        );
+        assert_eq!(
+            combined_camera(Language::English, Some("keep {model}"), Some("keep {make}"))
+                .as_deref(),
+            Some("keep {model} keep {make}")
+        );
+        let pseudo = combined_camera(Language::Pseudo, Some("Acme"), Some("Two")).expect("camera");
+        assert!(pseudo.contains("Acme"));
+        assert!(pseudo.contains("Two"));
+        assert!(pseudo.contains(crate::locale::PSEUDO_MARKS.0));
+        assert!(!pseudo.contains("{make}"));
+        assert!(!pseudo.contains("{model}"));
+    }
+
+    #[test]
     fn camera_metadata_is_read_and_location_is_only_disclosed_as_present() {
         let workspace = TempWorkspace::new("image_details").unwrap();
         let path = workspace.path().join("details.jpg");
@@ -1990,7 +2061,7 @@ mod tests {
         assert!(!details.has_location);
         assert_eq!(clean_text("\0  \0"), None);
         assert_eq!(
-            combined_camera(Some("A".into()), Some("B".into())).as_deref(),
+            combined_camera(Language::English, Some("A"), Some("B")).as_deref(),
             Some("A B")
         );
         assert_eq!(
@@ -2010,14 +2081,14 @@ mod tests {
     fn metadata_formatting_handles_partial_and_edge_values() {
         assert_eq!(clean_text("\0 Camera \0").as_deref(), Some("Camera"));
         assert_eq!(
-            combined_camera(Some("Acme".into()), None).as_deref(),
+            combined_camera(Language::English, Some("Acme"), None).as_deref(),
             Some("Acme")
         );
         assert_eq!(
-            combined_camera(None, Some("One".into())).as_deref(),
+            combined_camera(Language::English, None, Some("One")).as_deref(),
             Some("One")
         );
-        assert_eq!(combined_camera(None, None), None);
+        assert_eq!(combined_camera(Language::English, None, None), None);
         assert_eq!(normalize_exif_date("short".into()), "short");
         assert_eq!(
             normalize_exif_date("2026:07:25 12:34:56".into()),

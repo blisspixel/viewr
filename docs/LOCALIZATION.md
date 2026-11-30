@@ -247,6 +247,10 @@ of by review:
   shortcut row. The key chord and the cataloged action are inserted once.
   The two spaces stay in every language. A brace inside the chord stays
   literal. English stays F5 followed by Reload file.
+  `image_info::camera_name_fills_each_half_once` proves the camera line.
+  The make and the model are inserted once. A brace inside either half stays
+  literal. English stays Acme Two. The single space stays in every language.
+  A model that already begins with the make stays the model alone.
 
 A user-visible sentence has exactly one owner. The empty-state card and the top
 status line share `shortcuts::open_status`, and a test asserts they agree in

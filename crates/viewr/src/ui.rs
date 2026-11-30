@@ -3144,10 +3144,10 @@ fn render_about_facts(ui: &mut egui::Ui, frame: &UiFrameOwned, colors: ChromeCol
             ui.label(env!("CARGO_PKG_VERSION"));
             ui.end_row();
             ui.label(RichText::new(frame.text(tr!("Platform"))).color(colors.muted));
-            ui.label(format!(
-                "{} / {}",
+            ui.label(platform_identity(
+                frame.language,
                 std::env::consts::OS,
-                std::env::consts::ARCH
+                std::env::consts::ARCH,
             ));
             ui.end_row();
             ui.label(RichText::new(frame.text(tr!("License"))).color(colors.muted));
@@ -3194,6 +3194,19 @@ fn render_about_shortcut_groups(ui: &mut egui::Ui, colors: ChromeColors, frame: 
                 }
             }
         });
+}
+
+const PLATFORM_IDENTITY: &str = "{os} / {arch}";
+
+/// Join the operating system and architecture once.
+///
+/// The slash and its spaces stay in every language. A brace inside either
+/// half stays literal.
+fn platform_identity(language: Language, os: &str, arch: &str) -> String {
+    const _: () = crate::locale::assert_cataloged(PLATFORM_IDENTITY);
+    language
+        .fill(PLATFORM_IDENTITY, &[("os", os), ("arch", arch)])
+        .into_string()
 }
 
 fn current_version_line(language: Language, version: &str) -> String {
@@ -12156,6 +12169,31 @@ mod tests {
         assert!(pseudo.contains(version));
         assert!(pseudo.contains(crate::locale::PSEUDO_MARKS.0));
         assert!(!pseudo.contains("{version}"));
+    }
+
+    #[test]
+    fn platform_identity_fills_each_half_once() {
+        for language in [
+            Language::English,
+            Language::Spanish,
+            Language::French,
+            Language::German,
+        ] {
+            assert_eq!(
+                super::platform_identity(language, "linux", "x86_64"),
+                "linux / x86_64"
+            );
+        }
+        assert_eq!(
+            super::platform_identity(Language::English, "keep {arch}", "keep {os}"),
+            "keep {arch} / keep {os}"
+        );
+        let pseudo = super::platform_identity(Language::Pseudo, "linux", "x86_64");
+        assert!(pseudo.contains("linux"));
+        assert!(pseudo.contains("x86_64"));
+        assert!(pseudo.contains(crate::locale::PSEUDO_MARKS.0));
+        assert!(!pseudo.contains("{os}"));
+        assert!(!pseudo.contains("{arch}"));
     }
 
     #[test]

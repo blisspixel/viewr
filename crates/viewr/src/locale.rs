@@ -3985,6 +3985,12 @@ const MESSAGES: &[Message] = &[
         german: "Plattform",
     },
     Message {
+        english: "{os} / {arch}",
+        spanish: "{os} / {arch}",
+        french: "{os} / {arch}",
+        german: "{os} / {arch}",
+    },
+    Message {
         english: "License",
         spanish: "Licencia",
         french: "Licence",

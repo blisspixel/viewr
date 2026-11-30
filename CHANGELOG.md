@@ -124,6 +124,9 @@ and organized by user-visible concern.
 - Image Information joins a camera make to its model once. Each half is
   inserted once. A brace inside either half stays literal. English stays
   Acme Two. A model that already begins with the make stays the model alone.
+- Capture settings join with one catalog separator. The middle dot and its
+  spaces stay in every language. A brace inside a setting stays literal.
+  English stays 1/125 s · f/2.8 · ISO 400 · 50.0 mm. One setting stays alone.
 
 ## 0.7.9 - 2026-11-27
 

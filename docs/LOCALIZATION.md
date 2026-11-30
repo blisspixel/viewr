@@ -251,6 +251,11 @@ of by review:
   The make and the model are inserted once. A brace inside either half stays
   literal. English stays Acme Two. The single space stays in every language.
   A model that already begins with the make stays the model alone.
+  `image_info::capture_settings_join_with_the_catalog_separator` proves the
+  capture settings line. The settings join with one catalog separator. The
+  middle dot and its spaces stay in every language. A brace inside a setting
+  stays literal. English stays 1/125 s · f/2.8 · ISO 400 · 50.0 mm. One
+  setting stays alone.
 
 A user-visible sentence has exactly one owner. The empty-state card and the top
 status line share `shortcuts::open_status`, and a test asserts they agree in

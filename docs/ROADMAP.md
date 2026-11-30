@@ -982,7 +982,8 @@ Make viewing excellent, not merely functional.
   Capture settings join with one catalog separator. An icon identity joins
   its cataloged position to the pixel size once. The About platform line
   joins the operating system to the architecture once. A fixed crop ratio
-  joins its two numbers once. Other composed status
+  joins its two numbers once. Image Information reduces a pixel aspect
+  through that same ratio frame. Other composed status
   lines are still migrated one seam at a time, each with the coverage test
   in `docs/LOCALIZATION.md`.
 

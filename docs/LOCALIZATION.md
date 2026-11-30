@@ -269,6 +269,10 @@ of by review:
   The two numbers are inserted once. The colon stays in every language.
   A brace inside either half stays literal. English stays 3:2. The Aspect
   menu keeps its existing sentence around that ratio.
+  `image_info::localized_aspect_ratio_fills_each_half_once` proves Image
+  Information uses that same ratio frame. The reduced numbers are inserted
+  once. The colon stays in every language. A brace inside either half stays
+  literal. English stays 3:2 and 16:9.
 
 A user-visible sentence has exactly one owner. The empty-state card and the top
 status line share `shortcuts::open_status`, and a test asserts they agree in

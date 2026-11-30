@@ -1258,14 +1258,39 @@ pub(crate) fn format_file_size(bytes: u64, language: Language) -> String {
         .into_string()
 }
 
-/// Reduced pixel aspect string, such as `3:2`.
+const FIXED_RATIO: &str = "{width}:{height}";
+
+/// Join the two halves of a ratio once.
+///
+/// The colon stays in every language. A brace inside either half stays literal.
 #[must_use]
-pub fn aspect_ratio(width: u32, height: u32) -> Option<String> {
+pub(crate) fn fixed_ratio_text(language: Language, width: &str, height: &str) -> String {
+    const _: () = crate::locale::assert_cataloged(FIXED_RATIO);
+    language
+        .fill(FIXED_RATIO, &[("width", width), ("height", height)])
+        .into_string()
+}
+
+/// Reduced pixel aspect string in the selected language, such as `3:2`.
+#[must_use]
+pub(crate) fn localized_aspect_ratio(
+    language: Language,
+    width: u32,
+    height: u32,
+) -> Option<String> {
     if width == 0 || height == 0 {
         return None;
     }
     let divisor = greatest_common_divisor(width, height);
-    Some(format!("{}:{}", width / divisor, height / divisor))
+    let width = (width / divisor).to_string();
+    let height = (height / divisor).to_string();
+    Some(fixed_ratio_text(language, &width, &height))
+}
+
+/// Reduced pixel aspect string, such as `3:2`.
+#[must_use]
+pub fn aspect_ratio(width: u32, height: u32) -> Option<String> {
+    localized_aspect_ratio(Language::English, width, height)
 }
 
 const MEGAPIXEL_ASPECT: &str = "{megapixels} MP · {aspect}";
@@ -1629,6 +1654,36 @@ mod tests {
         assert_eq!(aspect_ratio(6000, 4000).as_deref(), Some("3:2"));
         assert_eq!(aspect_ratio(1920, 1080).as_deref(), Some("16:9"));
         assert_eq!(aspect_ratio(0, 1080), None);
+    }
+
+    #[test]
+    fn localized_aspect_ratio_fills_each_half_once() {
+        for language in [
+            Language::English,
+            Language::Spanish,
+            Language::French,
+            Language::German,
+        ] {
+            assert_eq!(
+                localized_aspect_ratio(language, 6_000, 4_000).as_deref(),
+                Some("3:2")
+            );
+            assert_eq!(
+                localized_aspect_ratio(language, 1_920, 1_080).as_deref(),
+                Some("16:9")
+            );
+        }
+        assert_eq!(localized_aspect_ratio(Language::English, 0, 1080), None);
+        assert_eq!(
+            fixed_ratio_text(Language::English, "keep {height}", "2"),
+            "keep {height}:2"
+        );
+        let pseudo = localized_aspect_ratio(Language::Pseudo, 6_000, 4_000).expect("ratio");
+        assert!(pseudo.contains('3'));
+        assert!(pseudo.contains('2'));
+        assert!(pseudo.contains(crate::locale::PSEUDO_MARKS.0));
+        assert!(!pseudo.contains("{width}"));
+        assert!(!pseudo.contains("{height}"));
     }
 
     #[test]

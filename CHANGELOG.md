@@ -136,6 +136,9 @@ and organized by user-visible concern.
 - A fixed crop ratio joins its two numbers once. The colon stays in every
   language. A brace inside either half stays literal. English stays 3:2.
   The Aspect menu keeps its existing sentence around that ratio.
+- Image Information reduces a pixel aspect through that same ratio frame.
+  The colon stays in every language. A brace inside either half stays
+  literal. English stays 3:2 and 16:9.
 
 ## 0.7.9 - 2026-11-27
 

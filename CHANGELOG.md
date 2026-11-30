@@ -139,6 +139,10 @@ and organized by user-visible concern.
 - Image Information reduces a pixel aspect through that same ratio frame.
   The colon stays in every language. A brace inside either half stays
   literal. English stays 3:2 and 16:9.
+- The custom crop ratio row names width and height in the active language.
+  English stays W and :  H. Spanish uses An and :  Al. French uses L and a
+  space before :  H. German uses B and :  H. The hover sentences stay the
+  existing catalog entries.
 
 ## 0.7.9 - 2026-11-27
 

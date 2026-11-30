@@ -983,7 +983,8 @@ Make viewing excellent, not merely functional.
   its cataloged position to the pixel size once. The About platform line
   joins the operating system to the architecture once. A fixed crop ratio
   joins its two numbers once. Image Information reduces a pixel aspect
-  through that same ratio frame. Other composed status
+  through that same ratio frame. The custom crop ratio row names width and
+  height in the active language. Other composed status
   lines are still migrated one seam at a time, each with the coverage test
   in `docs/LOCALIZATION.md`.
 

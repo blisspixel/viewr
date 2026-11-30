@@ -273,6 +273,11 @@ of by review:
   Information uses that same ratio frame. The reduced numbers are inserted
   once. The colon stays in every language. A brace inside either half stays
   literal. English stays 3:2 and 16:9.
+  `ui::custom_ratio_marks_follow_the_language` proves the custom crop ratio
+  marks. Width and height use the active language. English stays W and
+  :  H. Spanish uses An and :  Al. French uses L and a space before :  H.
+  German uses B and :  H. The hover sentences stay the existing catalog
+  entries.
 
 A user-visible sentence has exactly one owner. The empty-state card and the top
 status line share `shortcuts::open_status`, and a test asserts they agree in

@@ -4453,6 +4453,12 @@ const MESSAGES: &[Message] = &[
         german: "{position}, {width} mal {height}",
     },
     Message {
+        english: "{position} · {width}×{height}",
+        spanish: "{position} · {width}×{height}",
+        french: "{position} · {width}×{height}",
+        german: "{position} · {width}×{height}",
+    },
+    Message {
         english: "{index} of {total}",
         spanish: "{index} de {total}",
         french: "{index} sur {total}",

@@ -127,6 +127,9 @@ and organized by user-visible concern.
 - Capture settings join with one catalog separator. The middle dot and its
   spaces stay in every language. A brace inside a setting stays literal.
   English stays 1/125 s · f/2.8 · ISO 400 · 50.0 mm. One setting stays alone.
+- An icon identity joins its cataloged position to the pixel size once. The
+  middle dot and the multiplication sign stay in every language. A brace
+  inside the position stays literal. English stays Icon 2 of 2 · 32×32.
 
 ## 0.7.9 - 2026-11-27
 

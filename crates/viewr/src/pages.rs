@@ -345,11 +345,11 @@ impl PageCursor {
             PageKind::Tiff => self.position_copy(language),
             PageKind::Ico => {
                 let image = self.current_image();
-                format!(
-                    "{} · {}×{}",
-                    self.position_copy(language),
+                icon_visible_copy(
+                    language,
+                    &self.position_copy(language),
                     image.width,
-                    image.height
+                    image.height,
                 )
             }
         }
@@ -369,6 +369,26 @@ impl PageCursor {
             )
             .into_string()
     }
+}
+
+const ICON_VISIBLE: &str = "{position} · {width}×{height}";
+
+/// Join a cataloged icon position to its pixel size once.
+///
+/// The middle dot and the multiplication sign stay in every language. A brace
+/// inside the position stays literal.
+fn icon_visible_copy(language: Language, position: &str, width: u32, height: u32) -> String {
+    const _: () = crate::locale::assert_cataloged(ICON_VISIBLE);
+    language
+        .fill(
+            ICON_VISIBLE,
+            &[
+                ("position", position),
+                ("width", &width.to_string()),
+                ("height", &height.to_string()),
+            ],
+        )
+        .into_string()
 }
 
 /// Visible reason page or frame stepping is refused during an in-memory edit.
@@ -895,6 +915,24 @@ mod tests {
         assert_eq!(
             cursor.visible_copy(Language::French),
             "Icône 2 sur 2 · 32×32"
+        );
+        assert_eq!(
+            cursor.visible_copy(Language::Spanish),
+            "Icono 2 de 2 · 32×32"
+        );
+        assert_eq!(
+            cursor.visible_copy(Language::German),
+            "Symbol 2 von 2 · 32×32"
+        );
+        let pseudo = cursor.visible_copy(Language::Pseudo);
+        assert!(pseudo.contains("32"));
+        assert!(pseudo.contains(crate::locale::PSEUDO_MARKS.0));
+        assert!(!pseudo.contains("{position}"));
+        assert!(!pseudo.contains("{width}"));
+        assert!(!pseudo.contains("{height}"));
+        assert_eq!(
+            icon_visible_copy(Language::English, "keep {width}", 32, 32),
+            "keep {width} · 32×32"
         );
         assert!(cursor.step(-1));
         assert_eq!(cursor.current_image().width, 16);

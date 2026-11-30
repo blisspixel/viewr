@@ -256,6 +256,11 @@ of by review:
   middle dot and its spaces stay in every language. A brace inside a setting
   stays literal. English stays 1/125 s · f/2.8 · ISO 400 · 50.0 mm. One
   setting stays alone.
+  `pages::ico_frames_keep_directory_order_and_match_the_largest_still` proves
+  an icon identity. The cataloged position and the pixel size are inserted
+  once. The middle dot and the multiplication sign stay in every language.
+  A brace inside the position stays literal. English stays Icon 2 of 2 ·
+  32×32.
 
 A user-visible sentence has exactly one owner. The empty-state card and the top
 status line share `shortcuts::open_status`, and a test asserts they agree in

@@ -143,6 +143,9 @@ and organized by user-visible concern.
   English stays W and :  H. Spanish uses An and :  Al. French uses L and a
   space before :  H. German uses B and :  H. The hover sentences stay the
   existing catalog entries.
+- The crop ratio menu's numeric choices use the same ratio frame as Image
+  Information. English stays 3:2, 4:3, 5:4, 5:3, 16:9, 2:3, 3:4, 4:5, 3:5,
+  and 9:16. Free, Original, and 1:1 Square stay their existing entries.
 
 ## 0.7.9 - 2026-11-27
 

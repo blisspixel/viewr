@@ -278,6 +278,10 @@ of by review:
   :  H. Spanish uses An and :  Al. French uses L and a space before :  H.
   German uses B and :  H. The hover sentences stay the existing catalog
   entries.
+  `ui::catalog_ratio_choices_use_the_shared_frame` proves the crop ratio
+  menu's numeric choices. They use the same ratio frame as Image Information.
+  English stays 3:2, 4:3, 5:4, 5:3, 16:9, 2:3, 3:4, 4:5, 3:5, and 9:16.
+  Free, Original, and 1:1 Square stay their existing entries.
 
 A user-visible sentence has exactly one owner. The empty-state card and the top
 status line share `shortcuts::open_status`, and a test asserts they agree in

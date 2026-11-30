@@ -265,6 +265,10 @@ of by review:
   line. The operating system and the architecture are inserted once. The
   slash and its spaces stay in every language. A brace inside either half
   stays literal. English stays linux / x86_64.
+  `ui::fixed_ratio_label_fills_each_half_once` proves a fixed crop ratio.
+  The two numbers are inserted once. The colon stays in every language.
+  A brace inside either half stays literal. English stays 3:2. The Aspect
+  menu keeps its existing sentence around that ratio.
 
 A user-visible sentence has exactly one owner. The empty-state card and the top
 status line share `shortcuts::open_status`, and a test asserts they agree in

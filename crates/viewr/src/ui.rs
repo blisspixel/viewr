@@ -5728,11 +5728,27 @@ fn render_crop_toolbar(
         });
 }
 
+const FIXED_RATIO: &str = "{width}:{height}";
+
+/// Join a fixed crop ratio once.
+///
+/// The colon stays in every language. A brace inside either half stays literal.
+fn fixed_ratio_label(language: Language, width: &str, height: &str) -> String {
+    const _: () = crate::locale::assert_cataloged(FIXED_RATIO);
+    language
+        .fill(FIXED_RATIO, &[("width", width), ("height", height)])
+        .into_string()
+}
+
 fn crop_ratio_menu_label(frame: &UiFrameOwned) -> String {
     let ratio = match frame.crop_ratio {
         crate::crop::CropRatio::Free => frame.text(tr!("Free")).to_owned(),
         crate::crop::CropRatio::Original => frame.text(tr!("Original")).to_owned(),
-        fixed @ crate::crop::CropRatio::Fixed { .. } => fixed.label(),
+        crate::crop::CropRatio::Fixed { width, height } => {
+            let width = width.to_string();
+            let height = height.to_string();
+            fixed_ratio_label(frame.language, &width, &height)
+        }
     };
     frame
         .language
@@ -12194,6 +12210,42 @@ mod tests {
         assert!(pseudo.contains(crate::locale::PSEUDO_MARKS.0));
         assert!(!pseudo.contains("{os}"));
         assert!(!pseudo.contains("{arch}"));
+    }
+
+    #[test]
+    fn fixed_ratio_label_fills_each_half_once() {
+        for language in [
+            Language::English,
+            Language::Spanish,
+            Language::French,
+            Language::German,
+        ] {
+            assert_eq!(super::fixed_ratio_label(language, "3", "2"), "3:2");
+        }
+        assert_eq!(
+            super::fixed_ratio_label(Language::English, "keep {height}", "2"),
+            "keep {height}:2"
+        );
+        let pseudo = super::fixed_ratio_label(Language::Pseudo, "3", "2");
+        assert!(pseudo.contains('3'));
+        assert!(pseudo.contains('2'));
+        assert!(pseudo.contains(crate::locale::PSEUDO_MARKS.0));
+        assert!(!pseudo.contains("{width}"));
+        assert!(!pseudo.contains("{height}"));
+
+        let mut frame = accessibility_test_frame();
+        frame.crop_ratio = crate::crop::CropRatio::fixed(3, 2);
+        frame.language = Language::English;
+        assert_eq!(super::crop_ratio_menu_label(&frame), "Aspect: 3:2");
+        frame.language = Language::Spanish;
+        assert_eq!(super::crop_ratio_menu_label(&frame), "Proporción: 3:2");
+        frame.language = Language::French;
+        assert_eq!(super::crop_ratio_menu_label(&frame), "Format : 3:2");
+        frame.language = Language::German;
+        assert_eq!(
+            super::crop_ratio_menu_label(&frame),
+            "Seitenverhältnis: 3:2"
+        );
     }
 
     #[test]

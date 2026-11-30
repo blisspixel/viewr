@@ -4351,7 +4351,9 @@ fn render_file_info(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, frame: &UiFr
                     .color(colors.muted),
             );
         }
-        if let Some(aspect) = crate::image_info::aspect_ratio(width, height) {
+        if let Some(aspect) =
+            crate::image_info::localized_aspect_ratio(frame.language, width, height)
+        {
             let megapixels = f64::from(width) * f64::from(height) / 1_000_000.0;
             ui.label(
                 RichText::new(crate::image_info::megapixel_aspect_label(
@@ -5728,16 +5730,8 @@ fn render_crop_toolbar(
         });
 }
 
-const FIXED_RATIO: &str = "{width}:{height}";
-
-/// Join a fixed crop ratio once.
-///
-/// The colon stays in every language. A brace inside either half stays literal.
 fn fixed_ratio_label(language: Language, width: &str, height: &str) -> String {
-    const _: () = crate::locale::assert_cataloged(FIXED_RATIO);
-    language
-        .fill(FIXED_RATIO, &[("width", width), ("height", height)])
-        .into_string()
+    crate::image_info::fixed_ratio_text(language, width, height)
 }
 
 fn crop_ratio_menu_label(frame: &UiFrameOwned) -> String {

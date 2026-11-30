@@ -4617,7 +4617,8 @@ fn render_capture_info(ui: &mut egui::Ui, frame: &UiFrameOwned) {
             .strong(),
     );
     ui.add_space(4.0);
-    image_detail_value(ui, frame.text(tr!("Camera")), details.camera.as_deref());
+    let camera = details.localized_camera(frame.language);
+    image_detail_value(ui, frame.text(tr!("Camera")), camera.as_deref());
     image_detail_value(ui, frame.text(tr!("Lens")), details.lens.as_deref());
     image_detail_value(
         ui,

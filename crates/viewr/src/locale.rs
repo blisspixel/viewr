@@ -3667,6 +3667,12 @@ const MESSAGES: &[Message] = &[
         german: "ISO {value}",
     },
     Message {
+        english: "{make} {model}",
+        spanish: "{make} {model}",
+        french: "{make} {model}",
+        german: "{make} {model}",
+    },
+    Message {
         english: "Right for the next photo.",
         spanish: "Derecha para la siguiente foto.",
         french: "Droite pour la photo suivante.",

@@ -5758,6 +5758,56 @@ fn custom_ratio_height_mark(language: Language) -> &'static str {
     language.text(tr!(":  H"))
 }
 
+fn landscape_ratio_choices(language: Language) -> [(crate::crop::CropRatio, String); 5] {
+    [
+        (
+            crate::crop::CropRatio::THREE_TWO,
+            fixed_ratio_label(language, "3", "2"),
+        ),
+        (
+            crate::crop::CropRatio::FOUR_THREE,
+            fixed_ratio_label(language, "4", "3"),
+        ),
+        (
+            crate::crop::CropRatio::FIVE_FOUR,
+            fixed_ratio_label(language, "5", "4"),
+        ),
+        (
+            crate::crop::CropRatio::FIVE_THREE,
+            fixed_ratio_label(language, "5", "3"),
+        ),
+        (
+            crate::crop::CropRatio::SIXTEEN_NINE,
+            fixed_ratio_label(language, "16", "9"),
+        ),
+    ]
+}
+
+fn portrait_ratio_choices(language: Language) -> [(crate::crop::CropRatio, String); 5] {
+    [
+        (
+            crate::crop::CropRatio::TWO_THREE,
+            fixed_ratio_label(language, "2", "3"),
+        ),
+        (
+            crate::crop::CropRatio::THREE_FOUR,
+            fixed_ratio_label(language, "3", "4"),
+        ),
+        (
+            crate::crop::CropRatio::FOUR_FIVE,
+            fixed_ratio_label(language, "4", "5"),
+        ),
+        (
+            crate::crop::CropRatio::THREE_FIVE,
+            fixed_ratio_label(language, "3", "5"),
+        ),
+        (
+            crate::crop::CropRatio::NINE_SIXTEEN,
+            fixed_ratio_label(language, "9", "16"),
+        ),
+    ]
+}
+
 fn crop_ratio_picker(ui: &mut egui::Ui, frame: &UiFrameOwned, actions: &mut Vec<UiAction>) {
     let colors = chrome_colors(ui);
     let label = crop_ratio_menu_label(frame);
@@ -5789,13 +5839,7 @@ fn crop_ratio_picker(ui: &mut egui::Ui, frame: &UiFrameOwned, actions: &mut Vec<
                 .color(colors.muted),
         );
         ui.horizontal(|ui| {
-            for (ratio, label) in [
-                (crate::crop::CropRatio::THREE_TWO, "3:2"),
-                (crate::crop::CropRatio::FOUR_THREE, "4:3"),
-                (crate::crop::CropRatio::FIVE_FOUR, "5:4"),
-                (crate::crop::CropRatio::FIVE_THREE, "5:3"),
-                (crate::crop::CropRatio::SIXTEEN_NINE, "16:9"),
-            ] {
+            for (ratio, label) in landscape_ratio_choices(frame.language) {
                 if ui.selectable_value(&mut current, ratio, label).clicked() {
                     actions.push(UiAction::SetCropRatio(current));
                     ui.close();
@@ -5809,13 +5853,7 @@ fn crop_ratio_picker(ui: &mut egui::Ui, frame: &UiFrameOwned, actions: &mut Vec<
                 .color(colors.muted),
         );
         ui.horizontal(|ui| {
-            for (ratio, label) in [
-                (crate::crop::CropRatio::TWO_THREE, "2:3"),
-                (crate::crop::CropRatio::THREE_FOUR, "3:4"),
-                (crate::crop::CropRatio::FOUR_FIVE, "4:5"),
-                (crate::crop::CropRatio::THREE_FIVE, "3:5"),
-                (crate::crop::CropRatio::NINE_SIXTEEN, "9:16"),
-            ] {
+            for (ratio, label) in portrait_ratio_choices(frame.language) {
                 if ui.selectable_value(&mut current, ratio, label).clicked() {
                     actions.push(UiAction::SetCropRatio(current));
                     ui.close();
@@ -12267,6 +12305,43 @@ mod tests {
         assert!(height.contains('H'));
         assert!(height.contains(crate::locale::PSEUDO_MARKS.0));
         assert!(!height.contains("Al"));
+    }
+
+    #[test]
+    fn catalog_ratio_choices_use_the_shared_frame() {
+        let landscape_expected = ["3:2", "4:3", "5:4", "5:3", "16:9"];
+        let portrait_expected = ["2:3", "3:4", "4:5", "3:5", "9:16"];
+        for language in [
+            Language::English,
+            Language::Spanish,
+            Language::French,
+            Language::German,
+        ] {
+            let landscape: Vec<_> = super::landscape_ratio_choices(language)
+                .into_iter()
+                .map(|(_, label)| label)
+                .collect();
+            let portrait: Vec<_> = super::portrait_ratio_choices(language)
+                .into_iter()
+                .map(|(_, label)| label)
+                .collect();
+            assert_eq!(landscape.as_slice(), landscape_expected.as_slice());
+            assert_eq!(portrait.as_slice(), portrait_expected.as_slice());
+        }
+        let pseudo: Vec<_> = super::landscape_ratio_choices(Language::Pseudo)
+            .into_iter()
+            .map(|(_, label)| label)
+            .collect();
+        assert!(pseudo.iter().all(|label| {
+            label.contains(crate::locale::PSEUDO_MARKS.0)
+                && !label.contains("{width}")
+                && !label.contains("{height}")
+        }));
+        assert!(
+            pseudo
+                .iter()
+                .any(|label| label.contains("16") && label.contains('9'))
+        );
     }
 
     #[test]

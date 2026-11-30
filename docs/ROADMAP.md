@@ -980,7 +980,8 @@ Make viewing excellent, not merely functional.
   separator. An About shortcut row joins its key chord to the cataloged
   action once. Image Information joins a camera make to its model once.
   Capture settings join with one catalog separator. An icon identity joins
-  its cataloged position to the pixel size once. Other composed status
+  its cataloged position to the pixel size once. The About platform line
+  joins the operating system to the architecture once. Other composed status
   lines are still migrated one seam at a time, each with the coverage test
   in `docs/LOCALIZATION.md`.
 

@@ -130,6 +130,9 @@ and organized by user-visible concern.
 - An icon identity joins its cataloged position to the pixel size once. The
   middle dot and the multiplication sign stay in every language. A brace
   inside the position stays literal. English stays Icon 2 of 2 · 32×32.
+- The About platform line joins the operating system to the architecture
+  once. The slash and its spaces stay in every language. A brace inside
+  either half stays literal. English stays linux / x86_64.
 
 ## 0.7.9 - 2026-11-27
 

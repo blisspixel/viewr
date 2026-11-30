@@ -261,6 +261,10 @@ of by review:
   once. The middle dot and the multiplication sign stay in every language.
   A brace inside the position stays literal. English stays Icon 2 of 2 ·
   32×32.
+  `ui::platform_identity_fills_each_half_once` proves the About platform
+  line. The operating system and the architecture are inserted once. The
+  slash and its spaces stay in every language. A brace inside either half
+  stays literal. English stays linux / x86_64.
 
 A user-visible sentence has exactly one owner. The empty-state card and the top
 status line share `shortcuts::open_status`, and a test asserts they agree in

@@ -1137,6 +1137,12 @@ const MESSAGES: &[Message] = &[
         german: "Datei neu laden",
     },
     Message {
+        english: "{keys}  {action}",
+        spanish: "{keys}  {action}",
+        french: "{keys}  {action}",
+        german: "{keys}  {action}",
+    },
+    Message {
         english: "Fit; hold to pan",
         spanish: "Ajustar; mantener para desplazar",
         french: "Ajuster ; maintenir pour déplacer",

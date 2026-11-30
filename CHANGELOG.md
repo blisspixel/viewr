@@ -118,6 +118,9 @@ and organized by user-visible concern.
   keeps the final period. English stays Nothing restored; 1 file requires
   system Trash review; 1 file is no longer available for in-app restore.
   French keeps a space before each semicolon.
+- An About shortcut row joins its key chord to the cataloged action once.
+  The two spaces stay in every language. A brace inside the chord stays
+  literal. English stays F5 followed by Reload file.
 
 ## 0.7.9 - 2026-11-27
 

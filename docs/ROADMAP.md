@@ -977,8 +977,9 @@ Make viewing excellent, not merely functional.
   open-status heading fills its file name once. A dock section label uses its
   cataloged display text. A clean restore outside the open folder fills its
   sentence once. A mixed restore summary joins its clauses with one catalog
-  separator. Other composed status lines are still migrated one seam at a
-  time, each with the coverage test in `docs/LOCALIZATION.md`.
+  separator. An About shortcut row joins its key chord to the cataloged
+  action once. Other composed status lines are still migrated one seam at
+  a time, each with the coverage test in `docs/LOCALIZATION.md`.
 
 Definition of done: viewing feels polished and obvious, the default image
 background follows the operating system live, persistent chrome stays compact and

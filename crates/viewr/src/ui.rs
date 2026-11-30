@@ -3174,10 +3174,13 @@ fn render_about_shortcut_groups(ui: &mut egui::Ui, colors: ChromeColors, frame: 
                         let text = if item.keys.is_empty() {
                             frame.text(item.action).to_owned()
                         } else {
-                            format!(
-                                "{}  {}",
-                                crate::shortcuts::format_shortcut_keys(item.keys, PRIMARY_MODIFIER),
-                                frame.text(item.action)
+                            crate::shortcuts::shortcut_row(
+                                frame.language,
+                                &crate::shortcuts::format_shortcut_keys(
+                                    item.keys,
+                                    PRIMARY_MODIFIER,
+                                ),
+                                item.action,
                             )
                         };
                         ui.add(

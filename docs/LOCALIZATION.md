@@ -243,6 +243,10 @@ of by review:
   stays Nothing restored; 1 file requires system Trash review; 1 file is no
   longer available for in-app restore. French keeps a space before each
   semicolon.
+  `shortcuts::about_shortcut_row_fills_the_action_once` proves an About
+  shortcut row. The key chord and the cataloged action are inserted once.
+  The two spaces stay in every language. A brace inside the chord stays
+  literal. English stays F5 followed by Reload file.
 
 A user-visible sentence has exactly one owner. The empty-state card and the top
 status line share `shortcuts::open_status`, and a test asserts they agree in

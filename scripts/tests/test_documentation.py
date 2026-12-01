@@ -84,14 +84,14 @@ class DocumentationTests(unittest.TestCase):
                 "ID-signed or notarized",
             ),
             "docs/ROADMAP.md": (
-                "Published install target | Immutable [v0.7.9]",
+                "Published install target | Immutable [v0.7.10]",
                 "Public foundation, released",
                 "immutable checksummed archives",
                 "attestations",
                 "explicit unsigned-preview limits",
             ),
             "docs/PUBLISHING.md": (
-                "v0.7.9 is public, immutable, checksummed, and attested",
+                "v0.7.10 is public, immutable, checksummed, and attested",
                 "explicitly unsigned pre-1.0 preview",
             ),
             "docs/releases/v0.1.0.md": (
@@ -352,10 +352,14 @@ class DocumentationTests(unittest.TestCase):
             "Viewing and Linux-archive patch   [released, acceptance rows open]",
             roadmap,
         )
-        self.assertIn("Composed-language patch           [tag-ready]", roadmap)
-        self.assertIn("`0.7.10`, verified candidate and tag-ready", publishing)
-        self.assertNotIn("README and INSTALL stay on the published v0.7.9", publishing)
         self.assertIn(
+            "Composed-language patch           [released, acceptance rows open]",
+            roadmap,
+        )
+        self.assertIn("`0.7.10`, the published composed-language", publishing)
+        self.assertNotIn("`0.7.10`, verified candidate and tag-ready", publishing)
+        self.assertNotIn("README and INSTALL stay on the published v0.7.9", publishing)
+        self.assertNotIn(
             "Those assets do not exist until the tag is published", publishing
         )
         self.assertNotIn("`0.7.9`, verified candidate and tag-ready", publishing)
@@ -365,7 +369,7 @@ class DocumentationTests(unittest.TestCase):
         self.assertIn("or a published preview", index)
         install = (REPOSITORY_ROOT / "docs/INSTALL.md").read_text(encoding="utf-8")
         self.assertIn(
-            "This tag-ready tree is the verified v0.7.10 candidate plus release-status text.",
+            "The v0.7.10 tag is the published preview.",
             install,
         )
         self.assertIn("still needs glibc 2.43", install)

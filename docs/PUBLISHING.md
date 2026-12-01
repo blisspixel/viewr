@@ -121,15 +121,14 @@ workflow results, and release assets remain the source of truth:
 Four version states must not be conflated:
 
 1. **Public version:** the newest immutable published tag and its assets. It is
-   currently v0.7.9. README and INSTALL use its fixed immutable URLs.
+   currently v0.7.9. The tag-ready README and INSTALL name the intended v0.7.10
+   installers. Those assets do not exist until the tag is published.
 2. **Workspace version:** the semantic version compiled into `viewr`, used in
    archive names, and recorded in `Cargo.toml` and `Cargo.lock`. It is currently
-   `0.7.10`, preparing the composed-language patch and the disclosure,
-   decode, and filter corrections.
-   README and INSTALL stay on the published v0.7.9 installers. Ordinary
-   commits after this preparation keep this number until the tag-ready
-   change. The changelog stays under Unreleased and is not part of the
-   published v0.7.9 archives.
+   `0.7.10`, verified candidate and tag-ready composed-language patch,
+   including the disclosure, decode, and filter corrections. The changelog
+   records that work under 0.7.10. It is not part of the published v0.7.9
+   archives.
 3. **Candidate identity:** the full commit SHA plus one non-publishing
    `Release artifacts` workflow run. A candidate is not a public release, even
    when its workspace version matches the public version. Never identify it by
@@ -913,6 +912,40 @@ The extracted published Linux archive reports `viewr 0.7.9`, and its doctor
 report passed every critical check without opening a window. The decode worker
 beside the executable passed its in-memory probe. The archive was not installed.
 Representative-hardware and native screen-reader acceptance remain uncollected.
+
+For v0.7.10, [main CI run 46718079002](https://github.com/blisspixel/viewr/actions/runs/46718079002),
+[fuzz run 46718078391](https://github.com/blisspixel/viewr/actions/runs/46718078391),
+and [CodeQL run 46718078547](https://github.com/blisspixel/viewr/actions/runs/46718078547)
+passed on candidate commit `344049641d95aa14030466d904c6a7dbcd2821c1`.
+The push started Fuzz because the commit changes `Cargo.toml`, `Cargo.lock`,
+and `crates/viewr`.
+One non-publishing [candidate run 46725139903](https://github.com/blisspixel/viewr/actions/runs/46725139903)
+repeated the complete quality and fuzz gates and built all four archives.
+Publication stayed skipped. All four downloads passed their sidecars and the
+official 58-file manifest verifier. Each archive includes the v0.7.10 notes.
+The Linux manifest records GLIBC floor 2.39, and that floor was measured again
+on the extracted `viewr` and `viewr-decode` binaries. The complete fixture set
+verified against checksum-manifest SHA-256
+`0ca94fd40b372c94fcdf45d7c530829cb2345b597725db7bbbfacc1b07fc12a2`.
+The fixture set is unchanged from v0.7.9.
+
+| Candidate target | Archive SHA-256 |
+| --- | --- |
+| Windows x64 | `07b352904ae7fb0f74e5a105fe30a3b9e748ac660f75743094c22f93a633a56d` |
+| macOS Intel | `a9ba9e7816e0ba2bdcf1a291e8d6f4f8512c517a601c855fd369fbf45da7717b` |
+| macOS Apple Silicon | `3c34651df985d6667ac5f440e16d8e37043437b80e0e77c1197e7d1bbf83be3f` |
+| Linux x64 | `51a5fe6b440aad9a8d6f78575639694afef9acf891b508ab4de1838edce0c17c` |
+
+The extracted Linux candidate reports `viewr 0.7.10`, and its doctor report
+passed every critical check without opening a window. The decode worker beside
+the executable passed its in-memory probe. The archive was not installed.
+The tag-ready follow-up changes release status, immutable links, and version
+assertions only. Application source, dependencies, workflows, and packaging
+remain identical to the verified candidate. Representative-hardware and native
+screen-reader acceptance remain uncollected. The original-M1 runtime receipt,
+full file-association acceptance, and the 50,000-file rating probe remain
+uncollected. Unsigned archives remain unsigned. This candidate is not a public
+release. This patch is not v0.8.0.
 
 ## Required before a broadly recommended 1.0
 

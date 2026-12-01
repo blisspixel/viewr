@@ -11,7 +11,7 @@ standard XMP so other apps can read them, and send the rest to Trash with Undo.
 It is native Rust, with no account, no telemetry, and no application network
 client.
 
-The published v0.7.8 preview does not open camera RAW. This v0.7.9
+The published v0.7.8 preview does not open camera RAW. This v0.7.10
 preview shows a DNG or Sony ARW file as its largest decodable embedded
 baseline JPEG and labels that size as a preview. The sensor image stays
 unread. A DNG or ARW with no such preview, and every other camera RAW
@@ -80,17 +80,17 @@ Appearance and panel behavior are detailed in the
 
 ## Install
 
-v0.7.9 is the preview described here. Its portable archives are checksummed and
+v0.7.10 is the preview described here. Its portable archives are checksummed and
 attested, but they are not Authenticode-signed on Windows or notarized on macOS.
 Normal operating-system trust warnings may appear. Do not disable platform
 security controls to force a launch. The representative-hardware product-quality
 matrix was not completed for this tag; the
-[v0.7.9 notes](docs/releases/v0.7.9.md) record that gap exactly.
+[v0.7.10 notes](docs/releases/v0.7.10.md) record that gap exactly.
 
 ### Windows 10 or 11, x64
 
 ```powershell
-irm https://github.com/blisspixel/viewr/releases/download/v0.7.9/install.ps1 | iex
+irm https://github.com/blisspixel/viewr/releases/download/v0.7.10/install.ps1 | iex
 ```
 
 viewr installs for the current user under `%LOCALAPPDATA%\Programs\viewr`, adds
@@ -100,7 +100,7 @@ or updater service is required.
 ### macOS or Linux
 
 ```sh
-curl -fsSL https://github.com/blisspixel/viewr/releases/download/v0.7.9/install.sh | sh
+curl -fsSL https://github.com/blisspixel/viewr/releases/download/v0.7.10/install.sh | sh
 ```
 
 viewr installs under `~/.local`. The preview supports Intel and Apple Silicon
@@ -108,23 +108,23 @@ macOS plus x86-64 glibc Linux. This preview's Linux archive was linked on
 Ubuntu 24.04 and its measured GLIBC floor is 2.39. The already published
 v0.7.8 archive still needs glibc 2.43.
 
-The command downloads the immutable v0.7.9 installer script. That script
+The command downloads the immutable v0.7.10 installer script. That script
 installs the newest stable release unless you set a version, and it verifies
 the archive SHA-256 sidecar and internal manifest before installation. It does
 not give the application network access. Run the same command again to install
-the newest stable release. To install v0.7.9 itself, set `VIEWR_VERSION=0.7.9`
+the newest stable release. To install v0.7.10 itself, set `VIEWR_VERSION=0.7.10`
 before `sh` on macOS or Linux, or save the PowerShell script and run it with
-`-Version 0.7.9`. For review-first installation,
+`-Version 0.7.10`. For review-first installation,
 manual archive verification, uninstall steps, platform prerequisites, or a source
 build, see [Installing viewr](docs/INSTALL.md).
 
-The v0.7.9 archive uses the `io.github.blisspixel.viewr` desktop ID.
+The v0.7.10 archive uses the `io.github.blisspixel.viewr` desktop ID.
 Existing source installs should follow the launcher's
 [identity migration steps](docs/INSTALL.md#linux-identity-migration).
 
 ## What it does
 
-The v0.7.9 preview does the following.
+The v0.7.10 preview does the following.
 
 - Opens JPEG, PNG, GIF, WebP, TIFF, SVG, JPEG XL, OpenEXR, and common bitmap
   formats, including bounded animation and multi-page image navigation.
@@ -250,24 +250,30 @@ has room; image zoom does not change.
 
 ## Project status
 
-v0.7.9 adds windowed Fit, collage steps of 4, 9, and 12, a session
-advance after an accepted rating, an Unrated filter, labelled DNG and
-Sony ARW embedded previews, folder entry on the first showable photo,
-restored JPEG rating times, the shortcut list, rating notices that leave
-with the photo, Windows Trash undo, arrow glyphs from bundled Hack, a
-Linux archive linked on Ubuntu 24.04 with a measured GLIBC floor of
-2.39, and a decode error when JPEG XL low-frequency channels do not
-share one grid. The representative-hardware and screen-reader acceptance
-rows remain open; this patch does not complete the v0.8
-release-readiness milestone. The window and controls use wgpu 30 and
-egui 0.37. Pictures stay on the historical sRGB surface.
+v0.7.10 adds composed status sentences in Spanish, French, and German.
+English wording stays the same. Image Information shows an exposure as
+`1/125 s` only when that rational is exact, and uses decimal seconds
+otherwise. A JPEG opens only when a real end marker is in the last 4
+KiB, including a progressive scan whose later marker shares the read.
+The rating disclosure name no longer glues a period to the question
+mark. A charset-only EXIF user comment does not count as comment data.
+Finishing rating discovery still applies the filter, and Show All still
+returns to the photo that was current when the filter was applied. A
+pasted `file://` path decodes `%HH` bytes. Neighbor decodes do not
+consume the collage decode cap. The Linux archive stays linked on
+Ubuntu 24.04 with a measured GLIBC floor of 2.39. The
+representative-hardware and screen-reader acceptance rows remain open;
+this patch does not complete the v0.8 release-readiness milestone.
+Native review of the language catalogs remains open. The window and
+controls use wgpu 30 and egui 0.37. Pictures stay on the historical
+sRGB surface.
 
 The first preview v0.1.0, the v0.1.1 through v0.1.5 patches, v0.2.0, v0.3.0,
-v0.4.0, v0.5.0, v0.6.0 through v0.6.5, and v0.7.0 through v0.7.8 remain
+v0.4.0, v0.5.0, v0.6.0 through v0.6.5, and v0.7.0 through v0.7.9 remain
 published. `main` continues the logical order in the
 [roadmap](docs/ROADMAP.md#order-of-operations-to-10): **v0.8.0** release
 readiness through v0.9 publisher authentication, then v1.0.
-The [current release notes](docs/releases/v0.7.9.md) state the exact
+The [current release notes](docs/releases/v0.7.10.md) state the exact
 limits, including that the representative-hardware product-quality matrix was
 not completed for this tag and that its rows remain open work.
 Unpublished candidates are identified by exact commit and workflow run. The

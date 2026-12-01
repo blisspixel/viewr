@@ -3,7 +3,7 @@
 All notable changes to this project are documented here. The format is human-written
 and organized by user-visible concern.
 
-## Unreleased
+## 0.7.10 - 2026-12-01
 
 - Image Information shows `1/125 s` only when the stored exposure is exactly
   that unit fraction. Another sub-second time uses the decimal seconds

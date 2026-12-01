@@ -19,10 +19,10 @@ Two rules hold across every phase:
 | Item | State |
 | --- | --- |
 | Published install target | Immutable [v0.7.9](https://github.com/blisspixel/viewr/releases/tag/v0.7.9), the viewing, collage, rating, embedded-preview, Linux-archive, and JPEG XL channel patch with its uncollected acceptance rows disclosed |
-| Workspace version | `0.7.10`, preparing the composed-language patch. README and INSTALL stay on the published v0.7.9 installers. Behavior on main since that tag is [Unreleased](../CHANGELOG.md) until the tag-ready change and is not in the v0.7.9 archives |
+| Workspace version | `0.7.10`, verified candidate and tag-ready composed-language patch, including the disclosure, decode, and filter corrections |
 | Active milestone | **v0.8.0** release readiness: repeatable install, update, rollback, association, and provenance checks on an exact candidate |
-| Next version update | This preparation advances the workspace to v0.7.10. Advance to v0.8.0 only after its scope and gates are ready |
-| Next tag allowed | **v0.7.10** after the complete automated patch-release gate; v0.8.0 still requires its release-readiness work. Uncollected hardware or screen-reader rows stay open |
+| Next version update | Advance to v0.8.0 only in a reviewed release-preparation change after its scope and gates are ready |
+| Next tag allowed | **v0.7.10** after green exact-commit tag-ready CI and fuzz; v0.8.0 still requires its release-readiness work. Uncollected hardware or screen-reader rows stay open |
 | Later tags | Blocked until every earlier minor gate is closed |
 
 Phases 0 through 5 and Phase 7 are complete for their local repository scope.
@@ -138,7 +138,7 @@ v0.7.8  Format and command patch          [released, acceptance rows open]
 v0.7.9  Viewing and Linux-archive patch   [released, acceptance rows open]
    |
    v
-v0.7.10 Composed-language patch           [candidate]
+v0.7.10 Composed-language patch           [tag-ready]
    |
    v
 v0.8.0  Release-readiness beta            [next]
@@ -303,7 +303,7 @@ viewing-control changes add no preference, catalog, or activity history.
 | Damaged-file patch released | `0.7.7` | Candidate commit `809bc555515488de62eb970a77f941873090f316`, [candidate run 41383540069](https://github.com/blisspixel/viewr/actions/runs/41383540069), and tag commit `b2aca9940b1c61a8399f254d85c848491f01c1ce` | [Release run 41389245578](https://github.com/blisspixel/viewr/actions/runs/41389245578) passed and published twelve immutable assets. Public archives, checksums, manifests, and provenance verified; extracted Windows doctor passed. v0.8 remains open |
 | Format and command patch released | `0.7.8` | Candidate commit `3098ede5c398569c4ae6fe2dc3d086f0549e8d62`, [candidate run 43903900271](https://github.com/blisspixel/viewr/actions/runs/43903900271), and tag commit `d4e3f089f9e80d3a6fab9f15bdee6a196dcc304a` | [Release run 43917419083](https://github.com/blisspixel/viewr/actions/runs/43917419083) passed and published twelve immutable assets. Public archives, checksums, manifests, and provenance verified; extracted Linux doctor passed. v0.8 remains open |
 | Viewing and Linux-archive patch released | `0.7.9` | Candidate commit `c85a59458812648a3dc3a08fb4370e619f557454`, [candidate run 45931780878](https://github.com/blisspixel/viewr/actions/runs/45931780878), and tag commit `a0bb2f1bb1217566a3765c62468aa5a9be749a98` | [Release run 45937983450](https://github.com/blisspixel/viewr/actions/runs/45937983450) passed and published twelve immutable assets. Public archives, checksums, manifests, and provenance verified; extracted Linux doctor passed and the measured GLIBC floor is 2.39. Hardware, screen-reader, original-M1, and file-association rows stay open. This is not v0.8.0 |
-| Composed-language patch | `0.7.10` | Workspace preparation, including the disclosure, decode, and filter corrections. The changelog stays under Unreleased | README and INSTALL stay on published v0.7.9 until the tag-ready change. Hardware, screen-reader, original-M1, and file-association rows stay open. This is not v0.8.0 |
+| Composed-language patch | `0.7.10` | Candidate commit `344049641d95aa14030466d904c6a7dbcd2821c1` and [candidate run 46725139903](https://github.com/blisspixel/viewr/actions/runs/46725139903) | Candidate passed without publishing. Extracted Linux doctor passed and the measured GLIBC floor is 2.39. Public target remains v0.7.9 until publication. Hardware, screen-reader, original-M1, and file-association rows stay open. This is not v0.8.0 |
 | Carried acceptance work | `0.8.0` after its version update | Full commit SHA plus one non-publishing candidate run | Collect open hardware and assistive-technology rows on a new candidate; never backfill a published tag |
 | v0.8 release line | `0.8.0` | Reviewed version update and exact candidate run | Begins after the v0.8 scope and gates are ready |
 

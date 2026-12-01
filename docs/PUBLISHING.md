@@ -124,8 +124,12 @@ Four version states must not be conflated:
    currently v0.7.9. README and INSTALL use its fixed immutable URLs.
 2. **Workspace version:** the semantic version compiled into `viewr`, used in
    archive names, and recorded in `Cargo.toml` and `Cargo.lock`. It is currently
-   `0.7.9`, the published viewing, collage, rating, embedded-preview,
-   Linux-archive, and JPEG XL channel patch.
+   `0.7.10`, preparing the composed-language patch and the disclosure,
+   decode, and filter corrections.
+   README and INSTALL stay on the published v0.7.9 installers. Ordinary
+   commits after this preparation keep this number until the tag-ready
+   change. The changelog stays under Unreleased and is not part of the
+   published v0.7.9 archives.
 3. **Candidate identity:** the full commit SHA plus one non-publishing
    `Release artifacts` workflow run. A candidate is not a public release, even
    when its workspace version matches the public version. Never identify it by
@@ -210,6 +214,18 @@ assistive-technology, the repeated 50,000-file rating probe, macOS update,
 an original-M1 receipt, full file-association acceptance, or the rest of
 the v0.8 acceptance work. This patch is not v0.8.0.
 
+The v0.7.10 preparation uses the same narrow exception for the composed
+interface language already reviewed on main, and for the exposure, JPEG
+end-marker, rating-disclosure, user-comment, filter-anchor, pasted-path,
+and collage-cap corrections. Spanish, French, and German own the status
+sentences that join a name, a count, or a measurement to the rest of the
+line. English wording stays the same. It requires the
+complete automated gate and one exact candidate. It does not close
+hardware, native assistive-technology, native catalog review, the repeated
+50,000-file rating probe, macOS update, an original-M1 receipt, full
+file-association acceptance, or the rest of the v0.8 acceptance work. This
+patch is not v0.8.0.
+
 Application source, dependencies, workflows, packaging, or user-facing behavior
 instructions changed after a candidate run invalidate that candidate and all
 evidence affected by it. Evidence records, actual release dates, public
@@ -245,7 +261,7 @@ production environment.
    validator when the required platform records are available:
 
    ```text
-   python -B scripts/product_quality_evidence.py gate docs/release-evidence/product-quality/v0.7.9
+   python -B scripts/product_quality_evidence.py gate docs/release-evidence/product-quality/v0.7.10
    ```
 
 2. On a feature branch, make the single version transition described in

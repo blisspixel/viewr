@@ -37,6 +37,8 @@ Start with the document that matches the task.
 
 - [Roadmap](ROADMAP.md): the current release dashboard, version update points,
   ordered next steps, completed phases, and explicit non-goals.
+- [v0.7.10 candidate notes](releases/v0.7.10.md): the prepared composed-language
+  patch, the disclosure and decode corrections, and its explicit evidence limits.
 - [v0.7.9 release notes](releases/v0.7.9.md): the viewing, collage,
   rating, embedded-preview, Linux-archive, and JPEG XL channel patch and
   its explicit evidence limits.

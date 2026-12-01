@@ -10,6 +10,7 @@ and organized by user-visible concern.
   frame, so 2/5 s stays 0.4 s and 4/5 s stays 0.8 s.
 - A JPEG opens only when a real end marker is in the last 4 KiB. The same
   two bytes inside a comment or application segment do not finish a cut scan.
+  A progressive scan still opens when a later marker shares that read.
   A longer scan is judged from the tail that can hold that marker, and a file
   larger than the decoded image cap is damaged without a full scan.
 - The rating disclosure name no longer places a period immediately after the

@@ -306,6 +306,14 @@ _RELEASE_NOTES_THROUGH = {
         "docs/releases/v0.7.8.md",
         "docs/releases/v0.7.9.md",
     ),
+    "0.7.10": (
+        "docs/releases/v0.7.5.md",
+        "docs/releases/v0.7.6.md",
+        "docs/releases/v0.7.7.md",
+        "docs/releases/v0.7.8.md",
+        "docs/releases/v0.7.9.md",
+        "docs/releases/v0.7.10.md",
+    ),
 }
 
 

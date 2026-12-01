@@ -4123,10 +4123,10 @@ const MESSAGES: &[Message] = &[
         german: "viewr aktualisiert die eingebetteten Metadaten im Quell-JPEG. Es erstellt keine Datenbank und keine Begleitdatei.",
     },
     Message {
-        english: "{title}. Ratings are written into this image file and may be visible to other apps.",
-        spanish: "{title}. Las valoraciones se escriben en este archivo de imagen y pueden ser visibles para otras aplicaciones.",
-        french: "{title}. Les notes sont écrites dans ce fichier image et peuvent être visibles par d’autres applications.",
-        german: "{title}. Bewertungen werden in diese Bilddatei geschrieben und können für andere Apps sichtbar sein.",
+        english: "{title} Ratings are written into this image file and may be visible to other apps.",
+        spanish: "{title} Las valoraciones se escriben en este archivo de imagen y pueden ser visibles para otras aplicaciones.",
+        french: "{title} Les notes sont écrites dans ce fichier image et peuvent être visibles par d’autres applications.",
+        german: "{title} Bewertungen werden in diese Bilddatei geschrieben und können für andere Apps sichtbar sein.",
     },
     Message {
         english: "No images are rated {rating} or higher.",

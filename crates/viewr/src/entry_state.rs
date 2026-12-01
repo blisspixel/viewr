@@ -139,9 +139,41 @@ pub(crate) fn parse_clipboard_path(raw: &str) -> ClipboardPathResult {
             }
         }
     } else {
-        unquoted
+        return ClipboardPathResult::Path(PathBuf::from(unquoted));
     };
-    ClipboardPathResult::Path(PathBuf::from(path_str))
+    ClipboardPathResult::Path(PathBuf::from(percent_decode_file_url(path_str)))
+}
+
+/// Decode `%HH` bytes in a `file://` path. A literal pasted path is not decoded.
+fn percent_decode_file_url(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && let Some(decoded_byte) = percent_byte(bytes.get(index + 1), bytes.get(index + 2))
+        {
+            decoded.push(decoded_byte);
+            index += 3;
+            continue;
+        }
+        decoded.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8(decoded).unwrap_or_else(|_| value.to_owned())
+}
+
+fn percent_byte(high: Option<&u8>, low: Option<&u8>) -> Option<u8> {
+    Some((hex_nibble(*high?)? << 4) | hex_nibble(*low?)?)
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 #[must_use]
@@ -863,6 +895,20 @@ mod tests {
         assert_eq!(
             parse_clipboard_path("file:///home/user/img.png"),
             ClipboardPathResult::Path(PathBuf::from("/home/user/img.png"))
+        );
+        #[cfg(not(target_os = "windows"))]
+        assert_eq!(
+            parse_clipboard_path("file:///home/user/My%20Photos/img.png"),
+            ClipboardPathResult::Path(PathBuf::from("/home/user/My Photos/img.png"))
+        );
+        #[cfg(not(target_os = "windows"))]
+        assert_eq!(
+            parse_clipboard_path("file://localhost/home/user/My%20Photos/img.png"),
+            ClipboardPathResult::Path(PathBuf::from("/home/user/My Photos/img.png"))
+        );
+        assert_eq!(
+            parse_clipboard_path("photos/My%20cat.png"),
+            ClipboardPathResult::Path(PathBuf::from("photos/My%20cat.png"))
         );
     }
 }

@@ -81,6 +81,7 @@ struct PrefetchJobContext {
     generation: u64,
     cancellation: Arc<AtomicU64>,
     foreground_proven: bool,
+    collage: bool,
 }
 
 /// One current-generation completion whose path came from owner context.
@@ -184,10 +185,10 @@ impl PrefetchSchedule {
         N: FnOnce() + Send + 'static,
         S: FnOnce(Box<dyn FnOnce() + Send>) -> bool,
     {
-        if self.active.len() >= MAX_ACTIVE_COLLAGE_JOBS {
+        if self.collage_in_flight() >= MAX_ACTIVE_COLLAGE_JOBS {
             return false;
         }
-        self.request_with(path, notify, schedule, move |path, cancellation| {
+        self.submit(path, notify, schedule, true, move |path, cancellation| {
             collage_decode(
                 DecodedImage::load_background_if_current(path, cancellation, 0),
                 max_pixels,
@@ -209,10 +210,10 @@ impl PrefetchSchedule {
         N: FnOnce() + Send + 'static,
         S: FnOnce(Box<dyn FnOnce() + Send>) -> bool,
     {
-        if self.active.len() >= MAX_ACTIVE_COLLAGE_JOBS {
+        if self.collage_in_flight() >= MAX_ACTIVE_COLLAGE_JOBS {
             return false;
         }
-        self.request_with(path, notify, schedule, move |path, cancellation| {
+        self.submit(path, notify, schedule, true, move |path, cancellation| {
             collage_decode(
                 DecodedImage::load_scanned_background_if_current(path, provenance, cancellation, 0),
                 max_pixels,
@@ -221,7 +222,30 @@ impl PrefetchSchedule {
         })
     }
 
+    fn collage_in_flight(&self) -> usize {
+        self.active
+            .iter()
+            .filter(|job| job.context().collage)
+            .count()
+    }
+
     fn request_with<N, S, W>(&mut self, path: PathBuf, notify: N, schedule: S, worker: W) -> bool
+    where
+        N: FnOnce() + Send + 'static,
+        S: FnOnce(Box<dyn FnOnce() + Send>) -> bool,
+        W: FnOnce(&Path, &AtomicU64) -> PrefetchResult + Send + 'static,
+    {
+        self.submit(path, notify, schedule, false, worker)
+    }
+
+    fn submit<N, S, W>(
+        &mut self,
+        path: PathBuf,
+        notify: N,
+        schedule: S,
+        collage: bool,
+        worker: W,
+    ) -> bool
     where
         N: FnOnce() + Send + 'static,
         S: FnOnce(Box<dyn FnOnce() + Send>) -> bool,
@@ -236,6 +260,7 @@ impl PrefetchSchedule {
             generation: self.generation,
             cancellation: Arc::clone(&cancellation),
             foreground_proven: false,
+            collage,
         };
         let worker_path = path;
         try_schedule_one_shot(
@@ -1050,6 +1075,34 @@ mod tests {
                 true
             },
         ));
+
+        let mut mixed = PrefetchSchedule::default();
+        assert!(mixed.request(
+            PathBuf::from("neighbor-a.png"),
+            || {},
+            |task| {
+                drop(task);
+                true
+            },
+        ));
+        assert!(mixed.request(
+            PathBuf::from("neighbor-b.png"),
+            || {},
+            |task| {
+                drop(task);
+                true
+            },
+        ));
+        assert!(mixed.request_collage(
+            PathBuf::from("collage.png"),
+            100_000,
+            || {},
+            |task| {
+                drop(task);
+                true
+            },
+        ));
+        assert_eq!(mixed.collage_in_flight(), 1);
     }
 
     #[test]

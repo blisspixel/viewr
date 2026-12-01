@@ -1728,27 +1728,154 @@ fn validate_decoder_allocation(decoder: &impl image::ImageDecoder) -> Result<(),
     Ok(())
 }
 
-/// The end marker is sought only in the tail. A header segment must not
-/// vouch for a scan that never reaches its end, and 4 KiB covers the marker
-/// plus ordinary trailing padding.
+const JPEG_END_MARKER_TAIL: u64 = 4096;
+
+/// Do not walk a JPEG larger than the decoded RGBA cap. The end-marker check
+/// runs before decoder limits, and a larger stream would be read in full.
+const JPEG_EOI_MAX_STREAM: u64 = viewr_protocol::MAX_RGBA_BYTES;
+
+/// The end marker is a JPEG marker in the last 4 KiB. A byte pair inside a
+/// comment or application segment does not prove the scan finished. Ordinary
+/// trailing padding still has to stay inside that tail.
 fn jpeg_stream_has_eoi<R: BufRead + Seek>(reader: &mut R) -> Result<bool, Error> {
     let stream_len = reader
         .seek(SeekFrom::End(0))
         .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
-    if stream_len < 2 {
+    if stream_len > JPEG_EOI_MAX_STREAM {
         return Ok(false);
     }
-    let inspect_len = stream_len.min(4096);
-    let offset = i64::try_from(inspect_len)
+    reader
+        .rewind()
+        .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
+    Ok(jpeg_eoi_offset(reader, stream_len)?
+        .is_some_and(|offset| stream_len.saturating_sub(offset) <= JPEG_END_MARKER_TAIL))
+}
+
+fn read_or_end<R: Read>(reader: &mut R, buf: &mut [u8]) -> Result<bool, Error> {
+    match reader.read_exact(buf) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(error) => Err(Error::Decode(format!("open/decode failed: {error}"))),
+    }
+}
+
+fn jpeg_eoi_offset<R: BufRead + Seek>(
+    reader: &mut R,
+    stream_len: u64,
+) -> Result<Option<u64>, Error> {
+    let mut header = [0u8; 2];
+    if !read_or_end(reader, &mut header)? || header != [0xFF, 0xD8] {
+        return Ok(None);
+    }
+    let mut position = 2u64;
+    let mut pending = None;
+    loop {
+        let marker = match pending.take() {
+            Some(marker) => marker,
+            None => match next_jpeg_marker(reader, &mut position)? {
+                Some(marker) => marker,
+                None => return Ok(None),
+            },
+        };
+        if marker == 0xD9 {
+            return Ok(Some(position.saturating_sub(2)));
+        }
+        if marker == 0xDA {
+            if !skip_jpeg_payload(reader, &mut position, stream_len)? {
+                return Ok(None);
+            }
+            pending = scan_jpeg_entropy(reader, &mut position, stream_len)?;
+            if pending.is_none() {
+                return Ok(None);
+            }
+            continue;
+        }
+        if marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
+            continue;
+        }
+        if !skip_jpeg_payload(reader, &mut position, stream_len)? {
+            return Ok(None);
+        }
+    }
+}
+
+fn next_jpeg_marker<R: Read>(reader: &mut R, position: &mut u64) -> Result<Option<u8>, Error> {
+    let mut byte = [0u8; 1];
+    if !read_or_end(reader, &mut byte)? || byte[0] != 0xFF {
+        return Ok(None);
+    }
+    *position += 1;
+    loop {
+        if !read_or_end(reader, &mut byte)? {
+            return Ok(None);
+        }
+        *position += 1;
+        if byte[0] != 0xFF {
+            return Ok(Some(byte[0]));
+        }
+    }
+}
+
+fn skip_jpeg_payload<R: Read + Seek>(
+    reader: &mut R,
+    position: &mut u64,
+    stream_len: u64,
+) -> Result<bool, Error> {
+    let mut len_buf = [0u8; 2];
+    if !read_or_end(reader, &mut len_buf)? {
+        return Ok(false);
+    }
+    *position += 2;
+    let length = u16::from_be_bytes(len_buf);
+    if length < 2 {
+        return Ok(false);
+    }
+    let payload = u64::from(length - 2);
+    if position.saturating_add(payload) > stream_len {
+        return Ok(false);
+    }
+    let offset = i64::try_from(payload)
         .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
     reader
-        .seek(SeekFrom::End(-offset))
+        .seek(SeekFrom::Current(offset))
         .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
-    let mut tail = vec![0u8; inspect_len as usize];
-    reader
-        .read_exact(&mut tail)
-        .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
-    Ok(tail.windows(2).any(|pair| pair == [0xFF, 0xD9]))
+    *position += payload;
+    Ok(true)
+}
+
+fn scan_jpeg_entropy<R: Read>(
+    reader: &mut R,
+    position: &mut u64,
+    stream_len: u64,
+) -> Result<Option<u8>, Error> {
+    let mut pending_ff = false;
+    let mut buf = [0u8; 8192];
+    while *position < stream_len {
+        let remaining = usize::try_from(stream_len - *position).unwrap_or(buf.len());
+        let want = remaining.min(buf.len());
+        let read = reader
+            .read(&mut buf[..want])
+            .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
+        if read == 0 {
+            return Ok(None);
+        }
+        for &byte in &buf[..read] {
+            *position += 1;
+            if pending_ff {
+                pending_ff = false;
+                if byte == 0x00 || (0xD0..=0xD7).contains(&byte) {
+                    continue;
+                }
+                if byte == 0xFF {
+                    pending_ff = true;
+                    continue;
+                }
+                return Ok(Some(byte));
+            }
+            pending_ff = byte == 0xFF;
+        }
+    }
+    Ok(None)
 }
 
 /// Convert a non-negative CSS/SVG length to a whole pixel count of at least 1.
@@ -3166,6 +3293,87 @@ mod tests {
                 Ok(_) => panic!("JPEG missing its end marker decoded at minus {cut}"),
             }
         }
+    }
+
+    #[test]
+    fn jpeg_end_marker_inside_a_comment_does_not_finish_a_cut_scan() {
+        let image = image::RgbImage::from_fn(8, 8, |x, y| {
+            image::Rgb([(x * 30) as u8, (y * 30) as u8, 40])
+        });
+        let mut full = Vec::new();
+        image
+            .write_to(&mut Cursor::new(&mut full), image::ImageFormat::Jpeg)
+            .expect("encode JPEG");
+        assert!(full.starts_with(&[0xFF, 0xD8]));
+        assert!(full.ends_with(&[0xFF, 0xD9]));
+        let mut payload = b"padding ".to_vec();
+        payload.extend_from_slice(&[0xFF, 0xD9]);
+        let length = u16::try_from(payload.len() + 2).expect("comment length");
+        let mut commented = Vec::with_capacity(full.len() + payload.len() + 4);
+        commented.extend_from_slice(&[0xFF, 0xD8, 0xFF, 0xFE]);
+        commented.extend_from_slice(&length.to_be_bytes());
+        commented.extend_from_slice(&payload);
+        commented.extend_from_slice(&full[2..]);
+        assert!(
+            DecodedImage::load_from_memory(&commented).is_ok(),
+            "a comment byte pair does not hide a real end marker"
+        );
+        commented.truncate(commented.len() - 2);
+        assert!(
+            commented.windows(2).any(|pair| pair == [0xFF, 0xD9]),
+            "the cut fixture still contains the comment byte pair"
+        );
+        match DecodedImage::load_from_memory(&commented) {
+            Err(error) => {
+                let failure = crate::presentation::explain_open_failure(
+                    crate::locale::Language::English,
+                    &error,
+                );
+                assert_eq!(failure.sentence, "The file is damaged or incomplete.");
+                assert!(!failure.allows_retry(), "{error}");
+            }
+            Ok(_) => panic!("comment end-marker bytes decoded a cut JPEG"),
+        }
+    }
+
+    #[test]
+    fn jpeg_larger_than_the_decode_cap_is_damaged_without_a_full_scan() {
+        use std::io::{Seek, SeekFrom};
+
+        struct Claimed {
+            reads: AtomicUsize,
+        }
+        impl Read for Claimed {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.reads.fetch_add(1, Ordering::Relaxed);
+                if buf.len() >= 2 {
+                    buf[0] = 0xFF;
+                    buf[1] = 0xD8;
+                    return Ok(2);
+                }
+                Ok(0)
+            }
+        }
+        impl Seek for Claimed {
+            fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+                match pos {
+                    SeekFrom::End(0) => Ok(viewr_protocol::MAX_RGBA_BYTES + 1),
+                    SeekFrom::Start(0) => Ok(0),
+                    other => Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!("unexpected seek: {other:?}"),
+                    )),
+                }
+            }
+        }
+
+        let claimed = Claimed {
+            reads: AtomicUsize::new(0),
+        };
+        let mut reader = std::io::BufReader::new(claimed);
+        let found = super::jpeg_stream_has_eoi(&mut reader).expect("size check");
+        assert!(!found);
+        assert_eq!(reader.get_ref().reads.load(Ordering::Relaxed), 0);
     }
 
     #[test]

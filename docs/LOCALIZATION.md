@@ -132,10 +132,10 @@ of by review:
   `image_info::focal_length_follows_the_selected_language` proves the frame for
   a focal length. The mm abbreviation stays, the length is inserted once, and
   the decimal separator follows the selected language.
-  `image_info::exposure_follows_the_selected_language` proves the frames for a
-  fractional exposure and a longer exposure. The fraction is inserted once, a
-  longer time uses the language's decimal separator, and a zero or missing
-  rational stays hidden.
+  `image_info::exposure_follows_the_selected_language` proves the frames for an
+  exact unit fraction and for every other exposure. The fraction is inserted
+  once, other times use the language's decimal separator, and a zero or
+  missing rational stays hidden.
   `ui::crop_dimension_label_follows_the_selected_language` proves the frame for
   the crop overlay's pixel size. Both counts are inserted once, and the
   multiplication sign and px abbreviation stay. The accessible crop sentence

@@ -3740,7 +3740,9 @@ fn render_rating_disclosure(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, fram
     let disclosure = frame
         .language
         .fill(
-            tr!("{title}. Ratings are written into this image file and may be visible to other apps."),
+            tr!(
+                "{title} Ratings are written into this image file and may be visible to other apps."
+            ),
             &[("title", &title)],
         )
         .into_string();
@@ -8591,6 +8593,10 @@ mod tests {
                 "missing rating disclosure content: {expected}; exposed: {exposed:?}"
             );
         }
+        assert!(
+            exposed.iter().all(|text| !text.contains("?.")),
+            "rating disclosure glued a period to the question: {exposed:?}"
+        );
 
         let mut tab_input = accessibility_input();
         tab_input.events.push(egui::Event::Key {

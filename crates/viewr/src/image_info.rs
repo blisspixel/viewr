@@ -247,7 +247,7 @@ fn inspect_metadata(details: &mut ImageDetails, metadata: &Metadata) {
                 details.has_description_or_comment |= clean_text(value).is_some();
             }
             ExifTag::UserComment(value) => {
-                details.has_description_or_comment |= !value.is_empty();
+                details.has_description_or_comment |= user_comment_has_text(value);
             }
             ExifTag::Software(value) => {
                 details.has_software_history |= clean_text(value).is_some();
@@ -1452,21 +1452,45 @@ pub(crate) fn format_exposure(value: &uR64, language: Language) -> Option<String
     if seconds <= 0.0 {
         return None;
     }
-    if seconds < 1.0 {
-        let fraction = format!("{:.0}", 1.0 / seconds);
-        Some(
+    if let Some(fraction) = unit_exposure_fraction(value) {
+        let fraction = fraction.to_string();
+        return Some(
             language
                 .fill(EXPOSURE_FRACTION, &[("fraction", fraction.as_str())])
                 .into_string(),
-        )
-    } else {
-        let shown = language.format_decimal(seconds, 1);
-        Some(
-            language
-                .fill(EXPOSURE_SECONDS, &[("seconds", shown.as_str())])
-                .into_string(),
-        )
+        );
     }
+    let shown = language.format_decimal(seconds, 1);
+    Some(
+        language
+            .fill(EXPOSURE_SECONDS, &[("seconds", shown.as_str())])
+            .into_string(),
+    )
+}
+
+/// `1/N` only when the stored rational is exactly that unit fraction.
+///
+/// Rounding the reciprocal would show 2/5 s as `1/2 s` and 4/5 s as `1/1 s`.
+fn unit_exposure_fraction(value: &uR64) -> Option<u32> {
+    let numerator = value.nominator;
+    let denominator = value.denominator;
+    if numerator == 0 || denominator <= numerator || !denominator.is_multiple_of(numerator) {
+        return None;
+    }
+    Some(denominator / numerator)
+}
+
+/// A character-code prefix alone is not comment text.
+fn user_comment_has_text(value: &[u8]) -> bool {
+    let text = match value {
+        [b'A', b'S', b'C', b'I', b'I', 0, 0, 0, rest @ ..]
+        | [b'J', b'I', b'S', 0, 0, 0, 0, 0, rest @ ..]
+        | [b'U', b'N', b'I', b'C', b'O', b'D', b'E', 0, rest @ ..]
+        | [0, 0, 0, 0, 0, 0, 0, 0, rest @ ..] => rest,
+        other => other,
+    };
+    text.iter()
+        .any(|byte| !matches!(byte, 0 | b' ' | b'\t' | b'\n' | b'\r'))
 }
 
 const fn greatest_common_divisor(mut left: u32, mut right: u32) -> u32 {
@@ -1838,6 +1862,26 @@ mod tests {
             format_exposure(&slow, Language::English).as_deref(),
             Some("1.5 s")
         );
+        let two_fifths = uR64 {
+            nominator: 2,
+            denominator: 5,
+        };
+        let four_fifths = uR64 {
+            nominator: 4,
+            denominator: 5,
+        };
+        assert_eq!(
+            format_exposure(&two_fifths, Language::English).as_deref(),
+            Some("0.4 s")
+        );
+        assert_eq!(
+            format_exposure(&four_fifths, Language::English).as_deref(),
+            Some("0.8 s")
+        );
+        assert_eq!(
+            format_exposure(&two_fifths, Language::German).as_deref(),
+            Some("0,4 s")
+        );
         assert_eq!(format_exposure(&zero, Language::English), None);
         assert_eq!(format_exposure(&missing, Language::English), None);
         for language in [Language::Spanish, Language::French, Language::German] {
@@ -2051,6 +2095,16 @@ mod tests {
         assert!(details.has_owner_or_author);
         assert!(details.has_device_identifier);
         assert!(details.has_description_or_comment);
+
+        let mut charset_only = ImageDetails::default();
+        let mut prefix = Metadata::new();
+        prefix.set_tag(ExifTag::UserComment(b"ASCII\0\0\0".to_vec()));
+        inspect_metadata(&mut charset_only, &prefix);
+        assert!(!charset_only.has_description_or_comment);
+        let mut prefixed = Metadata::new();
+        prefixed.set_tag(ExifTag::UserComment(b"ASCII\0\0\0note".to_vec()));
+        inspect_metadata(&mut charset_only, &prefixed);
+        assert!(charset_only.has_description_or_comment);
         assert!(details.has_software_history);
         assert!(details.has_embedded_thumbnail);
         assert!(details.has_maker_specific_data);

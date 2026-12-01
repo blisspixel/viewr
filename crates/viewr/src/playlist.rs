@@ -205,6 +205,9 @@ impl Playlist {
     }
 
     pub(crate) fn set_filter(&mut self, filter: RatingFilter) -> FilterSelection {
+        if filter == self.filter && self.outside_filter {
+            return FilterSelection::Stay;
+        }
         let previous_index = self.index;
         self.empty_anchor = previous_index;
         self.filter = filter;
@@ -252,7 +255,7 @@ impl Playlist {
         };
         self.ratings[index] = state;
         self.rebuild_visible();
-        self.outside_filter = !state.matches(self.filter) && self.index == index;
+        self.outside_filter = !self.current_rating().matches(self.filter);
         true
     }
 
@@ -314,7 +317,9 @@ impl Playlist {
             return false;
         }
         self.index = index;
-        self.empty_anchor = index;
+        if matches!(self.filter, RatingFilter::All) {
+            self.empty_anchor = index;
+        }
         self.outside_filter = !self.current_rating().matches(self.filter);
         true
     }
@@ -643,7 +648,11 @@ impl Playlist {
         self.files.insert(index, path);
         self.ratings.insert(index, rating);
         self.provenance.insert(index, provenance);
-        if index <= self.index && self.files.len() > 1 {
+        let shifts_existing_rows = self.files.len() > 1;
+        if shifts_existing_rows && index <= self.empty_anchor {
+            self.empty_anchor = self.empty_anchor.saturating_add(1);
+        }
+        if shifts_existing_rows && index <= self.index {
             self.index = self.index.saturating_add(1);
         }
         self.rebuild_visible();
@@ -1386,5 +1395,49 @@ mod tests {
         );
         assert_eq!(playlist.provenance.len(), playlist.files.len());
         assert_eq!(playlist.ratings.len(), playlist.files.len());
+    }
+
+    #[test]
+    fn repeating_the_same_filter_keeps_an_explicit_outside_photo() {
+        let mut playlist = rated_playlist(2);
+        let filter = RatingFilter::AtLeast(Rating::new(4).unwrap());
+        assert_eq!(playlist.set_filter(filter), FilterSelection::Stay);
+        assert!(playlist.set_rating(&path(2), RatingState::Rated(Rating::new(3).unwrap())));
+        assert!(playlist.outside_filter());
+        assert_eq!(playlist.set_filter(filter), FilterSelection::Stay);
+        assert!(playlist.outside_filter());
+        assert_eq!(playlist.index, 2);
+        assert!(playlist.set_rating(&path(0), RatingState::Unrated));
+        assert!(playlist.outside_filter());
+        assert_eq!(playlist.index, 2);
+    }
+
+    #[test]
+    fn filtered_selection_keeps_the_show_all_anchor() {
+        let mut playlist = rated_playlist(1);
+        let filter = RatingFilter::AtLeast(Rating::new(4).unwrap());
+        assert_eq!(playlist.set_filter(filter), FilterSelection::Select(2));
+        assert!(playlist.select(2));
+        assert_eq!(playlist.show_all(), FilterSelection::Select(1));
+
+        let mut browsing = rated_playlist(0);
+        assert!(browsing.select(3));
+        assert_eq!(browsing.show_all(), FilterSelection::Stay);
+        assert_eq!(browsing.index, 3);
+    }
+
+    #[test]
+    fn inserting_before_the_anchor_keeps_show_all_on_the_same_photo() {
+        let mut playlist = rated_playlist(1);
+        assert_eq!(
+            playlist.set_filter(RatingFilter::AtLeast(Rating::new(4).unwrap())),
+            FilterSelection::Select(2)
+        );
+        assert!(playlist.select(2));
+        playlist.insert_path(0, path(99), RatingState::Unrated, None);
+        assert_eq!(playlist.files[playlist.index], path(2));
+        assert_eq!(playlist.show_all(), FilterSelection::Select(2));
+        assert!(playlist.select(2));
+        assert_eq!(playlist.files[playlist.index], path(1));
     }
 }

@@ -10,15 +10,17 @@ and organized by user-visible concern.
   frame, so 2/5 s stays 0.4 s and 4/5 s stays 0.8 s.
 - A JPEG opens only when a real end marker is in the last 4 KiB. The same
   two bytes inside a comment or application segment do not finish a cut scan.
-  A file larger than the decoded image cap is damaged without a full scan.
+  A longer scan is judged from the tail that can hold that marker, and a file
+  larger than the decoded image cap is damaged without a full scan.
 - The rating disclosure name no longer places a period immediately after the
   question mark.
 - An EXIF user comment that contains only its character-code prefix does not
   count as description or comment data.
 - Reapplying the current rating filter leaves an explicit outside-filter
-  photo where it is. Show All still returns to the photo that was current
-  when the filter was applied, including after a file is inserted ahead of it.
-  Rating another file does not clear that outside-filter state.
+  photo where it is. Finishing rating discovery still applies that filter.
+  Show All still returns to the photo that was current when the filter was
+  applied, including after a file is inserted ahead of it. Rating another
+  file does not clear that outside-filter state.
 - A pasted `file://` path decodes `%HH` bytes. A path pasted without that
   scheme stays literal.
 - Neighbor decodes do not consume the two-slot collage decode cap.

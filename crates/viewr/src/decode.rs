@@ -1730,13 +1730,22 @@ fn validate_decoder_allocation(decoder: &impl image::ImageDecoder) -> Result<(),
 
 const JPEG_END_MARKER_TAIL: u64 = 4096;
 
-/// Do not walk a JPEG larger than the decoded RGBA cap. The end-marker check
-/// runs before decoder limits, and a larger stream would be read in full.
+/// A segment length is a `u16`, so a segment that covers the end-marker tail
+/// starts at most this far before that tail.
+const JPEG_SEGMENT_LOOKBACK: u64 = 65536;
+
+/// Bytes that can contain both a covering segment header and the end marker.
+const JPEG_EOI_SCAN_WINDOW: u64 = JPEG_END_MARKER_TAIL + JPEG_SEGMENT_LOOKBACK;
+
+/// Do not inspect a JPEG larger than the decoded RGBA cap. The end-marker
+/// check runs before decoder limits.
 const JPEG_EOI_MAX_STREAM: u64 = viewr_protocol::MAX_RGBA_BYTES;
 
 /// The end marker is a JPEG marker in the last 4 KiB. A byte pair inside a
 /// comment or application segment does not prove the scan finished. Ordinary
-/// trailing padding still has to stay inside that tail.
+/// trailing padding still has to stay inside that tail. A longer stream is
+/// judged from the window that can hold that marker, not by reading every
+/// entropy byte.
 fn jpeg_stream_has_eoi<R: BufRead + Seek>(reader: &mut R) -> Result<bool, Error> {
     let stream_len = reader
         .seek(SeekFrom::End(0))
@@ -1744,11 +1753,70 @@ fn jpeg_stream_has_eoi<R: BufRead + Seek>(reader: &mut R) -> Result<bool, Error>
     if stream_len > JPEG_EOI_MAX_STREAM {
         return Ok(false);
     }
+    if stream_len > JPEG_EOI_SCAN_WINDOW {
+        return jpeg_tail_has_eoi(reader, stream_len);
+    }
     reader
         .rewind()
         .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
     Ok(jpeg_eoi_offset(reader, stream_len)?
         .is_some_and(|offset| stream_len.saturating_sub(offset) <= JPEG_END_MARKER_TAIL))
+}
+
+fn jpeg_tail_has_eoi<R: Read + Seek>(reader: &mut R, stream_len: u64) -> Result<bool, Error> {
+    reader
+        .seek(SeekFrom::Start(0))
+        .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
+    let mut soi = [0u8; 2];
+    if !read_or_end(reader, &mut soi)? || soi != [0xFF, 0xD8] {
+        return Ok(false);
+    }
+    let start = stream_len - JPEG_EOI_SCAN_WINDOW;
+    reader
+        .seek(SeekFrom::Start(start))
+        .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
+    let window = usize::try_from(JPEG_EOI_SCAN_WINDOW)
+        .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
+    let mut suffix = vec![0u8; window];
+    if !read_or_end(reader, &mut suffix)? {
+        return Ok(false);
+    }
+    Ok(suffix_has_uncovered_eoi(&suffix))
+}
+
+/// `marker` has a two-byte length when it is not fill, a stuffed zero, or a
+/// standalone marker.
+fn jpeg_marker_has_length(marker: u8) -> bool {
+    !matches!(marker, 0x00 | 0x01 | 0xD0..=0xD9 | 0xFF)
+}
+
+/// An end marker in the last 4 KiB counts only when no length-delimited
+/// header in this window covers its first byte.
+fn suffix_has_uncovered_eoi(suffix: &[u8]) -> bool {
+    let tail_start = suffix.len().saturating_sub(JPEG_END_MARKER_TAIL as usize);
+    let mut cover_end = 0usize;
+    let mut found = false;
+    let mut index = 0;
+    while index + 1 < suffix.len() {
+        if index >= cover_end
+            && index >= tail_start
+            && suffix[index] == 0xFF
+            && suffix[index + 1] == 0xD9
+        {
+            found = true;
+        }
+        if index + 3 < suffix.len()
+            && suffix[index] == 0xFF
+            && jpeg_marker_has_length(suffix[index + 1])
+        {
+            let length = usize::from(u16::from_be_bytes([suffix[index + 2], suffix[index + 3]]));
+            if length >= 2 {
+                cover_end = cover_end.max(index.saturating_add(2).saturating_add(length));
+            }
+        }
+        index += 1;
+    }
+    found
 }
 
 fn read_or_end<R: Read>(reader: &mut R, buf: &mut [u8]) -> Result<bool, Error> {
@@ -1843,7 +1911,7 @@ fn skip_jpeg_payload<R: Read + Seek>(
     Ok(true)
 }
 
-fn scan_jpeg_entropy<R: Read>(
+fn scan_jpeg_entropy<R: Read + Seek>(
     reader: &mut R,
     position: &mut u64,
     stream_len: u64,
@@ -1859,7 +1927,7 @@ fn scan_jpeg_entropy<R: Read>(
         if read == 0 {
             return Ok(None);
         }
-        for &byte in &buf[..read] {
+        for (index, &byte) in buf[..read].iter().enumerate() {
             *position += 1;
             if pending_ff {
                 pending_ff = false;
@@ -1869,6 +1937,14 @@ fn scan_jpeg_entropy<R: Read>(
                 if byte == 0xFF {
                     pending_ff = true;
                     continue;
+                }
+                let leftover = read - index - 1;
+                if leftover > 0 {
+                    let back = i64::try_from(leftover)
+                        .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
+                    reader
+                        .seek(SeekFrom::Current(-back))
+                        .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
                 }
                 return Ok(Some(byte));
             }
@@ -3334,6 +3410,102 @@ mod tests {
             }
             Ok(_) => panic!("comment end-marker bytes decoded a cut JPEG"),
         }
+    }
+
+    #[test]
+    fn jpeg_scan_keeps_bytes_after_a_mid_buffer_marker() {
+        let mut bytes = vec![0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x02];
+        bytes.extend(std::iter::repeat_n(0x11u8, 64));
+        bytes.extend_from_slice(&[0xFF, 0x00, 0xFF, 0xD0]);
+        bytes.extend(std::iter::repeat_n(0x22u8, 32));
+        bytes.extend_from_slice(&[
+            0xFF, 0xC4, 0x00, 0x02, 0xFF, 0xDA, 0x00, 0x02, 0x44, 0xFF, 0xD9,
+        ]);
+        let mut reader = std::io::Cursor::new(bytes);
+        assert!(
+            super::jpeg_stream_has_eoi(&mut reader).expect("marker walk"),
+            "a marker inside one read must leave the following bytes readable"
+        );
+    }
+
+    #[test]
+    fn jpeg_tail_judges_a_long_scan_without_reading_the_middle() {
+        use std::io::{Seek, SeekFrom};
+
+        const LEN: u64 = super::JPEG_EOI_SCAN_WINDOW + 80_000;
+        struct Sparse {
+            pos: u64,
+            middle_reads: u64,
+        }
+        impl Read for Sparse {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.pos >= LEN || buf.is_empty() {
+                    return Ok(0);
+                }
+                let n = buf
+                    .len()
+                    .min(usize::try_from(LEN - self.pos).unwrap_or(buf.len()));
+                let tail = LEN - super::JPEG_EOI_SCAN_WINDOW;
+                for (offset, slot) in buf.iter_mut().enumerate().take(n) {
+                    let at = self.pos + u64::try_from(offset).unwrap_or(0);
+                    if at >= 8 * 1024 && at < tail {
+                        self.middle_reads += 1;
+                    }
+                    *slot = match at {
+                        0 => 0xFF,
+                        1 => 0xD8,
+                        position if position + 2 == LEN => 0xFF,
+                        position if position + 1 == LEN => 0xD9,
+                        _ => 0x11,
+                    };
+                }
+                self.pos += u64::try_from(n).unwrap_or(0);
+                Ok(n)
+            }
+        }
+        impl Seek for Sparse {
+            fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+                let next = match pos {
+                    SeekFrom::Start(offset) => offset,
+                    SeekFrom::End(offset) => LEN
+                        .checked_add_signed(offset)
+                        .ok_or_else(|| std::io::Error::other("seek"))?,
+                    SeekFrom::Current(offset) => self
+                        .pos
+                        .checked_add_signed(offset)
+                        .ok_or_else(|| std::io::Error::other("seek"))?,
+                };
+                self.pos = next;
+                Ok(self.pos)
+            }
+        }
+
+        let sparse = Sparse {
+            pos: 0,
+            middle_reads: 0,
+        };
+        let mut reader = std::io::BufReader::new(sparse);
+        assert!(
+            super::jpeg_stream_has_eoi(&mut reader).expect("tail check"),
+            "the end marker in a long scan is in the tail"
+        );
+        assert_eq!(reader.get_ref().middle_reads, 0);
+
+        let mut covered = vec![0x11u8; usize::try_from(LEN).unwrap()];
+        covered[0] = 0xFF;
+        covered[1] = 0xD8;
+        let comment_at = covered.len() - 32;
+        covered[comment_at] = 0xFF;
+        covered[comment_at + 1] = 0xFE;
+        let comment_len = 30u16;
+        covered[comment_at + 2..comment_at + 4].copy_from_slice(&comment_len.to_be_bytes());
+        covered[comment_at + 8] = 0xFF;
+        covered[comment_at + 9] = 0xD9;
+        let mut covered_reader = std::io::Cursor::new(covered);
+        assert!(
+            !super::jpeg_stream_has_eoi(&mut covered_reader).expect("covered tail"),
+            "a comment byte pair in the tail does not finish a long scan"
+        );
     }
 
     #[test]

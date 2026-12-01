@@ -272,7 +272,12 @@ impl Playlist {
             }
         }
         self.rebuild_visible();
-        self.outside_filter = !self.current_rating().matches(self.filter);
+        // Discovery is not an explicit choice to keep the current photo.
+        // Setting the flag here would make the following `set_filter` stay
+        // on a photo that was only outside because its rating had not arrived.
+        if self.current_rating().matches(self.filter) {
+            self.outside_filter = false;
+        }
     }
 
     pub(crate) fn navigation_target(&self, delta: isize) -> Option<usize> {
@@ -1410,6 +1415,32 @@ mod tests {
         assert!(playlist.set_rating(&path(0), RatingState::Unrated));
         assert!(playlist.outside_filter());
         assert_eq!(playlist.index, 2);
+    }
+
+    #[test]
+    fn discovery_applies_the_filter_after_ratings_leave_loading() {
+        let filter = RatingFilter::AtLeast(Rating::new(4).unwrap());
+        let mut playlist = Playlist::new((0..3).map(path).collect(), 1);
+        assert_eq!(playlist.set_filter(filter), FilterSelection::Empty);
+        assert!(!playlist.outside_filter());
+        playlist.set_discovered_ratings(&[
+            (path(0), RatingState::Rated(Rating::new(5).unwrap())),
+            (path(1), RatingState::Rated(Rating::new(1).unwrap())),
+            (path(2), RatingState::Rated(Rating::new(5).unwrap())),
+        ]);
+        assert!(!playlist.outside_filter());
+        assert_eq!(playlist.set_filter(filter), FilterSelection::Select(2));
+
+        let mut none = Playlist::new((0..3).map(path).collect(), 1);
+        assert_eq!(none.set_filter(filter), FilterSelection::Empty);
+        none.set_discovered_ratings(&[
+            (path(0), RatingState::Unrated),
+            (path(1), RatingState::Rated(Rating::new(2).unwrap())),
+            (path(2), RatingState::Unrated),
+        ]);
+        assert_eq!(none.set_filter(filter), FilterSelection::Empty);
+        assert!(none.empty_filter_can_show_all());
+        assert!(!none.outside_filter());
     }
 
     #[test]

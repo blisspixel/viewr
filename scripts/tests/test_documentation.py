@@ -365,9 +365,17 @@ class DocumentationTests(unittest.TestCase):
             "Composed-language patch           [released, acceptance rows open]",
             roadmap,
         )
-        self.assertIn("Failed-open patch                 [invalidated]", roadmap)
-        self.assertIn("Candidate run 46908863197 was invalidated", publishing)
-        self.assertNotIn("`0.7.11`, verified candidate and tag-ready", publishing)
+        self.assertIn("Failed-open patch                 [tag-ready]", roadmap)
+        self.assertIn("`0.7.11`, verified candidate and tag-ready", publishing)
+        self.assertIn("candidate run 46966947074", publishing)
+        self.assertIn(
+            "3e6c97192db3f6c3604a9f91809fe982844dd33b69cb5ad1fe0f271a4d56bbda",
+            publishing,
+        )
+        self.assertNotIn(
+            "5279cc3b386ee8ed627e443d70805a48af94edb68ac77b1eb9e2f5e684a34652",
+            publishing,
+        )
         self.assertNotIn("README and INSTALL stay on the published v0.7.10", publishing)
         self.assertNotIn("`0.7.10`, verified candidate and tag-ready", publishing)
         self.assertNotIn("README and INSTALL stay on the published v0.7.9", publishing)
@@ -381,8 +389,7 @@ class DocumentationTests(unittest.TestCase):
         self.assertIn("or a published preview", index)
         install = (REPOSITORY_ROOT / "docs/INSTALL.md").read_text(encoding="utf-8")
         self.assertIn(
-            "This tree is the failed-open patch plus the pin-project-lite 0.2.19\n"
-            "lockfile refresh.",
+            "This tag-ready tree is the verified v0.7.11 candidate plus release-status text.",
             install,
         )
         self.assertIn("still needs glibc 2.43", install)

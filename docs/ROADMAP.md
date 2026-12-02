@@ -993,7 +993,9 @@ Make viewing excellent, not merely functional.
   joins its two numbers once. Image Information reduces a pixel aspect
   through that same ratio frame. The custom crop ratio row names width and
   height in the active language. The crop ratio menu's numeric choices use
-  that same ratio frame. The remaining intentional leftovers are key chords,
+  that same ratio frame. A rating key for a file that could not be opened
+  names that file and says to move to a photo, in one catalog sentence. The
+  remaining intentional leftovers are key chords,
   the shortcut-table rewrite, heal unit suffixes, language-neutral theme
   words, and English doctor output. Native review of the whole catalog
   remains open. Coverage for each landed seam is named in

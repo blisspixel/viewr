@@ -97,9 +97,9 @@ use crate::rating_state::{
     RatingRecoveryTransition, RatingWriteTerminal, SettledWriteView, auxiliary_disconnect_message,
     next_index_after_accepted_rating, next_presented_rating, next_rating_recovery_state,
     rating_after_auxiliary_disconnect, rating_close_disposition, rating_discovery_transition,
-    rating_recovery_after_presentation, rating_recovery_blocker, rating_write_failure_message,
-    rating_write_target_is_current, reconcile_rating_write, settled_write_view,
-    show_settled_rating_outcome,
+    rating_key_refusal, rating_key_refusal_message, rating_recovery_after_presentation,
+    rating_recovery_blocker, rating_write_failure_message, rating_write_target_is_current,
+    reconcile_rating_write, settled_write_view, show_settled_rating_outcome,
 };
 use crate::save_state::{
     CloseDisposition, SaveCloseDisposition, SaveStartBlocker, SaveTerminalState, WindowLossResult,
@@ -3022,11 +3022,18 @@ impl App {
             );
             return;
         };
-        if self.session.selected_path.as_ref() != Some(&path) || self.current_source.is_none() {
-            self.show_status_toast(
-                self.language
-                    .localize(tr!("Wait for the selected image to finish loading")),
-            );
+        if let Some(refusal) = rating_key_refusal(
+            self.session.selected_path.as_ref() == Some(&path),
+            self.current_source.is_some(),
+            self.session.load_error.is_some(),
+        ) {
+            let name = self
+                .session
+                .selected_path
+                .as_deref()
+                .map(crate::prefetch::privacy_safe_file_name)
+                .unwrap_or_default();
+            self.show_status_toast(rating_key_refusal_message(self.language, refusal, &name));
             return;
         }
         if assignment.expected_state() == self.presented_rating {

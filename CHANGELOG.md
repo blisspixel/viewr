@@ -3,6 +3,14 @@
 All notable changes to this project are documented here. The format is human-written
 and organized by user-visible concern.
 
+## Unreleased
+
+- A kept RAW preview beside a file that cannot open keeps its filename, and
+  the failed-open status stays a reading gap away from the notice. The preview
+  does not gain an Unrated or Reading rating chip. A rating key names the file
+  that could not be opened and says to move to a photo. It does not ask for a
+  load that already failed, and it does not rate the photo still on screen.
+
 ## 0.7.10 - 2026-12-01
 
 - Image Information shows `1/125 s` only when the stored exposure is exactly

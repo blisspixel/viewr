@@ -5,7 +5,7 @@
 //! and terminal dispositions derived from immutable facts.
 
 use crate::chrome::RATING_RECOVERY_STATUS;
-use crate::locale::Language;
+use crate::locale::{Language, Localized};
 use crate::ratings::{
     RatingFilter, RatingObservation, RatingState, RatingWriteCapability, RatingWriteError,
 };
@@ -68,6 +68,52 @@ pub(crate) const fn rating_recovery_blocker(unsettled: bool) -> Option<&'static 
         None
     }
 }
+
+/// Why a rating key must not write yet.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RatingKeyRefusal {
+    /// The selection is still opening, or the image on screen has no source.
+    WaitForLoad,
+    /// The selection already failed. The image on screen is a different file.
+    SelectedFailed,
+}
+
+/// Refuse a rating key while the selection is not the presented, source-ready
+/// photo. A failed open is not a load still in progress, so it must not reuse
+/// the wait sentence or write the photo that stayed on screen.
+#[must_use]
+pub(crate) const fn rating_key_refusal(
+    selected_is_presented: bool,
+    presented_source_ready: bool,
+    selected_load_failed: bool,
+) -> Option<RatingKeyRefusal> {
+    if !selected_is_presented && selected_load_failed {
+        Some(RatingKeyRefusal::SelectedFailed)
+    } else if !selected_is_presented || !presented_source_ready {
+        Some(RatingKeyRefusal::WaitForLoad)
+    } else {
+        None
+    }
+}
+
+/// Catalog sentence for a refused rating key. The failed-open sentence names
+/// the file that could not be opened. The name is inserted once.
+#[must_use]
+pub(crate) fn rating_key_refusal_message(
+    language: Language,
+    refusal: RatingKeyRefusal,
+    selected_name: &str,
+) -> Localized {
+    match refusal {
+        RatingKeyRefusal::WaitForLoad => language.localize(WAIT_FOR_SELECTED_LOAD),
+        RatingKeyRefusal::SelectedFailed => {
+            language.fill(FAILED_OPEN_RATING, &[("name", selected_name)])
+        }
+    }
+}
+
+const WAIT_FOR_SELECTED_LOAD: &str = "Wait for the selected image to finish loading";
+const FAILED_OPEN_RATING: &str = "{name} could not be opened. Move to a photo to rate it.";
 
 /// A disclosed write remains valid only while both the requested selection and
 /// the last presented frame still identify its captured path.
@@ -298,7 +344,11 @@ mod tests {
     /// with that seam.
     #[test]
     fn every_rating_message_is_cataloged() {
-        let mut sources = vec![AUXILIARY_DISCONNECT];
+        let mut sources = vec![
+            AUXILIARY_DISCONNECT,
+            WAIT_FOR_SELECTED_LOAD,
+            FAILED_OPEN_RATING,
+        ];
         sources.extend(WRITE_ERRORS.map(write_failure_source));
         let missing: Vec<_> = sources
             .into_iter()
@@ -335,6 +385,68 @@ mod tests {
         RatingWriteError::VerificationRestored,
         RatingWriteError::RecoveryFailed,
     ];
+
+    #[test]
+    fn rating_key_names_a_failed_open_and_waits_only_while_loading() {
+        let name = "b_raw.dng";
+        assert_eq!(
+            rating_key_refusal(true, true, true),
+            None,
+            "a presented photo with a source can still be rated"
+        );
+        assert_eq!(
+            rating_key_refusal(true, false, false),
+            Some(RatingKeyRefusal::WaitForLoad)
+        );
+        assert_eq!(
+            rating_key_refusal(false, true, false),
+            Some(RatingKeyRefusal::WaitForLoad)
+        );
+        assert_eq!(
+            rating_key_refusal(false, true, true),
+            Some(RatingKeyRefusal::SelectedFailed)
+        );
+        assert_eq!(
+            rating_key_refusal(false, false, true),
+            Some(RatingKeyRefusal::SelectedFailed)
+        );
+
+        let waiting = rating_key_refusal_message(EN, RatingKeyRefusal::WaitForLoad, name);
+        assert_eq!(
+            waiting.as_str(),
+            "Wait for the selected image to finish loading"
+        );
+        assert!(!waiting.as_str().contains(name));
+
+        let failed = rating_key_refusal_message(EN, RatingKeyRefusal::SelectedFailed, name);
+        assert_eq!(
+            failed.as_str(),
+            "b_raw.dng could not be opened. Move to a photo to rate it."
+        );
+        let braces = rating_key_refusal_message(EN, RatingKeyRefusal::SelectedFailed, "{name}");
+        assert_eq!(
+            braces.as_str(),
+            "{name} could not be opened. Move to a photo to rate it."
+        );
+
+        for language in TRANSLATED {
+            let text = rating_key_refusal_message(language, RatingKeyRefusal::SelectedFailed, name);
+            assert_ne!(text.as_str(), failed.as_str());
+            assert!(text.as_str().contains(name), "{language:?}: {text:?}");
+            assert!(
+                !text.as_str().contains("{name}"),
+                "{language:?} left a placeholder: {text:?}"
+            );
+        }
+
+        let pseudo =
+            rating_key_refusal_message(Language::Pseudo, RatingKeyRefusal::SelectedFailed, name);
+        let (open, close) = crate::locale::PSEUDO_MARKS;
+        assert!(pseudo.as_str().contains(name));
+        assert!(pseudo.as_str().contains(open));
+        assert!(pseudo.as_str().contains(close));
+        assert!(!pseudo.as_str().contains("{name}"));
+    }
 
     #[test]
     fn presented_rating_transitions_preserve_last_good_state_until_replacement() {

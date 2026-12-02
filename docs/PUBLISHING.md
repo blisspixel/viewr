@@ -129,10 +129,9 @@ Four version states must not be conflated:
    installers. Those assets do not exist until the tag is published.
 2. **Workspace version:** the semantic version compiled into `viewr`, used in
    archive names, and recorded in `Cargo.toml` and `Cargo.lock`. It is currently
-   `0.7.11`, failed-open patch. Candidate run 46908863197 was invalidated
-   by the pin-project-lite 0.2.19 refresh. The changelog records that work
-   under 0.7.11. It is not part of the published v0.7.10 archives. This
-   tree is not tag-ready until a new candidate is verified.
+   `0.7.11`, verified candidate and tag-ready failed-open patch. The changelog
+   records that work under 0.7.11. It is not part of the published v0.7.10
+   archives.
 3. **Candidate identity:** the full commit SHA plus one non-publishing
    `Release artifacts` workflow run. A candidate is not a public release, even
    when its workspace version matches the public version. Never identify it by
@@ -990,13 +989,14 @@ report passed every critical check without opening a window. The decode worker
 beside the executable passed its in-memory probe. The archive was not installed.
 Representative-hardware and native screen-reader acceptance remain uncollected.
 
-For v0.7.11, [main CI run 46903635017](https://github.com/blisspixel/viewr/actions/runs/46903635017),
-[fuzz run 46903635338](https://github.com/blisspixel/viewr/actions/runs/46903635338),
-and [CodeQL run 46903633244](https://github.com/blisspixel/viewr/actions/runs/46903633244)
-passed on candidate commit `2b93e4e0433b4ef4a73fdad83b2beec8d82e3116`.
-The push started Fuzz because the commit changes `Cargo.toml`, `Cargo.lock`,
-and `crates/viewr`.
-One non-publishing [candidate run 46908863197](https://github.com/blisspixel/viewr/actions/runs/46908863197)
+For v0.7.11, [main CI run 46960623849](https://github.com/blisspixel/viewr/actions/runs/46960623849),
+[fuzz run 46960625548](https://github.com/blisspixel/viewr/actions/runs/46960625548),
+and [CodeQL run 46960622015](https://github.com/blisspixel/viewr/actions/runs/46960622015)
+passed on candidate commit `7bb90ee1ba92289d4916ed6ac8e5af7acc2fafe4`.
+The push started Fuzz because the commit changes `Cargo.lock` and
+`fuzz/Cargo.lock`. CI attempt 1 failed only in the known Windows
+accessibility-smoke timeout, and attempt 2 succeeded.
+One non-publishing [candidate run 46966947074](https://github.com/blisspixel/viewr/actions/runs/46966947074)
 repeated the complete quality and fuzz gates and built all four archives.
 Publication stayed skipped. All four downloads passed their sidecars and the
 official 59-file manifest verifier. Each archive includes the v0.7.11 notes.
@@ -1005,29 +1005,29 @@ on the extracted `viewr` and `viewr-decode` binaries. The complete fixture set
 verified against checksum-manifest SHA-256
 `0ca94fd40b372c94fcdf45d7c530829cb2345b597725db7bbbfacc1b07fc12a2`.
 The fixture set is unchanged from v0.7.10.
+Version 0.2.17 of pin-project-lite was yanked on 2026-12-02. Candidate run
+46908863197 locked that crate, so those earlier archive digests are not
+these archives.
+This candidate locks pin-project-lite 0.2.19 in the workspace and fuzz
+lockfiles.
 
 | Candidate target | Archive SHA-256 |
 | --- | --- |
-| Windows x64 | `2ee72325904e9908d2c0f9905e95e9eedae581d6422dee2caf3c582d8fa22f07` |
-| macOS Intel | `fd069d09f1e8766f7f3a4a4239b8e4c5f605ccbf7596630d89bcc7b5b65160dc` |
-| macOS Apple Silicon | `e00a9e828a2ee41b79e5fe8ebf571cdc160fa6c7b527ea7a489657be02d13508` |
-| Linux x64 | `5279cc3b386ee8ed627e443d70805a48af94edb68ac77b1eb9e2f5e684a34652` |
+| Windows x64 | `6fb825952417de3b65b5979e353216bdf90d0d2bbab6cb76017d066ba36278de` |
+| macOS Intel | `dc02690787e0821c19b1bcef7fed2f82c296cb8a8020885e8a28f048478a3828` |
+| macOS Apple Silicon | `bf9740082493cdbee29d74966a030a048acdc129d2f9523077ca8313a47b1588` |
+| Linux x64 | `3e6c97192db3f6c3604a9f91809fe982844dd33b69cb5ad1fe0f271a4d56bbda` |
 
 The extracted Linux candidate reports `viewr 0.7.11`, and its doctor report
 passed every critical check without opening a window. The decode worker beside
 the executable passed its in-memory probe. The archive was not installed.
-On 2026-12-02, pin-project-lite 0.2.17 was yanked. The workspace and fuzz
-lockfiles now use 0.2.19. That release stops the macro from accepting
-`project_replace` together with `PinnedDrop`, which violates the pin drop
-guarantee. The lockfile change invalidates candidate run 46908863197.
-Those archive digests are not the tag archives. Application source and
-workflows are unchanged. The Flatpak Cargo source map and the third-party
-license inventory follow the lockfile. A new non-publishing candidate is
-required before the tag. Representative-hardware and native screen-reader
-acceptance remain uncollected. The original-M1 runtime receipt, full
-file-association acceptance, and the 50,000-file rating probe remain
-uncollected. Unsigned archives remain unsigned. This invalidated candidate
-is not a public release. This patch is not v0.8.0.
+The tag-ready follow-up changes release status only. Application source,
+dependencies, workflows, packaging, and the public install links remain
+identical to the verified candidate. Representative-hardware and native
+screen-reader acceptance remain uncollected. The original-M1 runtime receipt,
+full file-association acceptance, and the 50,000-file rating probe remain
+uncollected. Unsigned archives remain unsigned. This candidate is not a public
+release. This patch is not v0.8.0.
 
 ## Required before a broadly recommended 1.0
 

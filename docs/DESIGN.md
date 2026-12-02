@@ -74,7 +74,10 @@ disappears. This spec is the converged result of two rounds of design critique
   instead of covering the image. Each status item keeps a fixed allocation, except that in
   windows at least 720px wide the outcome or navigation notice, always drawn
   last, receives all the width the metadata chips and a 120px filename slice do
-  not need. A sticky explanation such as a missing-image substitution therefore
+  not need. It is not widened into that slice when a Preview chip leaves less
+  than the usual status cap. A failed open beside a kept image separates its
+  status from that notice by the same 8px reading gap. A sticky explanation
+  such as a missing-image substitution therefore
   reads whole whenever the window has room. On main, notices can use two lines
   within the fixed bar height; longer copy truncates with its complete tooltip
   and accessible text retained. Immersive

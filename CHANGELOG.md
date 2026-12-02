@@ -3,7 +3,7 @@
 All notable changes to this project are documented here. The format is human-written
 and organized by user-visible concern.
 
-## Unreleased
+## 0.7.11 - 2026-12-02
 
 - A kept RAW preview beside a file that cannot open keeps its filename, and
   the failed-open status stays a reading gap away from the notice. The preview

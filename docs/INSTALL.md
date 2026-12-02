@@ -153,8 +153,9 @@ cd viewr
 cargo build --release --workspace --locked
 ```
 
-This tag-ready tree is the verified v0.7.11 candidate plus release-status text.
-The published preview remains v0.7.10 until that tag is published.
+This tree is the failed-open patch plus the pin-project-lite 0.2.19
+lockfile refresh.
+The published preview remains v0.7.10 until v0.7.11 is published.
 
 The binaries are written to `target/release`. Keep the main executable and worker
 from the same build together. On Linux, the build also needs the normal Wayland/X11

@@ -128,8 +128,11 @@ Four version states must not be conflated:
    currently v0.7.10. README and INSTALL use its fixed immutable URLs.
 2. **Workspace version:** the semantic version compiled into `viewr`, used in
    archive names, and recorded in `Cargo.toml` and `Cargo.lock`. It is currently
-   `0.7.10`, the published composed-language patch, including the disclosure,
-   decode, and filter corrections.
+   `0.7.11`, preparing the failed-open patch.
+   README and INSTALL stay on the published v0.7.10 installers. Ordinary
+   commits after this preparation keep this number until the tag-ready
+   change. The changelog stays under Unreleased and is not part of the
+   published v0.7.10 archives.
 3. **Candidate identity:** the full commit SHA plus one non-publishing
    `Release artifacts` workflow run. A candidate is not a public release, even
    when its workspace version matches the public version. Never identify it by
@@ -226,6 +229,17 @@ hardware, native assistive-technology, native catalog review, the repeated
 file-association acceptance, or the rest of the v0.8 acceptance work. This
 patch is not v0.8.0.
 
+The v0.7.11 preparation uses the same narrow exception for a kept RAW
+preview beside a file that cannot open. The preview keeps its filename.
+The failed-open status stays a reading gap away from the notice. The
+preview does not gain an Unrated or Reading chip. A rating key names the
+failed file and says to move to a photo. It requires the complete
+automated gate and one exact candidate. It does not close hardware,
+native assistive-technology, native catalog review, the repeated
+50,000-file rating probe, macOS update, an original-M1 receipt, full
+file-association acceptance, or the rest of the v0.8 acceptance work.
+This patch is not v0.8.0.
+
 Application source, dependencies, workflows, packaging, or user-facing behavior
 instructions changed after a candidate run invalidate that candidate and all
 evidence affected by it. Evidence records, actual release dates, public
@@ -261,7 +275,7 @@ production environment.
    validator when the required platform records are available:
 
    ```text
-   python -B scripts/product_quality_evidence.py gate docs/release-evidence/product-quality/v0.7.10
+   python -B scripts/product_quality_evidence.py gate docs/release-evidence/product-quality/v0.7.11
    ```
 
 2. On a feature branch, make the single version transition described in

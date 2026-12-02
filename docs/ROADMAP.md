@@ -19,10 +19,10 @@ Two rules hold across every phase:
 | Item | State |
 | --- | --- |
 | Published install target | Immutable [v0.7.10](https://github.com/blisspixel/viewr/releases/tag/v0.7.10), the composed-language patch, including the disclosure, decode, and filter corrections, with its uncollected acceptance rows disclosed |
-| Workspace version | `0.7.10`, the published composed-language patch, including the disclosure, decode, and filter corrections |
+| Workspace version | `0.7.11`, preparing the failed-open patch. README and INSTALL stay on the published v0.7.10 installers. Behavior on main since that tag is [Unreleased](../CHANGELOG.md) until the tag-ready change and is not in the v0.7.10 archives |
 | Active milestone | **v0.8.0** release readiness: repeatable install, update, rollback, association, and provenance checks on an exact candidate |
-| Next version update | Advance to v0.8.0 only in a reviewed release-preparation change after its scope and gates are ready |
-| Next tag allowed | **v0.8.0** after its release-readiness work and complete automated gate. Uncollected hardware or screen-reader rows stay open |
+| Next version update | This preparation advances the workspace to v0.7.11. Advance to v0.8.0 only after its scope and gates are ready |
+| Next tag allowed | **v0.7.11** after the complete automated patch-release gate; v0.8.0 still requires its release-readiness work. Uncollected hardware or screen-reader rows stay open |
 | Later tags | Blocked until every earlier minor gate is closed |
 
 Phases 0 through 5 and Phase 7 are complete for their local repository scope.
@@ -139,6 +139,9 @@ v0.7.9  Viewing and Linux-archive patch   [released, acceptance rows open]
    |
    v
 v0.7.10 Composed-language patch           [released, acceptance rows open]
+   |
+   v
+v0.7.11 Failed-open patch                 [candidate]
    |
    v
 v0.8.0  Release-readiness beta            [next]
@@ -271,6 +274,7 @@ or accessibility evidence gates.
 | Linux archive floor | Shipped v0.7.9 | The v0.7.9 Linux archive was linked on Ubuntu 24.04. Its measured GLIBC floor is 2.39. The published v0.7.8 archive still needs glibc 2.43. |
 | JPEG XL LF channel lengths | Shipped v0.7.9 | Adaptive low-frequency smoothing rejects channel buffers that do not share one grid instead of asserting. A release build no longer aborts on that malformed stream. |
 | Composed interface language | Shipped v0.7.10 | Spanish, French, and German own the status sentences that join a name, a count, or a measurement to the rest of the line. English wording stays the same. Native review of the whole catalog remains open. |
+| Failed open beside a preview | Implemented, unreleased | A kept RAW preview beside a file that cannot open keeps its filename. The failed-open status stays a reading gap away from the notice. The preview does not gain an Unrated or Reading chip. A rating key names the failed file and says to move to a photo. |
 
 Clipboard image open, touch gestures, and slideshow remain separately tracked
 candidates. Copying the on-screen image, the doctor report, plain-language
@@ -289,7 +293,11 @@ undo, arrow glyphs, the Linux archive floor, and rejection of unequal
 JPEG XL low-frequency channels shipped in v0.7.9. Composed interface
 language for the status, measurement, rating, Trash, and About lines
 shipped in v0.7.10. English wording stays the same. Native review of the
-catalogs remains open. The viewing-control changes add no preference,
+catalogs remains open. A kept RAW preview beside a file that cannot open
+keeps its filename. The failed-open status stays a reading gap away from
+the notice. The preview does not gain an Unrated or Reading chip. A rating
+key names the failed file and says to move to a photo. That behavior is
+implemented and unreleased. The viewing-control changes add no preference,
 catalog, or activity history.
 
 ### Version state and update points
@@ -305,6 +313,7 @@ catalog, or activity history.
 | Format and command patch released | `0.7.8` | Candidate commit `3098ede5c398569c4ae6fe2dc3d086f0549e8d62`, [candidate run 43903900271](https://github.com/blisspixel/viewr/actions/runs/43903900271), and tag commit `d4e3f089f9e80d3a6fab9f15bdee6a196dcc304a` | [Release run 43917419083](https://github.com/blisspixel/viewr/actions/runs/43917419083) passed and published twelve immutable assets. Public archives, checksums, manifests, and provenance verified; extracted Linux doctor passed. v0.8 remains open |
 | Viewing and Linux-archive patch released | `0.7.9` | Candidate commit `c85a59458812648a3dc3a08fb4370e619f557454`, [candidate run 45931780878](https://github.com/blisspixel/viewr/actions/runs/45931780878), and tag commit `a0bb2f1bb1217566a3765c62468aa5a9be749a98` | [Release run 45937983450](https://github.com/blisspixel/viewr/actions/runs/45937983450) passed and published twelve immutable assets. Public archives, checksums, manifests, and provenance verified; extracted Linux doctor passed and the measured GLIBC floor is 2.39. Hardware, screen-reader, original-M1, and file-association rows stay open. This is not v0.8.0 |
 | Composed-language patch released | `0.7.10` | Candidate commit `344049641d95aa14030466d904c6a7dbcd2821c1`, [candidate run 46725139903](https://github.com/blisspixel/viewr/actions/runs/46725139903), and tag commit `ea04ff3a02ffc12ce441e32ccdbf43d65444873a` | [Release run 46746513189](https://github.com/blisspixel/viewr/actions/runs/46746513189) passed and published twelve immutable assets. Public archives, checksums, manifests, and provenance verified; extracted Linux doctor passed and the measured GLIBC floor is 2.39. Hardware, screen-reader, original-M1, and file-association rows stay open. This is not v0.8.0 |
+| Failed-open patch | `0.7.11` | Workspace preparation. The changelog stays under Unreleased | README and INSTALL stay on published v0.7.10 until the tag-ready change. Hardware, screen-reader, original-M1, and file-association rows stay open. This is not v0.8.0 |
 | Carried acceptance work | `0.8.0` after its version update | Full commit SHA plus one non-publishing candidate run | Collect open hardware and assistive-technology rows on a new candidate; never backfill a published tag |
 | v0.8 release line | `0.8.0` | Reviewed version update and exact candidate run | Begins after the v0.8 scope and gates are ready |
 

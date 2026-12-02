@@ -275,6 +275,13 @@ class DocumentationTests(unittest.TestCase):
                 "notarized",
                 "Representative-hardware",
             ),
+            "docs/releases/v0.7.11.md": (
+                "patch over",
+                "GitHub build-provenance attestations",
+                "not Authenticode-signed",
+                "notarized",
+                "Representative-hardware",
+            ),
             "CHANGELOG.md": (
                 "## 0.7.10 - 2026-12-01",
                 "## 0.7.9 - 2026-11-27",
@@ -344,7 +351,7 @@ class DocumentationTests(unittest.TestCase):
         self.assertNotIn("/releases/download/v0.7.8/", readme)
         for closed in ("issues/224", "issues/225", "issues/226"):
             self.assertNotIn(closed, readme)
-        self.assertNotIn(
+        self.assertIn(
             "Behavior on main since that tag is [Unreleased](../CHANGELOG.md)",
             roadmap,
         )
@@ -356,7 +363,10 @@ class DocumentationTests(unittest.TestCase):
             "Composed-language patch           [released, acceptance rows open]",
             roadmap,
         )
-        self.assertIn("`0.7.10`, the published composed-language", publishing)
+        self.assertIn("Failed-open patch                 [candidate]", roadmap)
+        self.assertIn("`0.7.11`, preparing the failed-open", publishing)
+        self.assertIn("README and INSTALL stay on the published v0.7.10", publishing)
+        self.assertNotIn("`0.7.11`, verified candidate and tag-ready", publishing)
         self.assertNotIn("`0.7.10`, verified candidate and tag-ready", publishing)
         self.assertNotIn("README and INSTALL stay on the published v0.7.9", publishing)
         self.assertNotIn(

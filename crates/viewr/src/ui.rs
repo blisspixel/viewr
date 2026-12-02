@@ -98,6 +98,10 @@ const TOP_STATUS_MAX_WIDTH: f32 = 220.0;
 const TOP_STATUS_COMPACT_MAX_WIDTH: f32 = 172.0;
 /// Smallest filename slice kept legible when a status needs the strip.
 const TOP_FILE_NAME_MIN_WIDTH: f32 = 120.0;
+/// Platform fonts can paint a chip wider than `layout_no_wrap` reports.
+/// Hold this much back from a wide-window notice so the filename slice
+/// still reaches its minimum on those hosts.
+const TOP_STRIP_FONT_SLACK: f32 = 12.0;
 const TOP_PAGE_STEP_WIDTH: f32 = 24.0;
 const TOP_PAGE_STEP_SPACING: f32 = 2.0;
 const TOP_PAGE_STEP_GLYPH_SIZE: f32 = 14.0;
@@ -1885,6 +1889,7 @@ fn top_metadata_reserve(ui: &egui::Ui, frame: &UiFrameOwned, chrome: ChromeViewM
         let name = crate::prefetch::privacy_safe_file_name(std::path::Path::new(path));
         reserve += TOP_METADATA_GAP + measure(&name, 13.5).min(TOP_FILE_NAME_MIN_WIDTH);
     }
+    reserve += TOP_STRIP_FONT_SLACK;
     reserve
 }
 
@@ -10599,16 +10604,24 @@ mod tests {
     }
 
     #[test]
-    fn a_notice_after_a_failed_open_keeps_at_least_the_standard_width() {
+    fn a_failed_open_notice_keeps_the_presented_filename_visible() {
         let mut frame = page_frame(true, true);
         frame.toast = Some(visual_toast(MISSING_NOTICE));
         frame.selected_file_name = Some(format!("{}.png", "long-name-".repeat(12)));
         frame.load_error = Some("Could not decode this image".to_owned());
-        let (update, galley, _) = strip_with_notice(&frame, 1_270.0);
-        let notice = node_bounds(&update, MISSING_NOTICE).expect("notice beside Retry");
+        let (update, galley, name_width) = strip_with_notice(&frame, 1_270.0);
+        let notice = node_bounds(&update, MISSING_NOTICE).expect("notice beside the open failure");
+        let help = node_bounds(&update, "Help").expect("Help menu title");
+        let name = node_bounds(&update, "current.png").expect("presented filename");
         assert!(
-            galley.job.wrap.max_width >= TOP_STATUS_MAX_WIDTH,
-            "a long failure status must not starve the notice: {notice:?}"
+            galley.size().x > 0.0 && galley.rows.len() <= 2,
+            "the failure notice must stay readable: {notice:?}"
+        );
+        assert!(
+            name.x0 >= help.x1
+                && name.x1 - name.x0 + 0.5 >= f64::from(name_width)
+                && (name.x1 <= notice.x0 || name.x0 >= notice.x1),
+            "a long failure status covered the presented filename: name {name:?} of {name_width}, notice {notice:?}, Help {help:?}"
         );
     }
 

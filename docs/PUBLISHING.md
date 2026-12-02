@@ -129,9 +129,10 @@ Four version states must not be conflated:
    installers. Those assets do not exist until the tag is published.
 2. **Workspace version:** the semantic version compiled into `viewr`, used in
    archive names, and recorded in `Cargo.toml` and `Cargo.lock`. It is currently
-   `0.7.11`, verified candidate and tag-ready failed-open patch. The changelog
-   records that work under 0.7.11. It is not part of the published v0.7.10
-   archives.
+   `0.7.11`, failed-open patch. Candidate run 46908863197 was invalidated
+   by the pin-project-lite 0.2.19 refresh. The changelog records that work
+   under 0.7.11. It is not part of the published v0.7.10 archives. This
+   tree is not tag-ready until a new candidate is verified.
 3. **Candidate identity:** the full commit SHA plus one non-publishing
    `Release artifacts` workflow run. A candidate is not a public release, even
    when its workspace version matches the public version. Never identify it by
@@ -1015,13 +1016,18 @@ The fixture set is unchanged from v0.7.10.
 The extracted Linux candidate reports `viewr 0.7.11`, and its doctor report
 passed every critical check without opening a window. The decode worker beside
 the executable passed its in-memory probe. The archive was not installed.
-The tag-ready follow-up changes release status, immutable links, and version
-assertions only. Application source, dependencies, workflows, and packaging
-remain identical to the verified candidate. Representative-hardware and native
-screen-reader acceptance remain uncollected. The original-M1 runtime receipt,
-full file-association acceptance, and the 50,000-file rating probe remain
-uncollected. Unsigned archives remain unsigned. This candidate is not a public
-release. This patch is not v0.8.0.
+On 2026-12-02, pin-project-lite 0.2.17 was yanked. The workspace and fuzz
+lockfiles now use 0.2.19. That release stops the macro from accepting
+`project_replace` together with `PinnedDrop`, which violates the pin drop
+guarantee. The lockfile change invalidates candidate run 46908863197.
+Those archive digests are not the tag archives. Application source and
+workflows are unchanged. The Flatpak Cargo source map and the third-party
+license inventory follow the lockfile. A new non-publishing candidate is
+required before the tag. Representative-hardware and native screen-reader
+acceptance remain uncollected. The original-M1 runtime receipt, full
+file-association acceptance, and the 50,000-file rating probe remain
+uncollected. Unsigned archives remain unsigned. This invalidated candidate
+is not a public release. This patch is not v0.8.0.
 
 ## Required before a broadly recommended 1.0
 

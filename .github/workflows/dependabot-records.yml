@@ -1,55 +1,109 @@
 name: Dependabot dependency records
 
-# Runs from the base branch. For a same-repository Dependabot pull request it
-# overlays only the known lockfiles and manifests, regenerates records with the
-# base scripts, and pushes those two files. The refresh job does not execute
-# pull request scripts. A push with the job token leaves the new pull request
-# runs waiting for approval, so this run then calls the records CI and fuzz
-# workflows on that commit and reports the seven required checks from those
-# jobs. A missing, skipped, or unsuccessful required job is reported as failure.
-# Schedule and workflow dispatch stay on the normal CI and fuzz workflows.
+# Runs from the default branch after Dependabot lockfile trigger completes.
+# GitHub gives this workflow_run a write token even though the triggering
+# pull_request run is read-only and repository secrets are unavailable there.
+# The generate job checks out the pull request base, overlays only the known
+# lockfiles and manifests, and regenerates the two records with the base
+# scripts. That job is read-only. The push job does not run those scripts. It
+# commits the two
+# generated files and pushes them with the job token. A push with that token
+# leaves the new pull request runs waiting for approval, so this run then
+# calls the records CI and fuzz workflows on that commit and reports the seven
+# required checks from those jobs. A missing, skipped, or unsuccessful
+# required job is reported as failure. Schedule and workflow dispatch stay on
+# the normal CI and fuzz workflows.
 
 on:
-  pull_request_target:
-    types: [opened, synchronize]
-    paths:
-      - "Cargo.lock"
-      - "Cargo.toml"
-      - "fuzz/Cargo.lock"
-      - "fuzz/Cargo.toml"
-      - "crates/*/Cargo.toml"
-      - "vendor/*/Cargo.toml"
+  workflow_run:
+    workflows: ["Dependabot lockfile trigger"]
+    types: [completed]
 
 permissions:
   contents: read
 
 concurrency:
-  group: dependabot-records-${{ github.event.pull_request.number }}
+  group: dependabot-records-${{ github.event.workflow_run.head_branch }}
   cancel-in-progress: false
   queue: max
 
 jobs:
-  refresh:
-    if: github.actor == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository
+  generate:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.actor.login == 'dependabot[bot]' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name == github.repository && startsWith(github.event.workflow_run.head_branch, 'dependabot/cargo/')
     name: Refresh generated dependency records
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
-      contents: write
+      contents: read
+      pull-requests: read
     outputs:
-      head_sha: ${{ steps.records.outputs.head_sha }}
+      changed: ${{ steps.diff.outputs.changed }}
+      head_sha: ${{ steps.select.outputs.head_sha }}
+      head_ref: ${{ steps.select.outputs.head_ref }}
     steps:
-      - name: Checkout the trusted base
+      - name: Checkout the trusted workflow
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: workflow
+
+      - name: Resolve the Dependabot pull request
+        id: select
+        shell: bash
+        env:
+          REPOSITORY: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          ACTOR: ${{ github.event.workflow_run.actor.login }}
+          EVENT_NAME: ${{ github.event.workflow_run.event }}
+          HEAD_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "head SHA is not a full commit" >&2
+            exit 1
+          fi
+          if [[ ! "$REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "repository must be owner/name" >&2
+            exit 1
+          fi
+          gh api --paginate \
+            --header "Accept: application/vnd.github+json" \
+            "repos/${REPOSITORY}/commits/${HEAD_SHA}/pulls?per_page=100" \
+            > "$RUNNER_TEMP/pulls.json"
+          python3 -B workflow/scripts/select_dependabot_records_pull.py \
+            --repository "$REPOSITORY" \
+            --head-sha "$HEAD_SHA" \
+            --head-branch "$HEAD_BRANCH" \
+            --actor "$ACTOR" \
+            --event "$EVENT_NAME" \
+            --head-repository "$HEAD_REPOSITORY" \
+            --default-branch "$DEFAULT_BRANCH" \
+            --pulls-file "$RUNNER_TEMP/pulls.json" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Checkout the pull request base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.select.outputs.base_sha }}
           persist-credentials: false
           path: trusted
 
       - name: Overlay known lockfiles and manifests
         working-directory: trusted
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ steps.select.outputs.head_sha }}
         run: |
-          git fetch --no-tags origin ${{ github.event.pull_request.head.sha }}
+          set -euo pipefail
+          if [[ ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "source SHA is not a full commit" >&2
+            exit 1
+          fi
+          git fetch --no-tags origin "$SOURCE_SHA"
           for path in \
             Cargo.lock \
             Cargo.toml \
@@ -76,33 +130,156 @@ jobs:
 
       - name: Regenerate records with the trusted scripts
         working-directory: trusted
-        run: python3 -B scripts/refresh_dependency_records.py
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset GITHUB_TOKEN GH_TOKEN
+          python3 -B scripts/refresh_dependency_records.py
 
-      - name: Checkout the pull request branch
+      - name: Compare generated records with the Dependabot commit
+        id: diff
+        working-directory: trusted
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ steps.select.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "source SHA is not a full commit" >&2
+            exit 1
+          fi
+          changed=false
+          for path in packaging/flatpak/cargo-sources.json THIRD_PARTY_LICENSES.txt; do
+            if ! git cat-file -e "${SOURCE_SHA}:${path}" 2>/dev/null; then
+              changed=true
+              break
+            fi
+            if ! cmp -s "$path" <(git show "${SOURCE_SHA}:${path}"); then
+              changed=true
+              break
+            fi
+          done
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+
+      - name: Stage generated records
+        if: steps.diff.outputs.changed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p records-out
+          cp trusted/packaging/flatpak/cargo-sources.json records-out/cargo-sources.json
+          cp trusted/THIRD_PARTY_LICENSES.txt records-out/THIRD_PARTY_LICENSES.txt
+          test -s records-out/cargo-sources.json
+          test -s records-out/THIRD_PARTY_LICENSES.txt
+
+      - name: Upload generated records
+        if: steps.diff.outputs.changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dependabot-dependency-records
+          path: |
+            records-out/cargo-sources.json
+            records-out/THIRD_PARTY_LICENSES.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  push:
+    needs: generate
+    if: needs.generate.outputs.changed == 'true'
+    name: Commit generated dependency records
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      head_sha: ${{ steps.commit.outputs.head_sha }}
+    steps:
+      - name: Checkout the Dependabot commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.ref }}
-          repository: ${{ github.event.pull_request.head.repo.full_name }}
-          token: ${{ secrets.GITHUB_TOKEN }}
+          ref: ${{ needs.generate.outputs.head_sha }}
+          repository: ${{ github.repository }}
+          token: ${{ github.token }}
           persist-credentials: true
           path: head
 
+      - name: Download generated records
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: dependabot-dependency-records
+          path: records-out
+
       - name: Commit the generated records
-        id: records
+        id: commit
         working-directory: head
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ needs.generate.outputs.head_sha }}
+          HEAD_REF: ${{ needs.generate.outputs.head_ref }}
         run: |
           set -euo pipefail
-          cp ../trusted/packaging/flatpak/cargo-sources.json packaging/flatpak/cargo-sources.json
-          cp ../trusted/THIRD_PARTY_LICENSES.txt THIRD_PARTY_LICENSES.txt
+          branch_re='^dependabot/cargo/([A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+$'
+          if [[ ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "source SHA is not a full commit" >&2
+            exit 1
+          fi
+          if [[ "$HEAD_REF" == *..* || ! "$HEAD_REF" =~ $branch_re ]]; then
+            echo "refusing to push this branch" >&2
+            exit 1
+          fi
+          if [[ "$(git rev-parse HEAD)" != "$SOURCE_SHA" ]]; then
+            echo "checkout is not the Dependabot commit" >&2
+            exit 1
+          fi
+          mapfile -t sources < <(find ../records-out -type f -name cargo-sources.json | sort)
+          mapfile -t licenses < <(find ../records-out -type f -name THIRD_PARTY_LICENSES.txt | sort)
+          if [[ "${#sources[@]}" -ne 1 || "${#licenses[@]}" -ne 1 ]]; then
+            echo "generated records artifact is incomplete" >&2
+            exit 1
+          fi
+          if [[ ! -s "${sources[0]}" || ! -s "${licenses[0]}" ]]; then
+            echo "generated record is empty" >&2
+            exit 1
+          fi
+          cp "${sources[0]}" packaging/flatpak/cargo-sources.json
+          cp "${licenses[0]}" THIRD_PARTY_LICENSES.txt
           git add -- packaging/flatpak/cargo-sources.json THIRD_PARTY_LICENSES.txt
           if git diff --cached --quiet; then
             echo "head_sha=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          mapfile -t names < <(git diff --cached --name-only)
+          sources_ok=false
+          licenses_ok=false
+          if [[ "${#names[@]}" -ne 2 ]]; then
+            echo "refusing to commit unexpected paths" >&2
+            printf '%s\n' "${names[@]}" >&2
+            exit 1
+          fi
+          for name in "${names[@]}"; do
+            case "$name" in
+              THIRD_PARTY_LICENSES.txt) licenses_ok=true ;;
+              packaging/flatpak/cargo-sources.json) sources_ok=true ;;
+              *)
+                echo "refusing to commit unexpected paths" >&2
+                printf '%s\n' "$name" >&2
+                exit 1
+                ;;
+            esac
+          done
+          if [[ "$sources_ok" != true || "$licenses_ok" != true ]]; then
+            echo "refusing to commit unexpected paths" >&2
+            exit 1
+          fi
           git config user.name "Nick Seal"
           git config user.email "32712898+blisspixel@users.noreply.github.com"
           git commit -m "Refresh generated dependency records"
-          git push origin "HEAD:${{ github.event.pull_request.head.ref }}"
+          parent="$(git rev-parse 'HEAD^')"
+          if [[ "$parent" != "$SOURCE_SHA" ]]; then
+            echo "records commit is not based on the Dependabot commit" >&2
+            exit 1
+          fi
+          git push origin "HEAD:${HEAD_REF}"
           sha="$(git rev-parse HEAD)"
           if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
             echo "records commit is not a full SHA" >&2
@@ -111,34 +288,36 @@ jobs:
           echo "head_sha=$sha" >> "$GITHUB_OUTPUT"
 
   required-checks:
-    needs: refresh
-    if: needs.refresh.outputs.head_sha != ''
+    needs: push
+    if: needs.push.result == 'success' && needs.push.outputs.head_sha != ''
     # These jobs run the seven required checks on the records commit. They do
     # not run the update jobs, so this caller grants no identity token.
-    # Read-only cache access keeps this pull_request_target call from saving
-    # over the default branch cache.
+    # Read-only cache access keeps this workflow_run call from saving over the
+    # default branch cache. The job checks below are attached to this run's
+    # default-branch commit. The report job publishes the required names on
+    # the records commit.
     cache-mode: read
     permissions:
       actions: read
       contents: read
     uses: ./.github/workflows/dependabot-ci.yml
     with:
-      pin: ${{ needs.refresh.outputs.head_sha }}
+      pin: ${{ needs.push.outputs.head_sha }}
 
   fuzz:
-    needs: refresh
-    if: needs.refresh.outputs.head_sha != ''
+    needs: push
+    if: needs.push.result == 'success' && needs.push.outputs.head_sha != ''
     cache-mode: read
     permissions:
       actions: read
       contents: read
     uses: ./.github/workflows/dependabot-fuzz.yml
     with:
-      pin: ${{ needs.refresh.outputs.head_sha }}
+      pin: ${{ needs.push.outputs.head_sha }}
 
   report:
-    needs: [refresh, required-checks]
-    if: always() && needs.refresh.outputs.head_sha != ''
+    needs: [push, required-checks]
+    if: always() && needs.push.result == 'success' && needs.push.outputs.head_sha != ''
     name: Report required checks on the records commit
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -155,7 +334,7 @@ jobs:
 
       - name: Report required checks from the CI jobs
         env:
-          HEAD_SHA: ${{ needs.refresh.outputs.head_sha }}
+          HEAD_SHA: ${{ needs.push.outputs.head_sha }}
           REPOSITORY: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
           GH_TOKEN: ${{ github.token }}

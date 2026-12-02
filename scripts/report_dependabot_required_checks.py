@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Report required CI checks on a Dependabot records commit.
 
-The records workflow pushes with the job token, so the new pull request runs
-wait for approval and do not post these checks. This command reads the CI jobs
-from the records run, which tested that commit, and creates one check for each
-required name. A missing, skipped, or unsuccessful job is failure.
+The records workflow is a workflow_run on the default branch. It pushes with
+the job token, so the new pull request runs wait for approval and do not post
+these checks. The CI jobs in this run are attached to the default-branch
+commit. This command reads those jobs, which tested the records commit, and
+creates one check for each required name on that commit. A missing, skipped,
+or unsuccessful job is failure.
 """
 
 from __future__ import annotations

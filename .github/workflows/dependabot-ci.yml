@@ -1,9 +1,12 @@
 name: Dependabot required CI
 
-# Called only after the records workflow pushes a commit. This file has no
-# schedule or workflow_dispatch trigger. Those events can write the
-# default-branch cache, so they stay on ci.yml, which checks out the
-# triggering commit. The caller keeps cache access read-only.
+# Called only after the records workflow pushes a commit. The caller is the
+# workflow_run records workflow, so github.event is that workflow_run. Each
+# job runs only for a successful same-repository Dependabot pull_request on
+# a dependabot/cargo branch. This file has no schedule or workflow_dispatch
+# trigger. Those events can write the default-branch cache, so they stay on
+# ci.yml, which checks out the triggering commit. The caller keeps cache
+# access read-only.
 
 on:
   workflow_call:
@@ -27,7 +30,7 @@ env:
 
 jobs:
   quality:
-    if: github.actor == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.actor.login == 'dependabot[bot]' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name == github.repository && startsWith(github.event.workflow_run.head_branch, 'dependabot/cargo/')
     name: fmt / clippy / test (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -171,7 +174,7 @@ jobs:
         run: scripts/build-windows-appcontainer.ps1 -BinaryDirectory target/debug
 
   performance:
-    if: github.actor == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.actor.login == 'dependabot[bot]' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name == github.repository && startsWith(github.event.workflow_run.head_branch, 'dependabot/cargo/')
     name: GUI performance budgets
     runs-on: ubuntu-26.04
     timeout-minutes: 20
@@ -222,7 +225,7 @@ jobs:
           python -B -m scripts.software_gl_probe --binary target/release/viewr
 
   c-decoder-policy:
-    if: github.actor == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.actor.login == 'dependabot[bot]' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name == github.repository && startsWith(github.event.workflow_run.head_branch, 'dependabot/cargo/')
     name: C decoders under default-deny seccomp
     runs-on: ubuntu-26.04
     timeout-minutes: 45
@@ -289,7 +292,7 @@ jobs:
             -- --test-threads=1
 
   coverage:
-    if: github.actor == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.actor.login == 'dependabot[bot]' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name == github.repository && startsWith(github.event.workflow_run.head_branch, 'dependabot/cargo/')
     name: coverage (>= 85% on logic)
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -340,7 +343,7 @@ jobs:
           --lcov --output-path target/lcov.info
 
   supply-chain:
-    if: github.actor == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.actor.login == 'dependabot[bot]' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name == github.repository && startsWith(github.event.workflow_run.head_branch, 'dependabot/cargo/')
     name: deny + audit (privacy invariant)
     runs-on: ubuntu-latest
     timeout-minutes: 20

@@ -30,12 +30,26 @@ they do not replace source review or platform signing.
   license detection is resolved only through checksum-backed source-file
   clarifications in `about.toml`. A Dependabot lockfile update also has to refresh
   `packaging/flatpak/cargo-sources.json`. `python -B scripts/refresh_dependency_records.py`
-  rewrites those two records, and `.github/workflows/dependabot-records.yml` runs
-  that command from the base branch for a same-repository Dependabot pull request.
-  The workflow pushes the two generated files with the job token. The records
+  rewrites those two records. A Dependabot `pull_request` run receives a read-only
+  token and no Actions secrets, and GitHub blocks `pull_request_target` by default
+  on public repositories from December 2, 2026
+  (https://github.blog/changelog/2026-11-02-pull_request_target-blocked-by-default-december-2).
+  `.github/workflows/dependabot-trigger.yml` runs on `pull_request` for those
+  lockfile and manifest paths. It checks out nothing and runs no pull request
+  script. Its completion starts `.github/workflows/dependabot-records.yml` through
+  `workflow_run`. That workflow is the copy on the default branch, and GitHub
+  gives `workflow_run` a write token even when the triggering run had none.
+  The records run accepts only a successful triggering run whose actor is
+  Dependabot, whose event is `pull_request`, whose head repository is this
+  repository, and whose head branch starts with `dependabot/cargo/`. It resolves
+  the one open pull request for that commit, checks out the pull request base,
+  and overlays only the known lockfiles and manifests. The refresh command is
+  the base script. The generation job's token stays read-only. A second job
+  does not run the refresh command. It commits the two generated files onto
+  that Dependabot commit and pushes them with the job token. The records
   commit is authored as the maintainer, so the Actions app is not a commit
-  author on that branch. GitHub holds the
-  new pull request runs for approval, and those runs are not what satisfies the
+  author on that branch. A push with the job token leaves the new pull request
+  runs waiting for approval, and those runs are not what satisfies the
   required checks. The same records run passes the new commit to call-only CI and
   fuzz workflows as an input named pin. The pin must be 40 lowercase hex characters.
   Those workflows have no schedule or workflow dispatch trigger. The normal CI and
@@ -52,13 +66,10 @@ they do not replace source review or platform signing.
   `deny + audit (privacy invariant)`. A missing, skipped, or unsuccessful job is
   reported as failure. An approval banner for the duplicate runs can remain. The
   next Dependabot lockfile pull request is the proof that the new commit's required
-  checks are reported without a manual approval. This records workflow uses
-  `pull_request_target`. GitHub blocks that event by default on public
-  repositories on December 2, 2026, with brownouts on November 9 and November 16.
-  The repository policy "Allow Dependabot records pull_request_target" allows
-  the event only for `.github/workflows/dependabot-records.yml`. It is not a
-  repository-wide event allowlist, and the other workflows keep their existing
-  triggers.
+  checks are reported without a manual approval. A Dependabot GitHub Actions
+  update does not match the lockfile path filter, so its required checks still
+  come from the normal CI workflow. No workflow in this repository uses
+  `pull_request_target`.
 - A GitHub artifact attestation binds a published asset digest to the repository and
   workflow identity recorded by GitHub. It does not make an unsigned executable a
   platform-signed application.

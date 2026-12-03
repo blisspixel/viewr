@@ -1,9 +1,12 @@
 name: Dependabot fuzz
 
-# Called only after the records workflow pushes a commit. This file has no
-# schedule or workflow_dispatch trigger. Those events can write the
-# default-branch cache, so they stay on fuzz.yml, which checks out the
-# triggering commit. The caller keeps cache access read-only.
+# Called only after the records workflow pushes a commit. The caller is the
+# workflow_run records workflow, so github.event is that workflow_run. The
+# job runs only for a successful same-repository Dependabot pull_request on
+# a dependabot/cargo branch. This file has no schedule or workflow_dispatch
+# trigger. Those events can write the default-branch cache, so they stay on
+# fuzz.yml, which checks out the triggering commit. The caller keeps cache
+# access read-only.
 
 on:
   workflow_call:
@@ -38,7 +41,7 @@ env:
 
 jobs:
   fuzz:
-    if: github.actor == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.actor.login == 'dependabot[bot]' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name == github.repository && startsWith(github.event.workflow_run.head_branch, 'dependabot/cargo/')
     name: ${{ matrix.target }}
     runs-on: ubuntu-latest
     timeout-minutes: 20

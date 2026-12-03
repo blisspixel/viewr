@@ -1,0 +1,45 @@
+name: Dependabot lockfile trigger
+
+# A same-repository Dependabot pull request that changes a lockfile or
+# manifest completes this workflow. It checks out nothing and runs no pull
+# request script. The read-only token on a Dependabot pull_request run cannot
+# push. Completion of this workflow starts the records workflow on the default
+# branch, where the job token can write. A run that skips this job still
+# completes successfully, so the records workflow repeats the Dependabot check.
+
+on:
+  pull_request:
+    types: [opened, synchronize]
+    paths:
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "fuzz/Cargo.lock"
+      - "fuzz/Cargo.toml"
+      - "crates/*/Cargo.toml"
+      - "vendor/*/Cargo.toml"
+
+permissions: {}
+
+concurrency:
+  group: dependabot-trigger-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  trigger:
+    if: github.actor == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository
+    name: Dependabot lockfile pull request
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Record the Dependabot head
+        shell: bash
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "head SHA is not a full commit" >&2
+            exit 1
+          fi
+          echo "Dependabot lockfile pull request at ${HEAD_SHA}"

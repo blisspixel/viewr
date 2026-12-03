@@ -16,6 +16,7 @@ SERIALIZED = {
     "dependabot-ci.yml": "dependabot-required-",
     "dependabot-fuzz.yml": "dependabot-fuzz-",
     "dependabot-records.yml": "dependabot-records-",
+    "dependabot-trigger.yml": "dependabot-trigger-",
 }
 
 

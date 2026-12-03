@@ -17,11 +17,17 @@ from scripts.report_dependabot_required_checks import (
     require_repository,
     require_sha,
 )
+from scripts.select_dependabot_records_pull import (
+    select_pull,
+    write_github_output,
+)
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = REPOSITORY_ROOT / ".github" / "workflows" / "dependabot-records.yml"
+TRIGGER = REPOSITORY_ROOT / ".github" / "workflows" / "dependabot-trigger.yml"
 REPORT = REPOSITORY_ROOT / "scripts" / "report_dependabot_required_checks.py"
+SELECTOR = REPOSITORY_ROOT / "scripts" / "select_dependabot_records_pull.py"
 SHA = re.compile(r"@[0-9a-f]{40}\b")
 HEAD_SHA = "a" * 40
 REPOSITORY = "blisspixel/viewr"
@@ -32,6 +38,14 @@ REQUIRED_JOBS = (
     "coverage",
     "supply-chain",
 )
+WORKFLOW_RUN_GUARD = (
+    "github.event.workflow_run.actor.login == 'dependabot[bot]' && "
+    "github.event.workflow_run.event == 'pull_request' && "
+    "github.event.workflow_run.head_repository.full_name == github.repository && "
+    "startsWith(github.event.workflow_run.head_branch, 'dependabot/cargo/')"
+)
+BASE_SHA = "b" * 40
+BRANCH = "dependabot/cargo/rust-patches-9998cc2cdf"
 
 
 def _workflow(name: str) -> str:
@@ -97,24 +111,26 @@ class DependabotRecordTests(unittest.TestCase):
         self.assertEqual(normalize_inventory(""), "")
 
     def test_workflow_uses_the_base_scripts_and_dependabot_only(self) -> None:
-        self.assertIn("pull_request_target:", self.workflow)
-        self.assertIn("github.actor == 'dependabot[bot]'", self.workflow)
-        self.assertIn(
-            "github.event.pull_request.head.repo.full_name == github.repository",
-            self.workflow,
-        )
-        self.assertIn("ref: ${{ github.event.pull_request.base.sha }}", self.workflow)
+        self.assertIn("workflow_run:", self.workflow)
+        self.assertIn('workflows: ["Dependabot lockfile trigger"]', self.workflow)
+        self.assertIn(WORKFLOW_RUN_GUARD, self.workflow)
+        self.assertIn("ref: ${{ steps.select.outputs.base_sha }}", self.workflow)
         self.assertIn("persist-credentials: false", self.workflow)
         self.assertIn("python3 -B scripts/refresh_dependency_records.py", self.workflow)
+        self.assertIn("unset GITHUB_TOKEN GH_TOKEN", self.workflow)
         self.assertIn(
             "git add -- packaging/flatpak/cargo-sources.json THIRD_PARTY_LICENSES.txt",
             self.workflow,
         )
+        self.assertIn('git push origin "HEAD:${HEAD_REF}"', self.workflow)
         self.assertNotIn("pull_request:", self.workflow)
+        self.assertNotIn("pull_request_target:", self.workflow)
+        self.assertNotIn('git push origin "HEAD:${{', self.workflow)
         self.assertIn(
             'if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then',
             self.workflow,
         )
+        self.assertNotIn("secrets.", self.workflow)
         self.assertNotIn("secrets: inherit", self.workflow)
         self.assertNotIn("github-actions[bot]", self.workflow)
         self.assertIn('git config user.name "Nick Seal"', self.workflow)
@@ -125,7 +141,19 @@ class DependabotRecordTests(unittest.TestCase):
         self.assertEqual(self.workflow.count("contents: write"), 1)
         self.assertEqual(self.workflow.count("checks: write"), 1)
         self.assertEqual(self.workflow.count("id-token: write"), 0)
+        self.assertEqual(self.workflow.count("pull-requests: read"), 1)
         self.assertNotIn("conclusion: success", self.workflow)
+        jobs = _jobs(self.workflow)
+        generate = jobs["generate"]
+        push = jobs["push"]
+        self.assertIn("contents: read", generate)
+        self.assertNotIn("contents: write", generate)
+        self.assertIn("scripts/refresh_dependency_records.py", generate)
+        self.assertIn("scripts/select_dependabot_records_pull.py", generate)
+        self.assertNotIn("scripts/refresh_dependency_records.py", push)
+        self.assertNotIn("scripts/select_dependabot_records_pull.py", push)
+        self.assertIn("contents: write", push)
+        self.assertIn("persist-credentials: true", push)
         for line in self.workflow.splitlines():
             stripped = line.strip()
             if not stripped.startswith("uses:"):
@@ -142,12 +170,32 @@ class DependabotRecordTests(unittest.TestCase):
                 f"action is not pinned to a full commit: {stripped}",
             )
 
+    def test_trigger_checks_out_nothing_and_no_workflow_uses_pull_request_target(
+        self,
+    ) -> None:
+        trigger = TRIGGER.read_text(encoding="utf-8").replace("\r\n", "\n")
+        self.assertIn("name: Dependabot lockfile trigger", trigger)
+        self.assertIn("\n  pull_request:\n", trigger)
+        self.assertIn("permissions: {}", trigger)
+        self.assertIn("github.actor == 'dependabot[bot]'", trigger)
+        self.assertIn(
+            "github.event.pull_request.head.repo.full_name == github.repository",
+            trigger,
+        )
+        self.assertNotIn("uses:", trigger)
+        self.assertNotIn("secrets.", trigger)
+        self.assertNotIn("pull_request_target:", trigger)
+        for path in sorted((REPOSITORY_ROOT / ".github" / "workflows").glob("*.yml")):
+            text = path.read_text(encoding="utf-8")
+            self.assertNotIn("pull_request_target:", text, path.name)
+
     def test_records_run_calls_trusted_ci_and_reports_on_the_new_commit(self) -> None:
         caller = self.workflow.split("  required-checks:", 1)[1].split("  fuzz:", 1)[0]
-        self.assertIn("needs.refresh.outputs.head_sha", caller)
+        self.assertIn("needs.push.outputs.head_sha", caller)
+        self.assertIn("needs.push.result == 'success'", caller)
         self.assertIn("uses: ./.github/workflows/dependabot-ci.yml", caller)
         self.assertNotIn("uses: ./.github/workflows/ci.yml", caller)
-        self.assertIn("pin: ${{ needs.refresh.outputs.head_sha }}", caller)
+        self.assertIn("pin: ${{ needs.push.outputs.head_sha }}", caller)
         self.assertNotIn("checkout-ref", caller)
         self.assertIn("cache-mode: read", caller)
         self.assertIn("actions: read", caller)
@@ -161,7 +209,7 @@ class DependabotRecordTests(unittest.TestCase):
         fuzz = self.workflow.split("  fuzz:", 1)[1].split("  report:", 1)[0]
         self.assertIn("uses: ./.github/workflows/dependabot-fuzz.yml", fuzz)
         self.assertNotIn("uses: ./.github/workflows/fuzz.yml", fuzz)
-        self.assertIn("pin: ${{ needs.refresh.outputs.head_sha }}", fuzz)
+        self.assertIn("pin: ${{ needs.push.outputs.head_sha }}", fuzz)
         self.assertNotIn("checkout-ref", fuzz)
         self.assertIn("cache-mode: read", fuzz)
         self.assertIn("actions: read", fuzz)
@@ -176,7 +224,11 @@ class DependabotRecordTests(unittest.TestCase):
         self.assertNotIn("head.ref", report)
         self.assertIn("scripts/report_dependabot_required_checks.py", report)
         self.assertIn("--publish", report)
-        self.assertIn("always() && needs.refresh.outputs.head_sha != ''", report)
+        self.assertIn(
+            "always() && needs.push.result == 'success' && "
+            "needs.push.outputs.head_sha != ''",
+            report,
+        )
 
         release = (REPOSITORY_ROOT / ".github" / "workflows" / "release.yml").read_text(
             encoding="utf-8"
@@ -194,10 +246,7 @@ class DependabotRecordTests(unittest.TestCase):
             self.assertIn("\n  workflow_dispatch:\n", triggers)
             self.assertNotIn("inputs.pin", text)
 
-        guard = (
-            "github.actor == 'dependabot[bot]' && "
-            "github.event.pull_request.head.repo.full_name == github.repository"
-        )
+        guard = WORKFLOW_RUN_GUARD
         pairs = (
             ("ci.yml", "dependabot-ci.yml", REQUIRED_JOBS),
             ("fuzz.yml", "dependabot-fuzz.yml", ("fuzz",)),
@@ -346,3 +395,182 @@ class DependabotRecordTests(unittest.TestCase):
             check=False,
         )
         self.assertNotEqual(rejected.returncode, 0)
+
+    def test_selector_accepts_one_open_dependabot_pull_request(self) -> None:
+        selected = select_pull(
+            repository=REPOSITORY,
+            head_sha=HEAD_SHA,
+            head_branch=BRANCH,
+            actor="dependabot[bot]",
+            event="pull_request",
+            head_repository=REPOSITORY,
+            default_branch="main",
+            pulls=[
+                _pull(state="closed", number=1, head_sha="c" * 40),
+                _pull(number=261),
+            ],
+        )
+        self.assertEqual(
+            selected,
+            {
+                "base_sha": BASE_SHA,
+                "head_sha": HEAD_SHA,
+                "head_ref": BRANCH,
+                "number": "261",
+            },
+        )
+        fuzz_branch = "dependabot/cargo/fuzz/fuzz-dependencies-abc123"
+        directory = select_pull(
+            repository=REPOSITORY,
+            head_sha=HEAD_SHA,
+            head_branch=fuzz_branch,
+            actor="dependabot[bot]",
+            event="pull_request",
+            head_repository=REPOSITORY,
+            default_branch="main",
+            pulls=[_pull(head_ref=fuzz_branch)],
+        )
+        self.assertEqual(directory["head_ref"], fuzz_branch)
+
+    def test_selector_fails_closed(self) -> None:
+        happy = {
+            "repository": REPOSITORY,
+            "head_sha": HEAD_SHA,
+            "head_branch": BRANCH,
+            "actor": "dependabot[bot]",
+            "event": "pull_request",
+            "head_repository": REPOSITORY,
+            "default_branch": "main",
+            "pulls": [_pull()],
+        }
+        rejected = [
+            {**happy, "actor": "blisspixel"},
+            {**happy, "event": "push"},
+            {**happy, "head_repository": "other/viewr"},
+            {**happy, "head_branch": "dependabot/github_actions/actions/checkout-4"},
+            {**happy, "head_branch": "dependabot/cargo/../../main"},
+            {**happy, "head_sha": "not-a-sha"},
+            {**happy, "default_branch": "main/../release"},
+            {**happy, "pulls": []},
+            {**happy, "pulls": [_pull(), _pull(number=262)]},
+            {**happy, "pulls": [_pull(base_ref="feature")]},
+            {**happy, "pulls": [_pull(head_repo="fork/viewr")]},
+            {**happy, "pulls": ["not-an-object"]},
+            {**happy, "pulls": [_pull(number=True)]},
+        ]
+        for case in rejected:
+            with self.subTest(case=case):
+                with self.assertRaises(SystemExit):
+                    select_pull(**case)
+
+    def test_selector_cli_writes_the_selected_pull_request(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pulls = root / "pulls.json"
+            output = root / "github-output.txt"
+            pulls.write_text(json.dumps([_pull()]), encoding="utf-8")
+            output.write_text("kept=yes\n", encoding="utf-8")
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(SELECTOR),
+                    "--repository",
+                    REPOSITORY,
+                    "--head-sha",
+                    HEAD_SHA,
+                    "--head-branch",
+                    BRANCH,
+                    "--actor",
+                    "dependabot[bot]",
+                    "--event",
+                    "pull_request",
+                    "--head-repository",
+                    REPOSITORY,
+                    "--default-branch",
+                    "main",
+                    "--pulls-file",
+                    str(pulls),
+                    "--github-output",
+                    str(output),
+                ],
+                cwd=REPOSITORY_ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            text = output.read_text(encoding="utf-8")
+            self.assertTrue(text.startswith("kept=yes\n"), text)
+            self.assertIn(f"base_sha={BASE_SHA}\n", text)
+            self.assertIn(f"head_ref={BRANCH}\n", text)
+            bad = root / "bad.json"
+            bad.write_text("{", encoding="utf-8")
+            rejected = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(SELECTOR),
+                    "--repository",
+                    REPOSITORY,
+                    "--head-sha",
+                    HEAD_SHA,
+                    "--head-branch",
+                    BRANCH,
+                    "--actor",
+                    "dependabot[bot]",
+                    "--event",
+                    "pull_request",
+                    "--head-repository",
+                    REPOSITORY,
+                    "--default-branch",
+                    "main",
+                    "--pulls-file",
+                    str(bad),
+                ],
+                cwd=REPOSITORY_ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertNotEqual(rejected.returncode, 0)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "output.txt"
+            write_github_output(
+                path,
+                {
+                    "base_sha": BASE_SHA,
+                    "head_sha": HEAD_SHA,
+                    "head_ref": BRANCH,
+                    "number": "261",
+                },
+            )
+            self.assertEqual(
+                path.read_text(encoding="utf-8"),
+                f"base_sha={BASE_SHA}\nhead_sha={HEAD_SHA}\nhead_ref={BRANCH}\n"
+                "pull_number=261\n",
+            )
+
+
+def _pull(
+    *,
+    state: str = "open",
+    number: object = 261,
+    head_sha: str = HEAD_SHA,
+    head_ref: str = BRANCH,
+    head_repo: str = REPOSITORY,
+    base_ref: str = "main",
+    base_sha: str = BASE_SHA,
+    author: str = "dependabot[bot]",
+) -> dict[str, object]:
+    return {
+        "number": number,
+        "state": state,
+        "user": {"login": author},
+        "head": {"ref": head_ref, "sha": head_sha, "repo": {"full_name": head_repo}},
+        "base": {
+            "ref": base_ref,
+            "sha": base_sha,
+            "repo": {"full_name": REPOSITORY},
+        },
+    }

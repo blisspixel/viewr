@@ -189,6 +189,24 @@ class DependabotRecordTests(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             self.assertNotIn("pull_request_target:", text, path.name)
 
+    def test_records_workflow_event_allowlist_is_documented(self) -> None:
+        self.assertIn(
+            "The repository Actions policy for this file allows only workflow_run.",
+            self.workflow,
+        )
+        self.assertIn(
+            "An allowlist that still names pull_request_target fails this run at startup.",
+            self.workflow,
+        )
+        guide = (REPOSITORY_ROOT / "docs" / "VERIFY.md").read_text(encoding="utf-8")
+        self.assertIn(
+            "The repository Actions policy for "
+            "`.github/workflows/dependabot-records.yml`\n"
+            "  allows only `workflow_run`. An allowlist that still names\n"
+            "  `pull_request_target` fails that run at startup before any job is created.",
+            guide,
+        )
+
     def test_records_run_calls_trusted_ci_and_reports_on_the_new_commit(self) -> None:
         caller = self.workflow.split("  required-checks:", 1)[1].split("  fuzz:", 1)[0]
         self.assertIn("needs.push.outputs.head_sha", caller)

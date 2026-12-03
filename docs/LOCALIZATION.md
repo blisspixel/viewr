@@ -109,6 +109,11 @@ of by review:
   proves the frame that joins a rating-filter match count to the folder
   total. Both counts are inserted once, and a value that contains braces
   stays verbatim.
+  `rating_state::rating_key_names_a_failed_open_and_waits_only_while_loading`
+  proves a rating key for a file that could not be opened names that file and
+  says to move to a photo. The name is inserted once. A name that contains
+  braces stays verbatim. A load that is still running keeps the existing wait
+  sentence.
   `chrome::label_with_aligned_shortcut_follows_the_selected_language` proves
   the rating menu joins an already translated choice to its digit shortcut.
   Four spaces stay between them, the shortcut is inserted once, and a value

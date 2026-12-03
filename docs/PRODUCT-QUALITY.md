@@ -1,16 +1,16 @@
 # Product quality
 
-**Status:** open, and still open after the v0.7.10 tag. This matrix is the
+**Status:** open, and still open after the v0.7.11 tag. This matrix is the
 executable contract for first-time, power-user, admin, failure-recovery, and
 visual-polish paths. It does not close v0.6.
 Representative Windows, macOS, and Linux hardware still have to pass the same rows
 using the checksummed archives and synthetic fixture artifact from one retained
 candidate workflow run.
 
-v0.6.0 through v0.7.10 were published before any of those rows were recorded. The
+v0.6.0 through v0.7.11 were published before any of those rows were recorded. The
 released archives therefore carry no representative-hardware evidence, the
 release notes state that limit, and this matrix is carried forward as open work
-that remains unverified after the v0.7.10 preview unless its candidate-bound
+that remains unverified after the v0.7.11 preview unless its candidate-bound
 records are completed. The missing rows are disclosed in release notes and do
 not halt the explicitly limited preview.
 
@@ -31,7 +31,10 @@ floor, and rejection of unequal JPEG XL low-frequency channels shipped in
 v0.7.9. Composed Spanish, French, and German status sentences, exact exposure
 fractions, JPEG end-marker checks, the rating disclosure name, charset-only
 user comments, filter anchors, pasted file URLs, and the collage decode cap
-shipped in v0.7.10. Native review of the language catalogs remains open.
+shipped in v0.7.10. A kept RAW preview beside a file that cannot open keeps
+its filename, and a rating key on that failed open names the file and says
+to move to a photo. That behavior shipped in v0.7.11. Native review of the
+language catalogs remains open.
 
 ## Source of truth
 
@@ -208,7 +211,7 @@ Run the same workflow on every platform.
 | ID | Action | Required result |
 | --- | --- | --- |
 | PQ-AD-01 | `viewr doctor` | Reports binaries, worker protocol, windowing libraries, and graphics runtimes. A passing last line is not proof that a window opened. |
-| PQ-AD-02 | Inspect the installation contract in the candidate archive and open File > Default Image Viewer | README and INSTALL identify v0.7.10 as the preview and its immutable install target. The named modal states that file associations are opt in, provides the platform-specific PNG and JPEG route, and blocks background actions. No background updater runs, and no instruction disables platform security. Clean install, update, uninstall, association, and rollback acceptance remain the v0.8 gate. |
+| PQ-AD-02 | Inspect the installation contract in the candidate archive and open File > Default Image Viewer | README and INSTALL identify v0.7.11 as the preview and its immutable install target. The named modal states that file associations are opt in, provides the platform-specific PNG and JPEG route, and blocks background actions. No background updater runs, and no instruction disables platform security. Clean install, update, uninstall, association, and rollback acceptance remain the v0.8 gate. |
 | PQ-AD-03 | Help > Get latest release | The Update modal names the running version, refuses to check a network, and only the explicit button hands the release URL to the browser. |
 | PQ-AD-04 | Unsigned preview | OS trust warnings may appear. Docs do not tell anyone to disable platform security. |
 
@@ -262,7 +265,7 @@ and 200% after changing the primary display scale, session label, and filename t
 `windows-150` and `windows-200`:
 
 ```text
-python -B scripts/performance_gate.py --binary <extracted-directory>/<archive-prefix>/bin/viewr.exe --no-xvfb --idle-diagnostics --session-label windows-100 --report-file docs/release-evidence/product-quality/v0.7.10/performance/windows-100.json
+python -B scripts/performance_gate.py --binary <extracted-directory>/<archive-prefix>/bin/viewr.exe --no-xvfb --idle-diagnostics --session-label windows-100 --report-file docs/release-evidence/product-quality/v0.7.11/performance/windows-100.json
 ```
 
 On macOS, make the built-in Retina display the main display and run once with
@@ -272,7 +275,7 @@ report records a one-way SHA-256 identity, built-in and Retina flags, and measur
 scale for the main display. On Linux, run in the native sessions named below:
 
 ```text
-python -B scripts/performance_gate.py --binary <extracted-directory>/<archive-prefix>/bin/viewr --no-xvfb --idle-diagnostics --session-label <session> --report-file docs/release-evidence/product-quality/v0.7.10/performance/<session>.json
+python -B scripts/performance_gate.py --binary <extracted-directory>/<archive-prefix>/bin/viewr --no-xvfb --idle-diagnostics --session-label <session> --report-file docs/release-evidence/product-quality/v0.7.11/performance/<session>.json
 ```
 
 Use `linux-wayland` and `linux-x11` in the corresponding native sessions. For the
@@ -283,7 +286,7 @@ required software renderer, use an X11 or Xwayland session with `DISPLAY`, insta
 `glxinfo`, confirm that `glxinfo -B` names Mesa llvmpipe or softpipe, then run:
 
 ```text
-WGPU_BACKEND=gl LIBGL_ALWAYS_SOFTWARE=1 python -B scripts/performance_gate.py --binary <extracted-directory>/<archive-prefix>/bin/viewr --no-xvfb --idle-diagnostics --session-label linux-mesa-software --report-file docs/release-evidence/product-quality/v0.7.10/performance/linux-mesa-software.json
+WGPU_BACKEND=gl LIBGL_ALWAYS_SOFTWARE=1 python -B scripts/performance_gate.py --binary <extracted-directory>/<archive-prefix>/bin/viewr --no-xvfb --idle-diagnostics --session-label linux-mesa-software --report-file docs/release-evidence/product-quality/v0.7.11/performance/linux-mesa-software.json
 ```
 
 The complete committed report set is exactly `windows-100`, `windows-150`,
@@ -344,7 +347,7 @@ in `Cargo.toml`, which the validator reads directly:
 
 ```text
 python -B scripts/product_quality_evidence.py check <platform-record.md>
-python -B scripts/product_quality_evidence.py gate docs/release-evidence/product-quality/v0.7.10
+python -B scripts/product_quality_evidence.py gate docs/release-evidence/product-quality/v0.7.11
 ```
 
 The gate rejects missing or duplicate rows, generic observations, invalid archive
@@ -378,5 +381,5 @@ bytes change, the record no longer closes the gate.
 Do not claim representative-hardware acceptance while any required platform row
 is unrecorded. A known critical or high-severity product-quality defect still
 blocks publication. v0.6.0 through v0.6.5 were tagged without these records,
-and the v0.7.10 preview discloses the same gap. Automated gates do not substitute
+and the v0.7.11 preview discloses the same gap. Automated gates do not substitute
 for the hardware records.

@@ -98,6 +98,10 @@ const TOP_STATUS_MAX_WIDTH: f32 = 220.0;
 const TOP_STATUS_COMPACT_MAX_WIDTH: f32 = 172.0;
 /// Smallest filename slice kept legible when a status needs the strip.
 const TOP_FILE_NAME_MIN_WIDTH: f32 = 120.0;
+/// Platform fonts can paint a chip wider than `layout_no_wrap` reports.
+/// Hold this much back from a wide-window notice so the filename slice
+/// still reaches its minimum on those hosts.
+const TOP_STRIP_FONT_SLACK: f32 = 12.0;
 const TOP_PAGE_STEP_WIDTH: f32 = 24.0;
 const TOP_PAGE_STEP_SPACING: f32 = 2.0;
 const TOP_PAGE_STEP_GLYPH_SIZE: f32 = 14.0;
@@ -1490,17 +1494,7 @@ fn render_top_operation_status(
         } else if frame.rating.recovery_unsettled {
             add_status(ui, frame.text(RATING_RECOVERY_STATUS));
         } else {
-            if let Some(status) = image_open_status(
-                frame.language,
-                false,
-                true,
-                frame.selected_file_name.as_deref(),
-            ) {
-                add_status(ui, &status);
-            }
-            if let Some(toast) = frame.toast.as_ref() {
-                add_toast(ui, &toast.text, toast.announcement);
-            }
+            render_open_failure_notices(ui, frame, colors, metadata_reserve);
         }
     } else if frame.dock.has_image && frame.is_opening {
         ui.add(egui::Spinner::new().size(14.0).color(colors.accent));
@@ -1553,6 +1547,38 @@ fn render_top_operation_status(
             ui,
             frame.text(tr!("Edited pixels are in memory. Save As writes a copy.")),
             ToastAnnouncement::Visual,
+        );
+    }
+}
+
+/// Failed-open status and the notice that explains it. They are separate
+/// items, so they keep the same reading gap as the metadata chips. The notice
+/// is drawn last and still leaves the filename slice.
+fn render_open_failure_notices(
+    ui: &mut egui::Ui,
+    frame: &UiFrameOwned,
+    colors: ChromeColors,
+    metadata_reserve: f32,
+) {
+    let status = image_open_status(
+        frame.language,
+        false,
+        true,
+        frame.selected_file_name.as_deref(),
+    );
+    if let Some(status) = status.as_deref() {
+        add_top_status_with_external_edit(ui, frame, Some(status), colors);
+    }
+    if let Some(toast) = frame.toast.as_ref() {
+        if status.is_some() {
+            ui.add_space(TOP_METADATA_GAP);
+        }
+        add_top_toast(
+            ui,
+            &toast.text,
+            toast.announcement,
+            colors,
+            metadata_reserve,
         );
     }
 }
@@ -1846,7 +1872,7 @@ fn top_metadata_reserve(ui: &egui::Ui, frame: &UiFrameOwned, chrome: ChromeViewM
     if !frame.dock.has_image {
         return reserve;
     }
-    if let Some(label) = chrome.rating_strip_label() {
+    if let Some(label) = top_rating_strip_label(frame, chrome) {
         reserve += chip(&label);
     }
     reserve += measure(&zoom_percent_label(frame.language, frame.pixel_scale), 12.5)
@@ -1863,20 +1889,21 @@ fn top_metadata_reserve(ui: &egui::Ui, frame: &UiFrameOwned, chrome: ChromeViewM
         let name = crate::prefetch::privacy_safe_file_name(std::path::Path::new(path));
         reserve += TOP_METADATA_GAP + measure(&name, 13.5).min(TOP_FILE_NAME_MIN_WIDTH);
     }
+    reserve += TOP_STRIP_FONT_SLACK;
     reserve
 }
 
-/// Width for a toast or navigation notice in the top strip. It is always the
-/// last operation-status item, so in a wide window it may take everything the
-/// metadata to its left does not need, never less than the standard cap that
-/// every other status item keeps. Compact windows keep the compact cap.
+/// Width for a toast or navigation notice in the top strip. It is the last
+/// operation-status item. In a wide window it takes only the width the
+/// metadata chips and the filename slice do not need. It is not raised to the
+/// standard cap when that would cover the filename, which a Preview chip
+/// beside a failed open would otherwise do. Compact windows keep the compact
+/// cap.
 fn top_toast_max_width(available: f32, metadata_reserve: f32, content_width: f32) -> f32 {
-    let floor = if is_compact_width(content_width) {
+    if is_compact_width(content_width) {
         return available.min(TOP_STATUS_COMPACT_MAX_WIDTH);
-    } else {
-        TOP_STATUS_MAX_WIDTH
-    };
-    available.min((available - metadata_reserve).max(floor))
+    }
+    (available - metadata_reserve).max(0.0)
 }
 
 fn is_compact_width(content_width: f32) -> bool {
@@ -1904,6 +1931,16 @@ fn pixel_size_label(
         .into_string()
 }
 
+/// Rating chip for the top strip. A kept RAW preview has no JPEG rating to
+/// show, including while a later file fails to open and the chip would
+/// otherwise say Unrated or stay on Reading.
+fn top_rating_strip_label(frame: &UiFrameOwned, chrome: ChromeViewModel) -> Option<String> {
+    if frame.embedded_preview {
+        return None;
+    }
+    chrome.rating_strip_label()
+}
+
 fn render_top_image_facts(
     ui: &mut egui::Ui,
     actions: &mut Vec<UiAction>,
@@ -1911,7 +1948,7 @@ fn render_top_image_facts(
     chrome: ChromeViewModel,
     colors: ChromeColors,
 ) {
-    if let Some(label) = chrome.rating_strip_label() {
+    if let Some(label) = top_rating_strip_label(frame, chrome) {
         Frame::new()
             .fill(colors.raised)
             .corner_radius(CornerRadius::same(6))
@@ -10323,10 +10360,14 @@ mod tests {
         let width = |available, reserve, content| top_toast_max_width(available, reserve, content);
         assert!((width(900.0, 400.0, 1_270.0) - 500.0).abs() < f32::EPSILON);
         assert!(
-            (width(900.0, 850.0, 1_270.0) - TOP_STATUS_MAX_WIDTH).abs() < f32::EPSILON,
-            "crowded wide strips keep the standard cap"
+            (width(900.0, 680.0, 1_270.0) - TOP_STATUS_MAX_WIDTH).abs() < f32::EPSILON,
+            "a wide strip that can spare the standard cap still grants it"
         );
-        assert!((width(150.0, 850.0, 1_270.0) - 150.0).abs() < f32::EPSILON);
+        assert!(
+            (width(900.0, 850.0, 1_270.0) - 50.0).abs() < f32::EPSILON,
+            "a Preview chip must not let the notice cover the filename slice"
+        );
+        assert!((width(150.0, 850.0, 1_270.0) - 0.0).abs() < f32::EPSILON);
         assert!(
             (width(500.0, 100.0, 640.0) - TOP_STATUS_COMPACT_MAX_WIDTH).abs() < f32::EPSILON,
             "compact windows keep the compact cap"
@@ -10563,17 +10604,83 @@ mod tests {
     }
 
     #[test]
-    fn a_notice_after_a_failed_open_keeps_at_least_the_standard_width() {
+    fn a_failed_open_notice_keeps_the_presented_filename_visible() {
         let mut frame = page_frame(true, true);
         frame.toast = Some(visual_toast(MISSING_NOTICE));
         frame.selected_file_name = Some(format!("{}.png", "long-name-".repeat(12)));
         frame.load_error = Some("Could not decode this image".to_owned());
-        let (update, galley, _) = strip_with_notice(&frame, 1_270.0);
-        let notice = node_bounds(&update, MISSING_NOTICE).expect("notice beside Retry");
+        let (update, galley, name_width) = strip_with_notice(&frame, 1_270.0);
+        let notice = node_bounds(&update, MISSING_NOTICE).expect("notice beside the open failure");
+        let help = node_bounds(&update, "Help").expect("Help menu title");
+        let name = node_bounds(&update, "current.png").expect("presented filename");
         assert!(
-            galley.job.wrap.max_width >= TOP_STATUS_MAX_WIDTH,
-            "a long failure status must not starve the notice: {notice:?}"
+            galley.size().x > 0.0 && galley.rows.len() <= 2,
+            "the failure notice must stay readable: {notice:?}"
         );
+        assert!(
+            name.x0 >= help.x1
+                && name.x1 - name.x0 + 0.5 >= f64::from(name_width)
+                && (name.x1 <= notice.x0 || name.x0 >= notice.x1),
+            "a long failure status covered the presented filename: name {name:?} of {name_width}, notice {notice:?}, Help {help:?}"
+        );
+    }
+
+    #[test]
+    fn preview_beside_a_failed_open_keeps_the_filename_and_splits_the_notices() {
+        const RAW_NOTICE: &str = "viewr does not open camera RAW files yet.";
+        let kept = format!("{}.ARW", "kept-preview-".repeat(6));
+        for width in [1_000.0, 1_270.0] {
+            let mut frame = page_frame(true, true);
+            frame.pages = None;
+            frame.file_path = Some(format!("C:/photos/{kept}"));
+            frame.selected_file_name = Some("b_raw.dng".to_owned());
+            frame.img_size = Some((1_616, 1_080));
+            frame.embedded_preview = true;
+            frame.playlist_pos = Some((2, 2));
+            frame.load_error = Some(RAW_NOTICE.to_owned());
+            frame.toast = Some(visual_toast(RAW_NOTICE));
+            frame.rating.state = crate::ratings::RatingState::Loading;
+            frame.rating.capability = crate::ratings::RatingWriteCapability::UnsafeSource;
+            let (update, _, _) = strip_with_notice(&frame, width);
+            let help = node_bounds(&update, "Help").expect("Help menu title");
+            let status = node_bounds(&update, "Could not open b_raw.dng").expect("open status");
+            let notice = node_bounds(&update, RAW_NOTICE).expect("RAW notice");
+            assert!(
+                status.x0 - notice.x1 >= f64::from(super::TOP_METADATA_GAP) - 1.0,
+                "notices run together at {width}: status {status:?} notice {notice:?}"
+            );
+            let name = node_bounds(&update, &kept).expect("filename of the kept preview");
+            assert!(
+                name.x0 >= help.x1
+                    && name.x1 - name.x0 + 0.5 >= f64::from(super::TOP_FILE_NAME_MIN_WIDTH),
+                "filename lost its slice at {width}: {name:?} vs Help {help:?}"
+            );
+            let preview = super::pixel_size_label(frame.language, true, 1_616, 1_080);
+            for value in ["2 / 2", preview.as_str()] {
+                let chip = node_bounds(&update, value)
+                    .unwrap_or_else(|| panic!("{value} stays visible at {width}"));
+                assert!(
+                    chip.x0 >= help.x1 && (chip.x1 <= notice.x0 || chip.x0 >= notice.x1),
+                    "{value} collides at {width}: {chip:?} notice {notice:?} Help {help:?}"
+                );
+            }
+            assert!(
+                node_bounds(&update, "Rating: Unrated").is_none()
+                    && node_bounds(&update, "Rating: Reading...").is_none(),
+                "a kept preview must not gain a rating chip at {width}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_jpeg_keeps_its_rating_chip_when_a_preview_would_hide_one() {
+        let mut frame = page_frame(true, true);
+        frame.pages = None;
+        frame.embedded_preview = false;
+        frame.rating.state = crate::ratings::RatingState::Unrated;
+        frame.toast = Some(visual_toast("Saved."));
+        let (update, _, _) = strip_with_notice(&frame, 1_000.0);
+        assert!(node_bounds(&update, "Rating: Unrated").is_some());
     }
 
     #[test]

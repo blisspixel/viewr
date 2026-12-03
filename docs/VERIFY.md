@@ -39,6 +39,9 @@ they do not replace source review or platform signing.
   script. Its completion starts `.github/workflows/dependabot-records.yml` through
   `workflow_run`. That workflow is the copy on the default branch, and GitHub
   gives `workflow_run` a write token even when the triggering run had none.
+  The repository Actions policy for `.github/workflows/dependabot-records.yml`
+  allows only `workflow_run`. An allowlist that still names
+  `pull_request_target` fails that run at startup before any job is created.
   The records run accepts only a successful triggering run whose actor is
   Dependabot, whose event is `pull_request`, whose head repository is this
   repository, and whose head branch starts with `dependabot/cargo/`. It resolves

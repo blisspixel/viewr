@@ -13,6 +13,8 @@ name: Dependabot dependency records
 # required checks from those jobs. A missing, skipped, or unsuccessful
 # required job is reported as failure. Schedule and workflow dispatch stay on
 # the normal CI and fuzz workflows.
+# The repository Actions policy for this file allows only workflow_run.
+# An allowlist that still names pull_request_target fails this run at startup.
 
 on:
   workflow_run:

@@ -15,18 +15,18 @@ ignore = [
     "RUSTSEC-2026-0192",
 
     # quick-xml DoS advisories (quadratic attribute check; unbounded namespace
-    # allocation). Two reviewed paths exist. winit's `wayland-scanner` uses 0.39
-    # only in a BUILD-TIME proc-macro on fixed bundled Wayland XML. little_exif
-    # uses 0.37's plain Reader, not the namespace-resolving NsReader affected by
-    # 0195. Its attribute iterator affected by 0194 is used only when rewriting
-    # XMP in an existing PNG. viewr invokes little_exif writes only on a freshly
-    # pixel-encoded private temporary with no text or XMP chunks; untrusted source
-    # metadata crosses viewr's bounded TIFF parser into typed Metadata and is
-    # never supplied as raw XML. Neither affected parser sees user XML. Both
-    # dependents pin pre-0.41 APIs, so no compatible patched upgrade exists yet.
-    # The bounded rating path depends directly on patched quick-xml 0.42 and does
-    # not broaden either exception. Tracked for removal when little_exif and
-    # wayland-scanner update.
+    # allocation). Patched in quick-xml 0.41. wayland-scanner 0.31.11 uses
+    # patched 0.41 only in a build-time proc-macro on fixed bundled Wayland XML.
+    # little_exif still uses 0.37's plain Reader, not the namespace-resolving
+    # NsReader affected by 0195. Its attribute iterator affected by 0194 is used
+    # only when rewriting XMP in an existing PNG. viewr invokes little_exif
+    # writes only on a freshly pixel-encoded private temporary with no text or
+    # XMP chunks; untrusted source metadata crosses viewr's bounded TIFF parser
+    # into typed Metadata and is never supplied as raw XML. That parser does not
+    # see user XML. little_exif pins the 0.37 API, so no compatible patched
+    # upgrade exists yet. The bounded rating path depends directly on patched
+    # quick-xml 0.42 and does not broaden the remaining exception. Tracked for
+    # removal when little_exif updates.
     # Runtime-reachable vulnerabilities are never ignored; see docs/STANDARDS.md.
     "RUSTSEC-2026-0194",
     "RUSTSEC-2026-0195",
@@ -87,7 +87,6 @@ skip = [
     { crate = "calloop@0.13.0", reason = "winit 0.30 requires the smithay-client-toolkit 0.19 event loop" },
     { crate = "calloop-wayland-source@0.3.0", reason = "smithay-client-toolkit 0.19 requires this source adapter" },
     { crate = "foldhash@0.1.5", reason = "egui-winit's arboard clipboard path keeps hashbrown 0.15, which requires foldhash 0.1" },
-    { crate = "getrandom@0.3.4", reason = "the locked ahash line requires getrandom 0.3" },
     { crate = "hashbrown@0.15.5", reason = "egui-winit's arboard clipboard path requires hashbrown 0.15 through petgraph" },
     { crate = "hashbrown@0.16.1", reason = "the locked AccessKit and wgpu lines require hashbrown 0.16" },
     { crate = "jni-sys@0.3.1", reason = "the Android NDK line and jni-sys 0.4 bridge require this ABI line" },
@@ -97,7 +96,6 @@ skip = [
     { crate = "objc2-app-kit@0.2.2", reason = "winit and AccessKit macOS adapters require AppKit 0.2" },
     { crate = "objc2-foundation@0.2.2", reason = "winit and AccessKit macOS adapters require Foundation 0.2" },
     { crate = "objc2-ui-kit@0.2.2", reason = "winit 0.30 requires UIKit 0.2" },
-    { crate = "r-efi@5.3.0", reason = "the locked getrandom 0.3 path requires r-efi 5" },
     { crate = "redox_syscall@0.4.1", reason = "winit 0.30 requires the Redox 0.4 syscall line" },
     { crate = "redox_syscall@0.5.18", reason = "parking_lot_core 0.9 requires the Redox 0.5 syscall line" },
     { crate = "rustc-hash@1.1.0", reason = "the locked wgpu and naga lines require rustc-hash 1" },
@@ -110,10 +108,10 @@ skip = [
     { crate = "tiny-skia-path@0.11.4", reason = "tiny-skia 0.11 requires its matching path crate" },
 
     # Metadata writes, Wayland code generation, and viewr's bounded rating parser
-    # currently require distinct quick-xml APIs. Their security reachability is
-    # reviewed with the advisory exceptions above.
+    # require distinct quick-xml lines. 0.37 is the remaining advisory exception
+    # reviewed above. 0.41 and 0.42 are patched.
     { crate = "quick-xml@0.37.5", reason = "little_exif 0.6 requires quick-xml 0.37" },
-    { crate = "quick-xml@0.39.4", reason = "wayland-scanner 0.31 requires quick-xml 0.39 at build time" },
+    { crate = "quick-xml@0.41.0", reason = "wayland-scanner 0.31.11 requires quick-xml 0.41 at build time" },
 
     # Winit and rustix retain two older windows-sys ABI lines.
     { crate = "windows-sys@0.52.0", reason = "winit 0.30 and arboard 3 require windows-sys 0.52" },

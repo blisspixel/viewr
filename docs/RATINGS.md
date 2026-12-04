@@ -192,10 +192,11 @@ The writer is enabled only for a source that passes all of these checks:
    metadata, and all other bytes remain preserved. It never adds creator, tool,
    date, identifier, history, or `0x4749` fields.
 
-The old `little_exif` and build-time Wayland paths still resolve advisory-affected
-`quick-xml` versions under their existing narrow exceptions. They never receive
-raw user XMP in viewr's reviewed paths. Ratings use the separate patched 0.42
-dependency, so the new untrusted parser does not broaden either exception.
+The `little_exif` path still resolves advisory-affected `quick-xml` 0.37 under
+its existing narrow exception. Build-time Wayland codegen uses patched
+`quick-xml` 0.41. Neither path receives raw user XMP in viewr's reviewed paths.
+Ratings use the separate patched 0.42 dependency, so the untrusted parser does
+not broaden the remaining exception.
 
 ## Validation contract and known boundary
 

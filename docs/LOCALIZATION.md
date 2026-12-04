@@ -113,7 +113,15 @@ of by review:
   proves a rating key for a file that could not be opened names that file and
   says to move to a photo. The name is inserted once. A name that contains
   braces stays verbatim. A load that is still running keeps the existing wait
-  sentence.
+  sentence. The shorter move-to-a-photo sentence is the same catalog entry
+  with no file name.
+  `ui::failed_open_in_german_and_french_keeps_the_filename_slice` proves the
+  default window keeps the filename slice in German, French, Spanish, and
+  English while that notice is showing and after it clears. When the full
+  sentence does not fit in two lines, the strip shows the shorter sentence.
+  When the shorter sentence also does not fit, it truncates and the open
+  status yields until the notice clears. The full sentence stays the
+  accessible value. A 1600px window keeps the full sentence.
   `chrome::label_with_aligned_shortcut_follows_the_selected_language` proves
   the rating menu joins an already translated choice to its digit shortcut.
   Four spaces stay between them, the shortcut is inserted once, and a value

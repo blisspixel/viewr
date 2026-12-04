@@ -1459,8 +1459,73 @@ fn render_top_operation_status(
     colors: ChromeColors,
     metadata_reserve: f32,
 ) {
+    let content_width = ui.ctx().content_rect().width();
+    // The reserve is spent once, on this cap. Notices inside the cap use the
+    // width that remains, so a 220px status cannot cover the filename slice
+    // and the notice is not charged for the reserve a second time.
+    if let Some(budget) =
+        top_operation_budget(ui.available_width(), metadata_reserve, content_width)
+    {
+        ui.scope(|ui| {
+            ui.set_max_width(budget);
+            render_top_operation_cluster(ui, actions, frame, chrome, colors, 0.0);
+        });
+        return;
+    }
+    render_top_operation_cluster(ui, actions, frame, chrome, colors, metadata_reserve);
+}
+
+/// Retry for a failed open. A cap of zero still paints an ellipsis and
+/// expands into the notice, so the button stays off and the notice keeps
+/// the cluster.
+fn add_failed_open_retry(
+    ui: &mut egui::Ui,
+    actions: &mut Vec<UiAction>,
+    frame: &UiFrameOwned,
+    chrome: ChromeViewModel,
+    colors: ChromeColors,
+    open_failure: bool,
+) {
+    if !frame.load_retry_allowed {
+        return;
+    }
+    let retry_cap = if open_failure {
+        failed_open_retry_allowance(ui, frame, colors.muted)
+    } else {
+        ui.available_width()
+    };
+    if retry_cap < 1.0 {
+        return;
+    }
+    ui.scope(|ui| {
+        ui.set_max_width(retry_cap);
+        ui.add_enabled_ui(chrome.is_enabled(ChromeControl::RetryLoad), |ui| {
+            add_retry_button(
+                ui,
+                actions,
+                frame.language,
+                frame.selected_file_name.as_deref(),
+            );
+        });
+    });
+}
+
+fn render_top_operation_cluster(
+    ui: &mut egui::Ui,
+    actions: &mut Vec<UiAction>,
+    frame: &UiFrameOwned,
+    chrome: ChromeViewModel,
+    colors: ChromeColors,
+    metadata_reserve: f32,
+) {
     let add_status = |ui: &mut egui::Ui, status: &str| {
-        add_top_status_with_external_edit(ui, frame, Some(status), colors);
+        add_top_status_with_external_edit(
+            ui,
+            frame,
+            Some(status),
+            colors,
+            top_status_max_width(ui),
+        );
     };
     let add_toast = |ui: &mut egui::Ui, text: &str, announcement: ToastAnnouncement| {
         add_top_toast(ui, text, announcement, colors, metadata_reserve);
@@ -1475,16 +1540,11 @@ fn render_top_operation_status(
         ui.add(egui::Spinner::new().size(14.0).color(colors.accent));
         add_status(ui, frame.text(tr!("Reading folder ratings...")));
     } else if frame.dock.has_image && frame.load_error.is_some() {
-        if frame.load_retry_allowed {
-            ui.add_enabled_ui(chrome.is_enabled(ChromeControl::RetryLoad), |ui| {
-                add_retry_button(
-                    ui,
-                    actions,
-                    frame.language,
-                    frame.selected_file_name.as_deref(),
-                );
-            });
-        }
+        let open_failure = !(frame.save_recovery_unsettled
+            || frame.crop_recovery_unsettled
+            || frame.preview_recovery_unsettled
+            || frame.rating.recovery_unsettled);
+        add_failed_open_retry(ui, actions, frame, chrome, colors, open_failure);
         if frame.save_recovery_unsettled {
             add_status(ui, frame.text(SAVE_RECOVERY_STATUS));
         } else if frame.crop_recovery_unsettled {
@@ -1528,7 +1588,7 @@ fn render_top_operation_status(
     } else if frame.source_gone {
         add_top_status(ui, frame.text(crate::file_coherence::CURRENT_GONE), colors);
     } else if frame.external_edit_pending {
-        add_top_status_with_external_edit(ui, frame, None, colors);
+        add_top_status_with_external_edit(ui, frame, None, colors, top_status_max_width(ui));
     } else if frame.rating.outside_filter {
         add_top_status(
             ui,
@@ -1553,7 +1613,8 @@ fn render_top_operation_status(
 
 /// Failed-open status and the notice that explains it. They are separate
 /// items, so they keep the same reading gap as the metadata chips. The notice
-/// is drawn last and still leaves the filename slice.
+/// is drawn last and still leaves the filename slice. A rating notice that
+/// does not fit in two lines beside the status uses the shorter instruction.
 fn render_open_failure_notices(
     ui: &mut egui::Ui,
     frame: &UiFrameOwned,
@@ -1566,17 +1627,36 @@ fn render_open_failure_notices(
         true,
         frame.selected_file_name.as_deref(),
     );
-    if let Some(status) = status.as_deref() {
-        add_top_status_with_external_edit(ui, frame, Some(status), colors);
+    let notice = frame.toast.as_ref().map(|toast| {
+        let (visible, need) =
+            failed_open_notice_choice(ui, frame, &toast.text, ui.available_width(), colors.muted);
+        (visible, toast.text.clone(), need, toast.announcement)
+    });
+    let status_limit = notice.as_ref().map_or_else(
+        || top_status_max_width(ui),
+        |(_, _, need, _)| {
+            if is_compact_width(ui.ctx().content_rect().width()) {
+                top_status_max_width(ui)
+            } else {
+                failed_open_status_limit(ui.available_width(), *need, top_status_max_width(ui))
+            }
+        },
+    );
+    // A limit of zero still paints an ellipsis and the reading gap, which
+    // squeezes the notice. The status returns when the notice clears.
+    let draw_status = status.is_some() && status_limit >= 1.0;
+    if draw_status {
+        add_top_status_with_external_edit(ui, frame, status.as_deref(), colors, status_limit);
     }
-    if let Some(toast) = frame.toast.as_ref() {
-        if status.is_some() {
+    if let Some((visible, accessible, _, announcement)) = notice {
+        if draw_status {
             ui.add_space(TOP_METADATA_GAP);
         }
-        add_top_toast(
+        add_top_notice(
             ui,
-            &toast.text,
-            toast.announcement,
+            &visible,
+            &accessible,
+            announcement,
             colors,
             metadata_reserve,
         );
@@ -1588,6 +1668,7 @@ fn add_top_status_with_external_edit(
     frame: &UiFrameOwned,
     detail: Option<&str>,
     colors: ChromeColors,
+    max_width: f32,
 ) -> Option<(egui::Response, egui::Response)> {
     let language = frame.language;
     let visible = if let Some(status) = detail {
@@ -1598,14 +1679,13 @@ fn add_top_status_with_external_edit(
         return None;
     };
     if !frame.external_edit_pending {
-        add_top_status(ui, visible, colors);
+        add_top_status_width(ui, visible, colors, max_width);
         return None;
     }
     let accessible_status =
         crate::file_coherence::external_edit_accessible_status(language, detail);
     let badge = crate::file_coherence::external_edit_badge(language);
     let reminder = crate::file_coherence::reload_reminder_copy(language);
-    let max_width = top_status_max_width(ui);
     let responses = ui.scope(|ui| {
         ui.set_max_width(max_width);
         ui.spacing_mut().item_spacing.x = 4.0;
@@ -1904,6 +1984,27 @@ fn top_toast_max_width(available: f32, metadata_reserve: f32, content_width: f32
         return available.min(TOP_STATUS_COMPACT_MAX_WIDTH);
     }
     (available - metadata_reserve).max(0.0)
+}
+
+/// Width the operation cluster may use in a wide window.
+///
+/// `None` on a compact window, which keeps the compact status and toast caps.
+/// The reserve is the metadata chips plus the filename slice. The cluster
+/// stops before that reserve, so a long status cannot spend the filename.
+fn top_operation_budget(available: f32, metadata_reserve: f32, content_width: f32) -> Option<f32> {
+    if is_compact_width(content_width) {
+        return None;
+    }
+    Some((available - metadata_reserve).max(0.0))
+}
+
+/// Status width when a failed-open notice shares the cluster.
+///
+/// The notice is drawn after the status and needs `notice_need` pixels plus
+/// the reading gap. The status keeps its cap when that still fits.
+fn failed_open_status_limit(budget: f32, notice_need: f32, status_cap: f32) -> f32 {
+    let separation = TOP_METADATA_GAP + TOP_METADATA_SPACING;
+    status_cap.min((budget - separation - notice_need).max(0.0))
 }
 
 fn is_compact_width(content_width: f32) -> bool {
@@ -2410,7 +2511,10 @@ fn spot_heal_menu_items(
 }
 
 fn add_top_status(ui: &mut egui::Ui, status: &str, colors: ChromeColors) {
-    let max_width = top_status_max_width(ui);
+    add_top_status_width(ui, status, colors, top_status_max_width(ui));
+}
+
+fn add_top_status_width(ui: &mut egui::Ui, status: &str, colors: ChromeColors, max_width: f32) {
     ui.scope(|ui| {
         ui.set_max_width(max_width);
         let response = ui.add(
@@ -2429,6 +2533,17 @@ fn add_top_toast(
     colors: ChromeColors,
     metadata_reserve: f32,
 ) {
+    add_top_notice(ui, message, message, announcement, colors, metadata_reserve);
+}
+
+fn add_top_notice(
+    ui: &mut egui::Ui,
+    visible: &str,
+    accessible: &str,
+    announcement: ToastAnnouncement,
+    colors: ChromeColors,
+    metadata_reserve: f32,
+) {
     let max_width = top_toast_max_width(
         ui.available_width(),
         metadata_reserve,
@@ -2436,23 +2551,138 @@ fn add_top_toast(
     );
     ui.scope(|ui| {
         ui.set_max_width(max_width);
-        let family = ui.style().text_styles[&egui::TextStyle::Body]
-            .family
-            .clone();
-        let mut text = egui::text::LayoutJob::simple(
-            message.to_owned(),
-            egui::FontId::new(12.5, family),
-            colors.muted,
-            max_width,
+        let text = toast_layout_job(ui, visible, colors.muted, max_width);
+        let shortened = visible != accessible;
+        let response = ui.add(
+            egui::Label::new(text)
+                .wrap()
+                .show_tooltip_when_elided(!shortened),
         );
-        // Two lines fit inside the fixed strip. A single-line cap clipped
-        // recovery guidance even in wide windows with native fonts.
-        text.wrap.max_rows = 2;
-        let response = ui.add(egui::Label::new(text).wrap().show_tooltip_when_elided(true));
         if announcement == ToastAnnouncement::PoliteStatus {
             mark_as_polite_status(&response);
         }
+        if shortened {
+            response.ctx.accesskit_node_builder(response.id, |node| {
+                node.set_value(accessible);
+            });
+            let _ = response.on_hover_text(accessible);
+        }
     });
+}
+
+/// Two-line toast layout. The row cap matches the fixed top bar.
+fn toast_layout_job(ui: &egui::Ui, message: &str, color: Color32, max_width: f32) -> LayoutJob {
+    let family = ui
+        .style()
+        .text_styles
+        .get(&egui::TextStyle::Body)
+        .map_or(egui::FontFamily::Proportional, |font| font.family.clone());
+    let mut text = LayoutJob::simple(
+        message.to_owned(),
+        FontId::new(12.5, family),
+        color,
+        max_width,
+    );
+    text.wrap.max_rows = 2;
+    text
+}
+
+fn notice_galley(
+    ui: &egui::Ui,
+    text: &str,
+    color: Color32,
+    max_width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    ui.painter()
+        .layout_job(toast_layout_job(ui, text, color, max_width))
+}
+
+/// Smallest wrap width at which `text` fits in two lines.
+fn two_line_notice_width(ui: &egui::Ui, text: &str, color: Color32) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let single = notice_galley(ui, text, color, f32::INFINITY).size().x;
+    if single <= 1.0 {
+        return single.ceil();
+    }
+    let mut low = 0.0;
+    let mut high = single.ceil();
+    for _ in 0..16 {
+        if high - low < 1.0 {
+            break;
+        }
+        let mid = f32::midpoint(low, high);
+        if notice_galley(ui, text, color, mid).elided {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    let width = high.ceil();
+    if notice_galley(ui, text, color, width).elided {
+        single.ceil()
+    } else {
+        width
+    }
+}
+
+/// Visible failed-open notice and the width it needs.
+///
+/// The full sentence stays when it fits beside the normal status cap. A
+/// failed-open rating sentence that does not fit uses the shorter
+/// instruction. Any other notice keeps its text and asks for the two-line
+/// width, so the status gives that width back instead of leaving a sliver.
+fn failed_open_notice_choice(
+    ui: &egui::Ui,
+    frame: &UiFrameOwned,
+    toast: &str,
+    budget: f32,
+    color: Color32,
+) -> (String, f32) {
+    let full_width = two_line_notice_width(ui, toast, color);
+    if is_compact_width(ui.ctx().content_rect().width()) {
+        return (toast.to_owned(), full_width);
+    }
+    let beside_status =
+        (budget - TOP_METADATA_GAP - TOP_METADATA_SPACING - TOP_STATUS_MAX_WIDTH).max(0.0);
+    if full_width <= beside_status + 0.5 {
+        return (toast.to_owned(), full_width);
+    }
+    let Some(name) = frame.selected_file_name.as_deref() else {
+        return (toast.to_owned(), full_width);
+    };
+    let rating = crate::rating_state::rating_key_refusal_message(
+        frame.language,
+        crate::rating_state::RatingKeyRefusal::SelectedFailed,
+        name,
+    );
+    if toast != rating.as_str() {
+        return (toast.to_owned(), full_width);
+    }
+    let short = crate::rating_state::failed_open_rating_short_message(frame.language).into_string();
+    let short_width = two_line_notice_width(ui, &short, color);
+    (short, short_width)
+}
+
+/// Width left for Retry after the failed-open status and notice take the
+/// room they need. A wide translation of Retry must not spend the notice.
+fn failed_open_retry_allowance(ui: &egui::Ui, frame: &UiFrameOwned, color: Color32) -> f32 {
+    let budget = ui.available_width();
+    if is_compact_width(ui.ctx().content_rect().width()) {
+        return budget;
+    }
+    let status_cap = top_status_max_width(ui);
+    let (status, notice) = if let Some(toast) = frame.toast.as_ref() {
+        let need = failed_open_notice_choice(ui, frame, &toast.text, budget, color).1;
+        (
+            failed_open_status_limit(budget, need, status_cap),
+            TOP_METADATA_GAP + TOP_METADATA_SPACING + need,
+        )
+    } else {
+        (status_cap.min(budget), 0.0)
+    };
+    (budget - status - notice - TOP_METADATA_SPACING).max(0.0)
 }
 
 fn top_status_max_width(ui: &egui::Ui) -> f32 {
@@ -2501,8 +2731,13 @@ fn add_retry_button(
     selected_file_name: Option<&str>,
 ) {
     let label = retry_open_label(language, selected_file_name);
+    let min_width = 58.0_f32.min(ui.available_width().max(0.0));
     let response = ui
-        .add(egui::Button::new(language.text(tr!("Retry"))).min_size(Vec2::new(58.0, 30.0)))
+        .add(
+            egui::Button::new(language.text(tr!("Retry")))
+                .truncate()
+                .min_size(Vec2::new(min_width, 30.0)),
+        )
         .on_hover_text(&label);
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), &label));
     if response.clicked() {
@@ -9710,6 +9945,7 @@ mod tests {
                 &layout_frame,
                 Some("Could not open target.png"),
                 chrome_colors_for(crate::theme::Mode::Dark),
+                TOP_STATUS_COMPACT_MAX_WIDTH,
             );
         });
         let (badge, primary) = responses.expect("external badge and primary status responses");
@@ -10374,6 +10610,24 @@ mod tests {
         );
     }
 
+    #[test]
+    fn operation_budget_keeps_the_filename_reserve_on_wide_windows() {
+        let budget = super::top_operation_budget;
+        assert_eq!(budget(500.0, 100.0, 640.0), None);
+        assert_eq!(budget(500.0, 100.0, 719.0), None);
+        assert_eq!(budget(900.0, 400.0, 720.0), Some(500.0));
+        assert_eq!(budget(100.0, 150.0, 1_000.0), Some(0.0));
+    }
+
+    #[test]
+    fn failed_open_status_leaves_the_notice_its_width() {
+        let limit =
+            |budget, need| super::failed_open_status_limit(budget, need, TOP_STATUS_MAX_WIDTH);
+        assert!((limit(500.0, 180.0) - TOP_STATUS_MAX_WIDTH).abs() < f32::EPSILON);
+        assert!((limit(350.0, 180.0) - 160.0).abs() < f32::EPSILON);
+        assert!((limit(100.0, 180.0) - 0.0).abs() < f32::EPSILON);
+    }
+
     fn page_frame(can_previous: bool, can_next: bool) -> UiFrameOwned {
         let mut frame = accessibility_test_frame();
         frame.dock.show_tools = false;
@@ -10669,6 +10923,268 @@ mod tests {
                     && node_bounds(&update, "Rating: Reading...").is_none(),
                 "a kept preview must not gain a rating chip at {width}"
             );
+        }
+    }
+
+    fn painted_top_strip(
+        frame: &UiFrameOwned,
+        width: f32,
+    ) -> (
+        egui::accesskit::TreeUpdate,
+        Vec<std::sync::Arc<egui::Galley>>,
+        f32,
+    ) {
+        let context = egui::Context::default();
+        context.set_fonts(crate::typography::font_definitions());
+        context.enable_accesskit();
+        let file_name = crate::prefetch::privacy_safe_file_name(std::path::Path::new(
+            frame.file_path.as_ref().expect("filename fixture"),
+        ));
+        let mut galleys = Vec::new();
+        let mut name_width = 0.0;
+        let mut update = None;
+        for _ in 0..2 {
+            galleys.clear();
+            let mut input = accessibility_input();
+            input.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::new(width, 700.0),
+            ));
+            let output = run_frame(&context, input, |ui| {
+                let _ = render(ui, frame);
+                let galley = egui::WidgetText::from(
+                    egui::RichText::new(file_name.as_str()).size(13.5).strong(),
+                )
+                .into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Extend),
+                    f32::INFINITY,
+                    egui::FontSelection::Default,
+                );
+                name_width = galley.rows.first().map_or(galley.size().x, |row| {
+                    row.glyphs
+                        .last()
+                        .map_or(row.rect_without_leading_space().width(), |glyph| {
+                            glyph.max_x()
+                        })
+                });
+            });
+            for shape in &output.shapes {
+                if let egui::epaint::Shape::Text(text) = &shape.shape {
+                    let bounds = text.galley.rect.translate(text.pos.to_vec2());
+                    if bounds.top() >= 0.0 && bounds.bottom() <= TOP_BAR_HEIGHT {
+                        galleys.push(std::sync::Arc::clone(&text.galley));
+                    }
+                }
+            }
+            update = output.platform_output.accesskit_update;
+        }
+        (
+            update.expect("top-bar AccessKit update"),
+            galleys,
+            name_width,
+        )
+    }
+
+    fn galley_text<'a>(
+        galleys: &'a [std::sync::Arc<egui::Galley>],
+        text: &str,
+    ) -> Option<&'a egui::Galley> {
+        galleys
+            .iter()
+            .find(|galley| galley.job.text == text)
+            .map(std::sync::Arc::as_ref)
+    }
+
+    fn assert_filename_holds(
+        update: &egui::accesskit::TreeUpdate,
+        help: &str,
+        file_name: &str,
+        name_width: f32,
+    ) {
+        let help_bounds = node_bounds(update, help).unwrap_or_else(|| panic!("missing {help}"));
+        let name = node_bounds(update, file_name).unwrap_or_else(|| panic!("missing {file_name}"));
+        let floor = f64::from(name_width.min(super::TOP_FILE_NAME_MIN_WIDTH));
+        assert!(
+            name.x0 >= help_bounds.x1 && name.x1 - name.x0 + 0.5 >= floor,
+            "{file_name} lost its slice: {name:?} of {name_width}, Help {help_bounds:?}"
+        );
+    }
+
+    fn failed_open_language_frame(language: Language, preview: bool, retry: bool) -> UiFrameOwned {
+        let mut frame = accessibility_test_frame();
+        frame.dock.show_tools = false;
+        frame.dock.show_filmstrip = false;
+        frame.dock.show_image_info = false;
+        frame.pages = None;
+        frame.language = language;
+        frame.playlist_pos = Some((2, 2));
+        frame.pixel_scale = 0.82;
+        frame.load_retry_allowed = retry;
+        frame.selected_file_name = Some("b_raw.dng".to_owned());
+        if preview {
+            frame.file_path = Some("C:/photos/a_sony.ARW".to_owned());
+            frame.img_size = Some((1_616, 1_080));
+            frame.embedded_preview = true;
+            frame.rating.state = crate::ratings::RatingState::Loading;
+            frame.rating.capability = crate::ratings::RatingWriteCapability::UnsafeSource;
+            let notice = language.text(tr!("viewr does not open camera RAW files yet."));
+            frame.load_error = Some(notice.to_owned());
+            frame.toast = Some(visual_toast(notice));
+        } else {
+            frame.file_path = Some("C:/photos/a_photo.jpg".to_owned());
+            frame.img_size = Some((1_200, 800));
+            frame.embedded_preview = false;
+            let notice = crate::rating_state::rating_key_refusal_message(
+                language,
+                crate::rating_state::RatingKeyRefusal::SelectedFailed,
+                "b_raw.dng",
+            );
+            frame.load_error = Some("could not open".to_owned());
+            frame.toast = Some(visual_toast(notice.as_str()));
+        }
+        frame
+    }
+
+    fn notice_rows(galley: &egui::Galley) -> String {
+        galley
+            .rows
+            .iter()
+            .map(|placed| placed.row.text())
+            .collect::<Vec<_>>()
+            .join(" / ")
+    }
+
+    fn assert_failed_open_rating_strip(
+        language: Language,
+        mode: crate::theme::Mode,
+        width: f32,
+        retry: bool,
+        require_full: bool,
+    ) {
+        let mut frame = failed_open_language_frame(language, false, retry);
+        frame.theme_mode = mode;
+        let full = frame.toast.as_ref().expect("rating notice").text.clone();
+        let short = crate::rating_state::failed_open_rating_short_message(language).into_string();
+        let help = language.text(tr!("Help")).to_owned();
+        let file_name = "a_photo.jpg";
+        let (update, galleys, name_width) = painted_top_strip(&frame, width);
+        assert_filename_holds(&update, &help, file_name, name_width);
+        let painted_full = galley_text(&galleys, &full);
+        let painted_short = galley_text(&galleys, &short);
+        let visible = match (painted_full, painted_short) {
+            (Some(galley), None) => galley,
+            (None, Some(galley)) if !require_full => galley,
+            _ => panic!(
+                "{language:?} {mode:?} {width} retry={retry}: expected one notice, full={}, short={}",
+                painted_full.is_some(),
+                painted_short.is_some()
+            ),
+        };
+        let status =
+            image_open_status(language, false, true, Some("b_raw.dng")).expect("open status");
+        let notice_bounds = node_bounds(&update, &full)
+            .unwrap_or_else(|| panic!("{language:?}: missing accessible notice {full}"));
+        let notice_width = notice_bounds.x1 - notice_bounds.x0;
+        // Word wrap keeps the next word on the following line, so the painted
+        // width can be narrower than the width the cluster gave the notice.
+        let wrap = f64::from(visible.job.wrap.max_width);
+        assert!(
+            notice_width >= 40.0 && wrap >= 80.0,
+            "{language:?} {mode:?} {width} retry={retry}: notice is only a sliver: bounds {notice_bounds:?} wrap {wrap:.1} {}",
+            notice_rows(visible)
+        );
+        if visible.elided {
+            assert!(
+                !require_full && painted_short.is_some(),
+                "{language:?} {mode:?} {width} retry={retry}: notice elided: {}",
+                notice_rows(visible)
+            );
+        }
+        if let Some(status_bounds) = node_bounds(&update, &status) {
+            assert!(
+                status_bounds.x0 - notice_bounds.x1 >= f64::from(super::TOP_METADATA_GAP) - 1.0,
+                "{language:?} {mode:?} {width}: notices run together: status {status_bounds:?} notice {notice_bounds:?}"
+            );
+        }
+        let name = node_bounds(&update, file_name).expect("filename");
+        assert!(
+            name.x1 <= notice_bounds.x0 || name.x0 >= notice_bounds.x1,
+            "{language:?}: filename overlaps the notice: {name:?} vs {notice_bounds:?}"
+        );
+
+        frame.toast = None;
+        let (update, _, name_width) = painted_top_strip(&frame, width);
+        assert_filename_holds(&update, &help, file_name, name_width);
+        assert!(
+            node_bounds(&update, &status).is_some(),
+            "{language:?}: the sticky open status disappeared after the notice"
+        );
+    }
+
+    #[test]
+    fn failed_open_in_german_and_french_keeps_the_filename_slice() {
+        for language in [Language::German, Language::French, Language::Spanish] {
+            for mode in [crate::theme::Mode::Dark, crate::theme::Mode::Console] {
+                assert_failed_open_rating_strip(language, mode, 1_000.0, false, false);
+                assert_failed_open_rating_strip(language, mode, 1_000.0, true, false);
+            }
+            assert_failed_open_rating_strip(
+                language,
+                crate::theme::Mode::Dark,
+                1_600.0,
+                false,
+                true,
+            );
+        }
+        // The English sentence also loses to the filename slice at the
+        // default width, so it uses the shorter instruction there. A wide
+        // window keeps the full sentence.
+        assert_failed_open_rating_strip(
+            Language::English,
+            crate::theme::Mode::Dark,
+            1_000.0,
+            false,
+            false,
+        );
+        assert_failed_open_rating_strip(
+            Language::English,
+            crate::theme::Mode::Dark,
+            1_000.0,
+            true,
+            false,
+        );
+        assert_failed_open_rating_strip(
+            Language::English,
+            crate::theme::Mode::Dark,
+            1_600.0,
+            false,
+            true,
+        );
+
+        for language in [Language::German, Language::French] {
+            for mode in [crate::theme::Mode::Dark, crate::theme::Mode::Console] {
+                let frame = failed_open_language_frame(language, true, false);
+                let mut frame = frame;
+                frame.theme_mode = mode;
+                let notice = language.text(tr!("viewr does not open camera RAW files yet."));
+                let help = language.text(tr!("Help"));
+                let (update, galleys, name_width) = painted_top_strip(&frame, 1_000.0);
+                assert_filename_holds(&update, help, "a_sony.ARW", name_width);
+                let galley = galley_text(&galleys, notice)
+                    .unwrap_or_else(|| panic!("{language:?} {mode:?}: RAW notice was replaced"));
+                assert!(
+                    !galley.elided && galley.size().x >= 80.0,
+                    "{language:?} {mode:?}: RAW notice squeezed: {} at {}",
+                    notice_rows(galley),
+                    galley.size().x
+                );
+                assert!(
+                    node_bounds(&update, language.text(tr!("Rating: Unrated"))).is_none()
+                        && node_bounds(&update, language.text(tr!("Rating: Reading..."))).is_none(),
+                    "{language:?}: a kept preview gained a rating chip"
+                );
+            }
         }
     }
 

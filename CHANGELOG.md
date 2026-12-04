@@ -3,6 +3,15 @@
 All notable changes to this project are documented here. The format is human-written
 and organized by user-visible concern.
 
+## Unreleased
+
+- A failed open keeps the filename readable in the default window, including
+  in German, French, and Spanish. The rating notice uses the shorter
+  move-to-a-photo sentence when the full sentence does not fit beside that
+  filename. When the shorter sentence also does not fit in two lines, it
+  truncates and the open status yields until the notice clears. The full
+  sentence stays in the tooltip and the accessible value.
+
 ## 0.7.11 - 2026-12-02
 
 - The locked pin-project-lite line is 0.2.19. Version 0.2.17 was yanked

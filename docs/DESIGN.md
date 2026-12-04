@@ -80,7 +80,13 @@ disappears. This spec is the converged result of two rounds of design critique
   such as a missing-image substitution therefore
   reads whole whenever the window has room. On main, notices can use two lines
   within the fixed bar height; longer copy truncates with its complete tooltip
-  and accessible text retained. Immersive
+  and accessible text retained. A longer menu title does not spend the 120px
+  filename slice. When the failed-open rating notice cannot show its full
+  sentence in the width that slice leaves, the notice shows the shorter
+  move-to-a-photo sentence. When that shorter sentence also does not fit in
+  two lines, it truncates in the remaining width and the open status gives
+  up its place until the notice clears. The full sentence stays in the
+  tooltip and the accessible value. Immersive
   fullscreen and the full-image collage have no top
   chrome, so the same bounded notice temporarily uses their compact overlay.
 - Tools: hidden by default for a clean image-first surface. View > Panels or `T`

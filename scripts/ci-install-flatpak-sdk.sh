@@ -23,9 +23,33 @@ RUST_TARBALL="rust-${RUST_VERSION}-x86_64-unknown-linux-gnu.tar.xz"
 RUST_URL="https://static.rust-lang.org/dist/${RUST_DIST_DATE}/${RUST_TARBALL}"
 RUST_SHA256=231fcae47ee950621374725b5fc3b5441d2fbda2955ac45dd7dc816d8876cfe7
 
+# The published repo file can redirect to itself. The ostree repo and its
+# signing key still answer, so add the remote from those when the file does
+# not load. A failed add can leave the name behind, which --if-not-exists
+# would then keep.
 ensure_flathub() {
-  flatpak remote-add --user --if-not-exists flathub \
-    https://flathub.org/repo/flathub.flatpakrepo
+  if flatpak remote-add --user --if-not-exists flathub \
+    https://flathub.org/repo/flathub.flatpakrepo; then
+    return 0
+  fi
+  echo "Flathub repo file did not load; adding the remote from the published key" >&2
+  flatpak remote-delete --user --force flathub >/dev/null 2>&1 || true
+  local work key
+  work="$(mktemp -d)"
+  key="${work}/flathub.gpg"
+  if ! curl --fail --location --proto =https --tlsv1.2 \
+    --retry 3 --retry-delay 5 \
+    --output "$key" \
+    https://dl.flathub.org/repo/flathub.gpg; then
+    rm -rf "$work"
+    return 1
+  fi
+  if ! flatpak remote-add --user --if-not-exists --gpg-import="$key" flathub \
+    https://dl.flathub.org/repo/; then
+    rm -rf "$work"
+    return 1
+  fi
+  rm -rf "$work"
 }
 
 install_runtimes() {

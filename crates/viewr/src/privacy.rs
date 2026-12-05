@@ -30,12 +30,47 @@ fn validate_local_dbus_environment() -> Result<(), Error> {
     Ok(())
 }
 
+/// Which Internet-socket boundary the process installs before it does work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartupBoundary {
+    /// GUI, doctor, and every command except the explicit update check.
+    DenyInternet,
+    /// `viewr update` only. Children would inherit an Internet-socket deny and
+    /// could not reach the official release page. The GUI never uses this.
+    AllowExplicitUpdate,
+}
+
+/// Select the boundary from the already-parsed command.
+#[must_use]
+pub fn startup_boundary(explicit_update: bool) -> StartupBoundary {
+    if explicit_update {
+        StartupBoundary::AllowExplicitUpdate
+    } else {
+        StartupBoundary::DenyInternet
+    }
+}
+
 /// Apply platform privacy boundaries before logging, workers, or GUI threads start.
 ///
 /// # Errors
 /// Returns [`Error::Platform`] if Linux exposes a non-local D-Bus transport or
 /// if the kernel cannot install and verify the Internet-socket seccomp policy.
 pub fn apply_startup_hardening() -> Result<(), Error> {
+    apply_startup_boundary(StartupBoundary::DenyInternet)
+}
+
+/// Apply the boundary selected for this process.
+///
+/// # Errors
+/// Returns [`Error::Platform`] when the selected boundary cannot be installed.
+pub fn apply_startup_boundary(boundary: StartupBoundary) -> Result<(), Error> {
+    match boundary {
+        StartupBoundary::DenyInternet => apply_internet_denial(),
+        StartupBoundary::AllowExplicitUpdate => apply_explicit_update_hardening(),
+    }
+}
+
+fn apply_internet_denial() -> Result<(), Error> {
     #[cfg(target_os = "linux")]
     {
         validate_local_dbus_environment()?;
@@ -48,11 +83,19 @@ pub fn apply_startup_hardening() -> Result<(), Error> {
     Ok(())
 }
 
+fn apply_explicit_update_hardening() -> Result<(), Error> {
+    #[cfg(target_os = "linux")]
+    {
+        validate_local_dbus_environment()?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::ffi::OsStr;
 
-    use super::dbus_address_is_local;
+    use super::{StartupBoundary, dbus_address_is_local, startup_boundary};
 
     #[test]
     fn dbus_transport_validation_accepts_only_unix_domain_addresses() {
@@ -74,5 +117,11 @@ mod tests {
         ] {
             assert!(!dbus_address_is_local(OsStr::new(rejected)), "{rejected}");
         }
+    }
+
+    #[test]
+    fn only_the_explicit_update_command_may_skip_internet_denial() {
+        assert_eq!(startup_boundary(true), StartupBoundary::AllowExplicitUpdate);
+        assert_eq!(startup_boundary(false), StartupBoundary::DenyInternet);
     }
 }

@@ -31,8 +31,8 @@ The installer:
 - adds that directory to the user PATH and creates a Start menu shortcut.
 
 Close viewr before updating. Windows will not replace a running executable. Run the
-same command again for an explicit update. viewr itself never checks in the
-background.
+same command again for an explicit update. `viewr update` can run that check
+when you ask it to. The viewer does not check in the background.
 
 To install a specific version from a reviewed local copy of the script:
 
@@ -107,8 +107,10 @@ sh install.sh
 
 On Windows, use the two-step version-pinning example above and inspect the downloaded
 file before invoking it. The installer performs foreground network requests only
-after the user runs it. The installed application has no HTTP or TLS client and
-does not inherit installer network capability.
+after the user runs it. The installed application has no HTTP or TLS crate.
+Ordinary viewing does not inherit installer network capability. `viewr update`
+is the only command that may contact the official release page, and only when
+you run it.
 
 If the requested release or its verification material cannot be resolved, the
 installer stops without changing the machine.

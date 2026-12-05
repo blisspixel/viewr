@@ -6,10 +6,12 @@ code, and where possible it's enforced in CI so it can't quietly regress.
 
 ## The guarantee, plainly
 
-- viewr **never connects to the internet.** It has no HTTP, TLS, remote-service,
-  telemetry, or update client. Linux permits local Unix-domain IPC for desktop and
-  accessibility integration, while an early kernel policy denies Internet socket
-  creation and io_uring.
+- viewr **does not connect to the internet during ordinary use.** The dependency
+  graph has no HTTP, TLS, remote-service, or telemetry client. Linux permits local
+  Unix-domain IPC for desktop and accessibility integration, while an early kernel
+  policy denies Internet socket creation and io_uring for every command except
+  `viewr update`. That command contacts the official release page only when you
+  run it.
 - viewr **collects nothing.** No telemetry, no analytics, no usage metrics, no
   "help us improve" data, no crash reports sent anywhere.
 - viewr **keeps no logs of your activity.** Which files you open, which folders you
@@ -393,9 +395,15 @@ launch a default application without the chooser.
 ## Updates
 
 viewr does **not** check for updates in the background or contact any server on
-launch. The `viewr update` CLI command prints the official release URL, explicit
-installer commands, and source-build guidance but never downloads anything. Help >
-Get latest release presents one explicit action. Activating it asks the operating
+launch. `viewr update` contacts the official GitHub release page only when you
+run it. `viewr update --check` prints the running version, the latest stable
+release, and the release notes link, and it does not install. Without `--check`,
+an installer-owned copy asks for yes before it runs the documented installer.
+A declined or failed install leaves the current files in place. A source build,
+a package, or a network-denied sandbox does not make the request. If the release
+page cannot be reached, the command prints the installer commands instead.
+Help > Get latest release presents one explicit action and does not check the
+network when the modal opens. Activating it asks the operating
 system to open the official stable release in an external browser; the browser's
 network and history behavior is outside viewr.
 
@@ -415,7 +423,7 @@ diagnostics, and any future local preferences stay under your control.
 ## Summary
 
 Most apps ask you to trust a privacy policy. viewr removes the main product-owned
-collection paths: no remote client, telemetry, account, activity log, persistent
+collection paths: no linked remote client, telemetry, account, activity log, persistent
 library index, or product temp cache. Native dialogs, operating-system paging,
 system trash, GPU memory, explicitly selected external applications, and optional
 package boundaries remain platform-owned surfaces and are stated above instead of

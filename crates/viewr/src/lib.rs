@@ -63,6 +63,7 @@ pub mod thumbs;
 mod typography;
 /// The main user interface module built with egui.
 pub mod ui;
+mod update_offer;
 pub mod view;
 mod work_currency;
 pub(crate) mod worker_limit;

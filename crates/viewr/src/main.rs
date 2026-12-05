@@ -11,7 +11,18 @@ use viewr::cli::{self, Invocation};
 
 fn main() -> ExitCode {
     let application_started = std::time::Instant::now();
-    if let Err(error) = viewr::privacy::apply_startup_hardening() {
+    let inv = match cli::parse_args(std::env::args_os()) {
+        Ok(invocation) => invocation,
+        Err(message) => {
+            cli::ensure_console();
+            eprintln!("viewr: {message}");
+            return ExitCode::from(2);
+        }
+    };
+    let explicit_update = matches!(inv, Invocation::Update { .. });
+    if let Err(error) =
+        viewr::privacy::apply_startup_boundary(viewr::privacy::startup_boundary(explicit_update))
+    {
         cli::ensure_console();
         eprintln!("viewr: {error}");
         return ExitCode::FAILURE;
@@ -21,15 +32,6 @@ fn main() -> ExitCode {
     // viewr-owned stderr diagnostics. Dependency targets remain disabled so their
     // payloads cannot cross viewr's path-private logging boundary.
     init_logging_opt_in();
-
-    let inv = match cli::parse_args(std::env::args_os()) {
-        Ok(i) => i,
-        Err(msg) => {
-            cli::ensure_console();
-            eprintln!("viewr: {msg}");
-            return ExitCode::from(2);
-        }
-    };
 
     match inv {
         Invocation::Gui { image } => match viewr::app::run_with_image(image) {

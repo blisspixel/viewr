@@ -190,7 +190,8 @@ users who explicitly want it.
 ## Decision 7: Security posture: sandboxed, no network
 
 - **No remote-service client is linked.** The application implements no HTTP,
-  TLS, telemetry, or update client. Linux local accessibility IPC uses the generic
+  TLS, or telemetry crate. `viewr update` spawns the system HTTPS tool only when
+  the user runs that command. Linux local accessibility IPC uses the generic
   D-Bus code supplied upstream, restricted to the AccessKit dependency path and
   the reviewed OpenURI Open With chooser, and
   protected by a verified Internet-socket deny policy before threads start. This

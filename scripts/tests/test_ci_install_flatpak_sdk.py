@@ -48,6 +48,14 @@ class CiInstallFlatpakSdkTests(unittest.TestCase):
         self.assertIn("--signal=TERM", self.script)
         self.assertIn("--kill-after=", self.script)
         self.assertIn("flatpak remote-add --user --if-not-exists flathub", self.script)
+        self.assertIn("https://flathub.org/repo/flathub.flatpakrepo", self.script)
+        self.assertIn("https://dl.flathub.org/repo/flathub.gpg", self.script)
+        self.assertIn(
+            'flatpak remote-add --user --if-not-exists --gpg-import="$key" flathub \\\n'
+            "    https://dl.flathub.org/repo/;",
+            self.script,
+        )
+        self.assertIn("flatpak remote-delete --user --force flathub", self.script)
         self.assertIn(
             "flatpak install --user --assumeyes --noninteractive flathub", self.script
         )

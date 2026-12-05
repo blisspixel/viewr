@@ -5,7 +5,7 @@
 //! and terminal dispositions derived from immutable facts.
 
 use crate::chrome::RATING_RECOVERY_STATUS;
-use crate::locale::{Language, Localized};
+use crate::locale::{Language, Localized, tr};
 use crate::ratings::{
     RatingFilter, RatingObservation, RatingState, RatingWriteCapability, RatingWriteError,
 };
@@ -114,6 +114,16 @@ pub(crate) fn rating_key_refusal_message(
 
 const WAIT_FOR_SELECTED_LOAD: &str = "Wait for the selected image to finish loading";
 const FAILED_OPEN_RATING: &str = "{name} could not be opened. Move to a photo to rate it.";
+const FAILED_OPEN_RATING_SHORT: &str = tr!("Move to a photo to rate it.");
+
+/// Shorter failed-open rating notice. The open status already names the file,
+/// so this sentence is only the instruction. The strip uses it when the full
+/// sentence does not fit in two lines. The full sentence stays the tooltip
+/// and the accessible value.
+#[must_use]
+pub(crate) fn failed_open_rating_short_message(language: Language) -> Localized {
+    language.localize(FAILED_OPEN_RATING_SHORT)
+}
 
 /// A disclosed write remains valid only while both the requested selection and
 /// the last presented frame still identify its captured path.
@@ -348,6 +358,7 @@ mod tests {
             AUXILIARY_DISCONNECT,
             WAIT_FOR_SELECTED_LOAD,
             FAILED_OPEN_RATING,
+            FAILED_OPEN_RATING_SHORT,
         ];
         sources.extend(WRITE_ERRORS.map(write_failure_source));
         let missing: Vec<_> = sources
@@ -446,6 +457,25 @@ mod tests {
         assert!(pseudo.as_str().contains(open));
         assert!(pseudo.as_str().contains(close));
         assert!(!pseudo.as_str().contains("{name}"));
+
+        let short = failed_open_rating_short_message(EN);
+        assert_eq!(short.as_str(), "Move to a photo to rate it.");
+        assert!(!short.as_str().contains(name));
+        assert!(!short.as_str().contains("{name}"));
+        for language in TRANSLATED {
+            let text = failed_open_rating_short_message(language);
+            assert_ne!(text.as_str(), short.as_str());
+            assert!(!text.as_str().contains(name), "{language:?}: {text:?}");
+            assert!(
+                !text.as_str().contains("{name}"),
+                "{language:?} left a placeholder: {text:?}"
+            );
+        }
+        let pseudo_short = failed_open_rating_short_message(Language::Pseudo);
+        assert!(pseudo_short.as_str().contains(open));
+        assert!(pseudo_short.as_str().contains(close));
+        assert!(!pseudo_short.as_str().contains(name));
+        assert!(!pseudo_short.as_str().contains("{name}"));
     }
 
     #[test]

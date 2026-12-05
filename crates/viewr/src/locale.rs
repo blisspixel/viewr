@@ -2923,6 +2923,12 @@ const MESSAGES: &[Message] = &[
         german: "{name} konnte nicht geöffnet werden. Wechseln Sie zu einem Foto, um es zu bewerten.",
     },
     Message {
+        english: "Move to a photo to rate it.",
+        spanish: "Vaya a una foto para valorarla.",
+        french: "Passez à une photo pour la noter.",
+        german: "Wechseln Sie zu einem Foto, um es zu bewerten.",
+    },
+    Message {
         english: "viewr could not verify this image's source safely. The file was not changed.",
         spanish: "viewr no pudo verificar de forma segura el origen de esta imagen. El archivo no se modificó.",
         french: "viewr n’a pas pu vérifier la source de cette image en toute sécurité. Le fichier n’a pas été modifié.",

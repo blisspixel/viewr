@@ -260,7 +260,9 @@ representative-hardware and screen-reader acceptance rows remain open;
 this patch does not complete the v0.8 release-readiness milestone.
 Native review of the language catalogs remains open. The window and
 controls use wgpu 30 and egui 0.37. Pictures stay on the historical
-sRGB surface.
+sRGB surface. A failed open in the default window on main also keeps
+the filename readable in German, French, and Spanish. The published
+v0.7.11 archives do not include that layout.
 
 The first preview v0.1.0, the v0.1.1 through v0.1.5 patches, v0.2.0, v0.3.0,
 v0.4.0, v0.5.0, v0.6.0 through v0.6.5, and v0.7.0 through v0.7.10 remain

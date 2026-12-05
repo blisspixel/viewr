@@ -113,7 +113,8 @@ after the user runs it. The installed application has no HTTP or TLS crate.
 Ordinary viewing does not inherit installer network capability. The published
 v0.7.11 application does not contact the release page. In source after that
 tag, `viewr update` is the only command that may do so, and only when you run
-it. That command is not in the v0.7.11 archives.
+it. A failed download is a failed install and leaves the current files in
+place. That command is not in the v0.7.11 archives.
 
 If the requested release or its verification material cannot be resolved, the
 installer stops without changing the machine.

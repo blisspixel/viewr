@@ -8,9 +8,11 @@ and organized by user-visible concern.
 - `viewr update` checks the official release page only when you run it.
   `viewr update --check` prints the result and does not install. On an
   installer-owned copy, installing asks for yes and then runs the documented
-  installer, which verifies the checksum and manifest. A source build, a
+  installer, which verifies the checksum and manifest. A failed download is
+  a failed install and leaves the current files in place. A source build, a
   package, and a network-denied sandbox do not make the request. The viewer
   still does not check in the background, and it still has no HTTP or TLS crate.
+  This command is not in the published v0.7.11 archives.
 - A failed open keeps the filename readable in the default window, including
   in German, French, and Spanish. The rating notice uses the shorter
   move-to-a-photo sentence when the full sentence does not fit beside that

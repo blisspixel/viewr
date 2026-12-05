@@ -545,9 +545,12 @@ Shipped:
   adapters are initialized before the hidden window becomes visible on all three
   targets; Linux startup first confines their D-Bus transport to local Unix IPC.
 - **`privacy`**: the earliest process-start boundary. On Linux it validates local
-  D-Bus environment transports, applies `no_new_privs`, installs the application
-  Internet-socket policy, and verifies enforcement before logging, workers, GUI
-  initialization, or application threads.
+  D-Bus environment transports. Every command except `viewr update` applies
+  `no_new_privs`, installs the application Internet-socket policy, and verifies
+  enforcement before logging, workers, GUI initialization, or application threads.
+  `viewr update` keeps the D-Bus check and skips the socket deny so the system
+  HTTPS tool can run. That command is source after the v0.7.11 tag and is not
+  in the published archives.
 
 ## The hot path: opening and flipping through images
 
@@ -871,11 +874,12 @@ because rust-cache does not record the image.
 
 - **No remote-service client is linked.** No HTTP, TLS, or telemetry crate is
   linked, and CI enforces the dependency policy (see `PRIVACY.md`). `viewr update`
-  may spawn the system HTTPS tool only when the user runs that command. Linux's generic
-  D-Bus code is restricted to the AccessKit/AT-SPI path and viewr's reviewed
-  desktop-portal OpenURI and read-only Settings calls. Every command except
-  `viewr update` permits Unix-domain socket creation only and denies Internet
-  sockets and io_uring before application threads. Worker
+  may spawn the system HTTPS tool only when the user runs that command. That
+  command is source after the v0.7.11 tag and is not in the published archives.
+  Linux's generic D-Bus code is restricted to the AccessKit/AT-SPI path and
+  viewr's reviewed desktop-portal OpenURI and read-only Settings calls.
+  Every command except `viewr update` permits Unix-domain socket creation only
+  and denies Internet sockets and io_uring before application threads. Worker
   seccomp and enclosing OS package profiles add stricter boundaries.
 - **C-backed decoding is process-isolated.** The daemon receives one versioned
   request containing a validated format identifier and bounded encoded bytes,

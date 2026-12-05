@@ -20,7 +20,7 @@ Two rules hold across every phase:
 | --- | --- |
 | Published install target | Immutable [v0.7.11](https://github.com/blisspixel/viewr/releases/tag/v0.7.11), the failed-open patch, with its uncollected acceptance rows disclosed |
 | Workspace version | `0.7.11`, the published failed-open patch |
-| Source after that tag | The default window keeps the filename readable after a failed open, including in German, French, and Spanish. The rating notice uses the shorter move-to-a-photo sentence when the full sentence does not fit in two lines. The full sentence stays the tooltip and the accessible value. `viewr update` checks the official release page only when the user runs it, and an installer-owned copy installs only after yes. The changelog records this above the 0.7.11 heading. It is not in the v0.7.11 archives |
+| Source after that tag | The default window keeps the filename readable after a failed open, including in German, French, and Spanish. The rating notice uses the shorter move-to-a-photo sentence when the full sentence does not fit in two lines. The full sentence stays the tooltip and the accessible value. `viewr update` checks the official release page only when the user runs it, and an installer-owned copy installs only after yes. A failed download is a failed install. The changelog records this above the 0.7.11 heading. It is not in the v0.7.11 archives |
 | Active milestone | **v0.8.0** release readiness: repeatable install, update, rollback, association, and provenance checks on an exact candidate |
 | Next version update | Advance to v0.8.0 only in a reviewed release-preparation change after its scope and gates are ready |
 | Next tag allowed | **v0.8.0** after its release-readiness work and complete automated gate. Uncollected hardware or screen-reader rows stay open |
@@ -1283,8 +1283,10 @@ silence, and so that scope creep stays visible and deliberate.
 Help > Get latest release already provides an explicit browser handoff to the
 official release page. That modal does not check the network when it opens.
 `viewr update` checks the official release page only when the user runs it,
-and it installs only after confirmation on an installer-owned copy. The GUI,
-doctor, and packaged sandboxes do not make that request.
+and it installs only after confirmation on an installer-owned copy. A failed
+download is a failed install and leaves the current files in place. The GUI,
+doctor, and packaged sandboxes do not make that request. That command is
+source after the v0.7.11 tag and is not in the published archives.
 Recent folders are excluded by the rule against activity history; saved UI
 preferences remain limited to appearance, folder sort, and language, with no
 image paths.

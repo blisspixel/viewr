@@ -177,7 +177,8 @@ tests. The precise boundaries are in [Privacy](docs/PRIVACY.md),
 Installer scripts are separate foreground tools. They contact only the official
 GitHub repository after the user runs them. The published v0.7.11 `viewr update`
 prints those commands and does not contact GitHub. In source after that tag,
-`viewr update` can run the same installer after you confirm. The viewer does
+`viewr update` can run the same installer after you confirm. A failed download
+is a failed install and leaves the current files in place. The viewer does
 not check for updates in the background.
 
 ## Essential controls

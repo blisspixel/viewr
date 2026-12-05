@@ -114,10 +114,13 @@ A promise you can verify beats a promise you have to trust.
    OpenURI Open With chooser, and viewr's read-only desktop-portal Settings
    query for the high-contrast and text-size settings. Before logging,
    workers, GUI initialization, or application threads, Linux rejects configured
-   D-Bus addresses that are not `unix:` transports, installs `no_new_privs`, denies
-   non-Unix socket families and io_uring with seccomp, mirrors those denials onto
-   x32 syscall aliases on x86-64, and verifies that an Internet socket fails with
-   `EPERM`. Startup fails closed if any step fails.
+   D-Bus addresses that are not `unix:` transports. Every command except
+   `viewr update` then installs `no_new_privs`, denies non-Unix socket families
+   and io_uring with seccomp, mirrors those denials onto x32 syscall aliases on
+   x86-64, and verifies that an Internet socket fails with `EPERM`.
+   `viewr update` stops after the D-Bus check so the system HTTPS tool can run.
+   That command is source after the v0.7.11 tag and is not in the published
+   archives. Startup fails closed if any selected step fails.
 2. **Network-denied packaging profiles.** The repository contains local packaging
    profiles with no network entitlement:
    - **macOS**: App Sandbox, no `com.apple.security.network.*` entitlement.
@@ -401,7 +404,9 @@ source after that tag, `viewr update` contacts the official GitHub release
 page only when you run it. `viewr update --check` prints the running version, the latest stable
 release, and the release notes link, and it does not install. Without `--check`,
 an installer-owned copy asks for yes before it runs the documented installer.
-A declined or failed install leaves the current files in place. A source build,
+A declined install leaves the current files in place. A failed download or a
+failed installer is reported as a failed install and also leaves those files
+in place. A source build,
 a package, or a network-denied sandbox does not make the request. If the release
 page cannot be reached, the command prints the installer commands instead.
 Help > Get latest release presents one explicit action and does not check the

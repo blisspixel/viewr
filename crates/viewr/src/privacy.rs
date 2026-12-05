@@ -63,32 +63,34 @@ pub fn apply_startup_hardening() -> Result<(), Error> {
 ///
 /// # Errors
 /// Returns [`Error::Platform`] when the selected boundary cannot be installed.
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "Linux can reject the boundary; other platforms share this signature"
+)]
 pub fn apply_startup_boundary(boundary: StartupBoundary) -> Result<(), Error> {
-    match boundary {
-        StartupBoundary::DenyInternet => apply_internet_denial(),
-        StartupBoundary::AllowExplicitUpdate => apply_explicit_update_hardening(),
-    }
-}
-
-fn apply_internet_denial() -> Result<(), Error> {
     #[cfg(target_os = "linux")]
     {
-        validate_local_dbus_environment()?;
-        viewr_seccomp::apply_application_internet_policy().map_err(|error| {
-            Error::Platform(format!(
-                "Linux privacy boundary could not deny Internet sockets: {error}"
-            ))
-        })?;
+        match boundary {
+            StartupBoundary::DenyInternet => {
+                validate_local_dbus_environment()?;
+                viewr_seccomp::apply_application_internet_policy().map_err(|error| {
+                    Error::Platform(format!(
+                        "Linux privacy boundary could not deny Internet sockets: {error}"
+                    ))
+                })?;
+                Ok(())
+            }
+            StartupBoundary::AllowExplicitUpdate => {
+                validate_local_dbus_environment()?;
+                Ok(())
+            }
+        }
     }
-    Ok(())
-}
-
-fn apply_explicit_update_hardening() -> Result<(), Error> {
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "linux"))]
     {
-        validate_local_dbus_environment()?;
+        let _ = boundary;
+        Ok(())
     }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -532,12 +532,7 @@ fn run_live_update(stdout: &mut impl Write, check_only: bool) -> io::Result<Exit
         ),
         other => report_local(other, guidance),
     };
-    let confirmed = if report.offer_install {
-        read_confirmation()
-    } else {
-        false
-    };
-    apply_update_offer(stdout, &report, confirmed, || {
+    apply_update_offer(stdout, &report, read_confirmation, || {
         run_documented_installer(WINDOWS_INSTALL_COMMAND, UNIX_INSTALL_COMMAND)
     })
 }
@@ -550,14 +545,15 @@ fn read_confirmation() -> bool {
 fn apply_update_offer(
     stdout: &mut impl Write,
     report: &UpdateReport,
-    confirmed: bool,
+    confirm: impl FnOnce() -> bool,
     install: impl FnOnce() -> bool,
 ) -> io::Result<ExitCode> {
     write!(stdout, "{}", report.text)?;
+    stdout.flush()?;
     if !report.offer_install {
         return Ok(ExitCode::from(report.exit_code));
     }
-    if !confirmed {
+    if !confirm() {
         writeln!(
             stdout,
             "Install cancelled. The current installation was not changed."
@@ -1662,26 +1658,54 @@ mod tests {
 
     #[test]
     fn a_cancelled_update_does_not_run_the_installer() {
+        use std::io::Write;
+        use std::sync::{Arc, Mutex};
+
+        struct Shared(Arc<Mutex<Vec<u8>>>);
+        impl Write for Shared {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().expect("stdout").extend_from_slice(buf);
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
         let report = UpdateReport {
             text: "An update is available.\n".to_owned(),
             exit_code: 0,
             offer_install: true,
         };
+        let buffer = Arc::new(Mutex::new(Vec::new()));
         let mut installed = false;
-        let mut stdout = Vec::new();
-        let code = apply_update_offer(&mut stdout, &report, false, || {
-            installed = true;
-            true
-        })
+        let mut stdout = Shared(Arc::clone(&buffer));
+        let code = apply_update_offer(
+            &mut stdout,
+            &report,
+            || {
+                let shown = String::from_utf8(buffer.lock().expect("stdout").clone()).unwrap();
+                assert!(
+                    shown.contains("An update is available."),
+                    "the question must be visible before the answer is read"
+                );
+                false
+            },
+            || {
+                installed = true;
+                true
+            },
+        )
         .unwrap();
-        let output = String::from_utf8(stdout).unwrap();
+        let output = String::from_utf8(buffer.lock().expect("stdout").clone()).unwrap();
         assert_eq!(code, ExitCode::SUCCESS);
         assert!(!installed);
         assert!(output.contains("Install cancelled"));
         assert!(output.contains("was not changed"));
 
         let mut stdout = Vec::new();
-        let code = apply_update_offer(&mut stdout, &report, true, || false).unwrap();
+        let code = apply_update_offer(&mut stdout, &report, || true, || false).unwrap();
         assert_eq!(code, ExitCode::from(1));
         assert!(
             String::from_utf8(stdout)
@@ -1691,10 +1715,15 @@ mod tests {
 
         installed = false;
         let mut stdout = Vec::new();
-        let code = apply_update_offer(&mut stdout, &report, true, || {
-            installed = true;
-            true
-        })
+        let code = apply_update_offer(
+            &mut stdout,
+            &report,
+            || true,
+            || {
+                installed = true;
+                true
+            },
+        )
         .unwrap();
         assert_eq!(code, ExitCode::SUCCESS);
         assert!(installed);
@@ -1705,13 +1734,23 @@ mod tests {
             offer_install: false,
         };
         installed = false;
+        let mut asked = false;
         let mut stdout = Vec::new();
-        let code = apply_update_offer(&mut stdout, &check_only, true, || {
-            installed = true;
-            true
-        })
+        let code = apply_update_offer(
+            &mut stdout,
+            &check_only,
+            || {
+                asked = true;
+                true
+            },
+            || {
+                installed = true;
+                true
+            },
+        )
         .unwrap();
         assert_eq!(code, ExitCode::SUCCESS);
+        assert!(!asked);
         assert!(!installed);
         assert!(String::from_utf8(stdout).unwrap().contains("up to date"));
     }

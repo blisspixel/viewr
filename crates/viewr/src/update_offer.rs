@@ -395,6 +395,8 @@ Release notes: {notes}
             text.push_str(
                 "\nType yes to install the latest stable release. Any other answer leaves this installation unchanged.\n",
             );
+        } else if !check_only {
+            text.push_str("\nThis is not an interactive terminal, so viewr did not install.\n");
         }
     }
     UpdateReport {
@@ -828,6 +830,9 @@ mod tests {
             guidance(),
         );
         assert!(!pipe.offer_install, "a pipe must not install");
+        assert!(pipe.text.contains("not an interactive terminal"));
+        assert!(!pipe.text.contains("Type yes"));
+        assert!(!check_only.text.contains("not an interactive terminal"));
 
         let unmanaged = report_checked(
             InstallMethod::Unmanaged,

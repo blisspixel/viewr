@@ -475,6 +475,13 @@ pub(crate) fn run_documented_installer(windows_command: &str, unix_command: &str
 /// `sh -c` reports only the last stage of a pipeline. `curl | sh` exits 0
 /// when curl fails and `sh` reads an empty script. `bash -o pipefail` keeps
 /// curl's failure. A missing bash is a failed install, not a success.
+#[cfg_attr(
+    windows,
+    allow(
+        dead_code,
+        reason = "Windows spawns powershell; Unix builds and the tests use this argv"
+    )
+)]
 pub(crate) fn unix_installer_program_and_args(unix_command: &str) -> (String, Vec<String>) {
     (
         "bash".to_owned(),

@@ -20,6 +20,7 @@ Two rules hold across every phase:
 | --- | --- |
 | Published install target | Immutable [v0.7.11](https://github.com/blisspixel/viewr/releases/tag/v0.7.11), the failed-open patch, with its uncollected acceptance rows disclosed |
 | Workspace version | `0.7.11`, the published failed-open patch |
+| Source after that tag | The default window keeps the filename readable after a failed open, including in German, French, and Spanish. The rating notice uses the shorter move-to-a-photo sentence when the full sentence does not fit in two lines. The full sentence stays the tooltip and the accessible value. The changelog records this above the 0.7.11 heading. It is not in the v0.7.11 archives |
 | Active milestone | **v0.8.0** release readiness: repeatable install, update, rollback, association, and provenance checks on an exact candidate |
 | Next version update | Advance to v0.8.0 only in a reviewed release-preparation change after its scope and gates are ready |
 | Next tag allowed | **v0.8.0** after its release-readiness work and complete automated gate. Uncollected hardware or screen-reader rows stay open |
@@ -275,6 +276,7 @@ or accessibility evidence gates.
 | JPEG XL LF channel lengths | Shipped v0.7.9 | Adaptive low-frequency smoothing rejects channel buffers that do not share one grid instead of asserting. A release build no longer aborts on that malformed stream. |
 | Composed interface language | Shipped v0.7.10 | Spanish, French, and German own the status sentences that join a name, a count, or a measurement to the rest of the line. English wording stays the same. Native review of the whole catalog remains open. |
 | Failed open beside a preview | Shipped v0.7.11 | A kept RAW preview beside a file that cannot open keeps its filename. The failed-open status stays a reading gap away from the notice. The preview does not gain an Unrated or Reading chip. A rating key names the failed file and says to move to a photo. |
+| Failed-open filename slice | On main, not in v0.7.11 | A failed open in the default 1000 by 700 window keeps the 120px filename slice in German, French, Spanish, and English. The rating notice uses the shorter move-to-a-photo sentence when the full sentence does not fit in two lines beside that slice. When the shorter sentence also does not fit, it truncates and the open status yields until the notice clears. The full sentence stays the tooltip and the accessible value. A wider window keeps the full sentence. The published v0.7.11 archives do not include this layout. |
 
 Clipboard image open, touch gestures, and slideshow remain separately tracked
 candidates. Copying the on-screen image, the doctor report, plain-language
@@ -297,7 +299,11 @@ catalogs remains open. A kept RAW preview beside a file that cannot open
 keeps its filename. The failed-open status stays a reading gap away from
 the notice. The preview does not gain an Unrated or Reading chip. A rating
 key names the failed file and says to move to a photo. That behavior
-shipped in v0.7.11. The viewing-control changes add no preference,
+shipped in v0.7.11. On main, a failed open in the default window also
+keeps the filename readable in German, French, and Spanish. The rating
+notice uses the shorter move-to-a-photo sentence when the full sentence
+does not fit in two lines. That layout is not in the v0.7.11 archives.
+The viewing-control changes add no preference,
 catalog, or activity history.
 
 ### Version state and update points
@@ -1004,6 +1010,10 @@ Make viewing excellent, not merely functional.
   height in the active language. The crop ratio menu's numeric choices use
   that same ratio frame. A rating key for a file that could not be opened
   names that file and says to move to a photo, in one catalog sentence. The
+  shorter move-to-a-photo sentence is cataloged for a failed-open rating
+  notice that does not fit in two lines beside the filename slice. The
+  default window keeps that slice in German, French, Spanish, and English,
+  and the full sentence stays the accessible value. The
   remaining intentional leftovers are key chords,
   the shortcut-table rewrite, heal unit suffixes, language-neutral theme
   words, and English doctor output. Native review of the whole catalog

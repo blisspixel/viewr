@@ -33,7 +33,11 @@ fractions, JPEG end-marker checks, the rating disclosure name, charset-only
 user comments, filter anchors, pasted file URLs, and the collage decode cap
 shipped in v0.7.10. A kept RAW preview beside a file that cannot open keeps
 its filename, and a rating key on that failed open names the file and says
-to move to a photo. That behavior shipped in v0.7.11. Native review of the
+to move to a photo. That behavior shipped in v0.7.11. On main, the
+default window also keeps the filename readable after a failed open in
+German, French, and Spanish. The rating notice uses the shorter
+move-to-a-photo sentence when the full sentence does not fit in two
+lines. That layout is not in the v0.7.11 archives. Native review of the
 language catalogs remains open.
 
 ## Source of truth

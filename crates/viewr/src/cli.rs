@@ -1,13 +1,19 @@
 //! Command-line interface for diagnostics and local tooling.
 //!
-//! Subcommands never open the network. `viewr update` only prints the official
-//! release and installer locations; it does not download anything.
+//! `viewr update` is the only command that may contact the official release
+//! page, and only when the user runs it. Doctor, benchmark, and the GUI do not.
 
 #![allow(unsafe_code)] // Windows console attach, and the stdout width read used by doctor
 
 use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::io::{self, IsTerminal, Write};
+
+use crate::update_offer::{
+    InstallMethod, ReleaseGuidance, UpdateReport, classify_install, confirmation_accepts,
+    manual_guidance, parse_stable_version, query_latest_tag, report_checked, report_local,
+    run_documented_installer,
+};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
@@ -87,8 +93,11 @@ pub enum Invocation {
         /// Initial image whose containing folder supplies the probe corpus.
         image: PathBuf,
     },
-    /// Explain how to update without phoning home.
-    Update,
+    /// Check the official release, and maybe install after confirmation.
+    Update {
+        /// Print the comparison and do not install.
+        check_only: bool,
+    },
 }
 
 /// Parse `std::env::args_os()`-style strings into an [`Invocation`].
@@ -150,6 +159,21 @@ fn parse_benchmark(rest: &[String]) -> Result<Invocation, String> {
     Ok(Invocation::Benchmark { dir, verbose })
 }
 
+fn parse_update(rest: &[String]) -> Result<Invocation, String> {
+    let mut check_only = false;
+    for argument in rest {
+        if argument == "--check" {
+            if check_only {
+                return Err(unexpected_argument(argument, "viewr update"));
+            }
+            check_only = true;
+            continue;
+        }
+        return Err(unexpected_argument(argument, "viewr update"));
+    }
+    Ok(Invocation::Update { check_only })
+}
+
 fn unexpected_argument(argument: &str, command: &str) -> String {
     if argument.starts_with('-') {
         format!("unknown option '{argument}' for `{command}`. Try `{command} --help`.")
@@ -203,23 +227,20 @@ where
             }
             Ok(Invocation::Version)
         }
-        "doctor" | "update" => {
+        "doctor" => {
             if asked_for_help {
-                let topic = if first == "doctor" {
-                    HelpTopic::Doctor
-                } else {
-                    HelpTopic::Update
-                };
-                return Ok(Invocation::Help(topic));
+                return Ok(Invocation::Help(HelpTopic::Doctor));
             }
             if let Some(extra) = rest.first() {
-                return Err(unexpected_argument(extra, &format!("viewr {first}")));
+                return Err(unexpected_argument(extra, "viewr doctor"));
             }
-            if first == "doctor" {
-                Ok(Invocation::Doctor)
-            } else {
-                Ok(Invocation::Update)
+            Ok(Invocation::Doctor)
+        }
+        "update" => {
+            if asked_for_help {
+                return Ok(Invocation::Help(HelpTopic::Update));
             }
+            parse_update(&rest)
         }
         "benchmark" | "bench" => {
             if asked_for_help {
@@ -337,10 +358,7 @@ fn run_with_io(
             )?;
             Ok(ExitCode::from(2))
         }
-        Invocation::Update => {
-            print_update(stdout)?;
-            Ok(ExitCode::SUCCESS)
-        }
+        Invocation::Update { check_only } => run_live_update(stdout, check_only),
     }
 }
 
@@ -365,16 +383,16 @@ Usage:
   viewr open <file or folder>  Open the GUI on a file or folder
   viewr doctor                 Local diagnostics (no network)
   viewr benchmark [dir]        Time decode on images in dir (or a tiny temp set)
-  viewr update                 Manual update guidance (no network request)
+  viewr update [--check]       Check the release, then install after yes
   viewr help [command]         Show this help, or help for one command
   viewr version                Show version
 
 Add --help to any command, for example `viewr doctor --help`.
 
 Privacy:
-  No network client, no telemetry, no activity log, no log files.
+  No telemetry, no activity log, no background update check, and no log files.
   Doctor and default benchmark are fully in-memory (zero temp files).
-  `update` only prints official manual install and build instructions (never downloads).
+  `update` contacts the official release page only when you run it.
 
 Examples:
   viewr {example_image}
@@ -434,14 +452,20 @@ directory`. Both name the path as typed, and neither prints the table header.
 "
         .to_owned(),
         HelpTopic::Update => "\
-viewr update - manual update guidance
+viewr update - check or install an official release
 
 Usage:
-  viewr update
+  viewr update           Check, then ask before installing an installer-owned copy
+  viewr update --check   Print the latest stable release and do not install
 
-Prints the official release page and the installer command for this platform,
-plus the source rebuild. viewr never checks for, downloads, or installs an
-update by itself, and there is no `viewr update --download`.
+The check runs only when you run this command. It sends nothing except the
+request for the official GitHub release page. A source build, a package, or a
+network-denied sandbox does not make that request.
+
+An installer-owned copy can install only after you type yes. The installer
+verifies the release checksum and manifest. A failed check leaves the current
+installation in place. There is no `viewr update --download` and no background
+updater.
 "
         .to_owned(),
         HelpTopic::Version => "\
@@ -472,53 +496,78 @@ Example:
     }
 }
 
-fn print_update(stdout: &mut impl Write) -> io::Result<()> {
-    writeln!(
-        stdout,
-        "\
-viewr update - manual and explicit
+fn release_guidance() -> ReleaseGuidance<'static> {
+    ReleaseGuidance {
+        releases_url: OFFICIAL_RELEASES_URL,
+        windows_install: WINDOWS_INSTALL_COMMAND,
+        unix_install: UNIX_INSTALL_COMMAND,
+    }
+}
 
-viewr never checks for or downloads updates by itself.
-Official releases:
+fn live_install_method() -> InstallMethod {
+    let Ok(executable) = std::env::current_exe() else {
+        return InstallMethod::Unmanaged;
+    };
+    let executable = executable.canonicalize().unwrap_or(executable);
+    let flatpak_id = std::env::var("FLATPAK_ID").ok();
+    let platform_sandbox = std::env::var_os("APP_SANDBOX_CONTAINER_ID").is_some();
+    classify_install(&executable, flatpak_id.as_deref(), platform_sandbox)
+}
 
-  {OFFICIAL_RELEASES_URL}
+fn run_live_update(stdout: &mut impl Write, check_only: bool) -> io::Result<ExitCode> {
+    let method = live_install_method();
+    let guidance = release_guidance();
+    let Some(running) = parse_stable_version(VERSION) else {
+        write!(stdout, "{}", manual_guidance(guidance))?;
+        return Ok(ExitCode::from(1));
+    };
+    let report = match method {
+        InstallMethod::InstallerOwned | InstallMethod::Unmanaged => report_checked(
+            method,
+            running,
+            query_latest_tag(),
+            check_only,
+            io::stdin().is_terminal(),
+            guidance,
+        ),
+        other => report_local(other, guidance),
+    };
+    apply_update_offer(stdout, &report, read_confirmation, || {
+        run_documented_installer(WINDOWS_INSTALL_COMMAND, UNIX_INSTALL_COMMAND)
+    })
+}
 
-Run the installer again to update from a verified release archive.
+fn read_confirmation() -> bool {
+    let mut line = String::new();
+    io::stdin().read_line(&mut line).is_ok() && confirmation_accepts(&line)
+}
 
-Windows PowerShell:
-
-  {WINDOWS_INSTALL_COMMAND}
-
-macOS or Linux:
-
-  {UNIX_INSTALL_COMMAND}
-
-The installer contacts only the official GitHub repository after you run it and
-verifies the release checksum and manifest. Those commands download the
-immutable v0.7.11 installer script, not a moving branch. The script installs the
-newest stable release unless you choose one. On macOS or Linux, put
-VIEWR_VERSION=0.7.11 before sh. On Windows, save the script and run it with
--Version 0.7.11. Run the command again, without a version, to install the
-newest stable release.
-The viewr application remains network-free and creates no background updater.
-
-For a source checkout, close viewr and rebuild the updated checkout with:
-
-  cargo build --release --workspace --locked
-
-Keep the binaries side by side:
-
-  target/release/viewr
-  target/release/viewr-decode
-
-Optional C-backed worker formats (needs system libraries):
-
-  cargo build --release -p viewr-decode --features avif,heic
-
-Keep both binaries from the same trusted release or build side by side.
-There is no `viewr update --download`.
-"
-    )
+fn apply_update_offer(
+    stdout: &mut impl Write,
+    report: &UpdateReport,
+    confirm: impl FnOnce() -> bool,
+    install: impl FnOnce() -> bool,
+) -> io::Result<ExitCode> {
+    write!(stdout, "{}", report.text)?;
+    stdout.flush()?;
+    if !report.offer_install {
+        return Ok(ExitCode::from(report.exit_code));
+    }
+    if !confirm() {
+        writeln!(
+            stdout,
+            "Install cancelled. The current installation was not changed."
+        )?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if !install() {
+        writeln!(
+            stdout,
+            "The installer did not finish. The previous installation stays in place when verification fails."
+        )?;
+        return Ok(ExitCode::from(1));
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 /// How doctor and help present themselves.
@@ -1285,13 +1334,15 @@ pub fn ensure_console() {
 mod tests {
     use super::{
         HelpTopic, Invocation, OFFICIAL_LATEST_RELEASE_URL, OFFICIAL_RELEASES_URL, ReportStyle,
-        UNIX_INSTALL_COMMAND, WINDOWS_INSTALL_COMMAND, bench_one_bytes, benchmark_to,
-        console_columns, count_tag_rows, decode_self_test, doctor_closing, doctor_to,
-        encode_png_memory, help_text, median, no_color_disables, paint_tag, parse_args,
-        parse_args_with, run_with_io, style_for, window_readiness, wrap_logical_line, wrap_text,
+        UNIX_INSTALL_COMMAND, WINDOWS_INSTALL_COMMAND, apply_update_offer, bench_one_bytes,
+        benchmark_to, console_columns, count_tag_rows, decode_self_test, doctor_closing, doctor_to,
+        encode_png_memory, help_text, manual_guidance, median, no_color_disables, paint_tag,
+        parse_args, parse_args_with, release_guidance, run_with_io, style_for, window_readiness,
+        wrap_logical_line, wrap_text,
     };
     use crate::ephemeral::TempWorkspace;
     use crate::startup::DOCTOR_FAIL;
+    use crate::update_offer::UpdateReport;
     use std::ffi::OsStr;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -1355,7 +1406,14 @@ mod tests {
             Invocation::Help(HelpTopic::Overview)
         );
         assert_eq!(parse_args(["viewr", "doctor"]).unwrap(), Invocation::Doctor);
-        assert_eq!(parse_args(["viewr", "update"]).unwrap(), Invocation::Update);
+        assert_eq!(
+            parse_args(["viewr", "update"]).unwrap(),
+            Invocation::Update { check_only: false }
+        );
+        assert_eq!(
+            parse_args(["viewr", "update", "--check"]).unwrap(),
+            Invocation::Update { check_only: true }
+        );
         assert_eq!(
             parse_args(["viewr", "version"]).unwrap(),
             Invocation::Version
@@ -1565,7 +1623,7 @@ mod tests {
         assert_eq!(code, ExitCode::SUCCESS);
         assert_eq!(error, "");
         assert!(help.contains("Usage:"));
-        assert!(help.contains("No network client"));
+        assert!(help.contains("no background update check"));
         assert!(help.contains("Add --help to any command"));
 
         let (code, version, error) = invoke(Invocation::Version);
@@ -1573,32 +1631,128 @@ mod tests {
         assert_eq!(error, "");
         assert!(version.starts_with("viewr "));
 
-        let (code, update, error) = invoke(Invocation::Update);
-        assert_eq!(code, ExitCode::SUCCESS);
-        assert_eq!(error, "");
-        assert!(update.contains("never checks for or downloads updates"));
-        assert!(update.contains(OFFICIAL_RELEASES_URL));
         assert!(OFFICIAL_LATEST_RELEASE_URL.starts_with(OFFICIAL_RELEASES_URL));
-        assert!(update.contains(WINDOWS_INSTALL_COMMAND));
-        assert!(update.contains(UNIX_INSTALL_COMMAND));
         assert!(WINDOWS_INSTALL_COMMAND.contains("/releases/download/v0.7.11/"));
         assert!(UNIX_INSTALL_COMMAND.contains("/releases/download/v0.7.11/"));
         assert!(!WINDOWS_INSTALL_COMMAND.contains("/main/"));
         assert!(!UNIX_INSTALL_COMMAND.contains("/main/"));
-        assert!(update.contains("verifies the release checksum and manifest"));
-        assert!(update.contains("cargo build --release --workspace --locked"));
-        assert!(update.contains("creates no background updater"));
-        assert!(update.contains("immutable v0.7.11 installer script"));
-        assert!(update.contains("newest stable release"));
-        assert!(update.contains("VIEWR_VERSION=0.7.11"));
-        assert!(update.contains("-Version 0.7.11"));
-        assert!(!update.contains("git pull"));
-        assert!(!update.contains("latest version"));
+        let manual = manual_guidance(release_guidance());
+        assert!(manual.contains(OFFICIAL_RELEASES_URL));
+        assert!(manual.contains(WINDOWS_INSTALL_COMMAND));
+        assert!(manual.contains(UNIX_INSTALL_COMMAND));
+        assert!(manual.contains("verifies the release checksum and manifest"));
+        assert!(manual.contains("cargo build --release --workspace --locked"));
+        assert!(manual.contains("creates no background updater"));
+        assert!(manual.contains("immutable v0.7.11 installer script"));
+        assert!(manual.contains("newest stable release"));
+        assert!(manual.contains("VIEWR_VERSION=0.7.11"));
+        assert!(manual.contains("-Version 0.7.11"));
+        assert!(!manual.contains("git pull"));
+        assert!(!manual.contains("latest version"));
 
         let (code, output, error) = invoke(Invocation::Gui { image: None });
         assert_eq!(code, ExitCode::FAILURE);
         assert_eq!(output, "");
         assert_eq!(error, "");
+    }
+
+    #[test]
+    fn a_cancelled_update_does_not_run_the_installer() {
+        use std::io::Write;
+        use std::sync::{Arc, Mutex};
+
+        struct Shared(Arc<Mutex<Vec<u8>>>);
+        impl Write for Shared {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().expect("stdout").extend_from_slice(buf);
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let report = UpdateReport {
+            text: "An update is available.\n".to_owned(),
+            exit_code: 0,
+            offer_install: true,
+        };
+        let buffer = Arc::new(Mutex::new(Vec::new()));
+        let mut installed = false;
+        let mut stdout = Shared(Arc::clone(&buffer));
+        let code = apply_update_offer(
+            &mut stdout,
+            &report,
+            || {
+                let shown = String::from_utf8(buffer.lock().expect("stdout").clone()).unwrap();
+                assert!(
+                    shown.contains("An update is available."),
+                    "the question must be visible before the answer is read"
+                );
+                false
+            },
+            || {
+                installed = true;
+                true
+            },
+        )
+        .unwrap();
+        let output = String::from_utf8(buffer.lock().expect("stdout").clone()).unwrap();
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert!(!installed);
+        assert!(output.contains("Install cancelled"));
+        assert!(output.contains("was not changed"));
+
+        let mut stdout = Vec::new();
+        let code = apply_update_offer(&mut stdout, &report, || true, || false).unwrap();
+        assert_eq!(code, ExitCode::from(1));
+        assert!(
+            String::from_utf8(stdout)
+                .unwrap()
+                .contains("did not finish")
+        );
+
+        installed = false;
+        let mut stdout = Vec::new();
+        let code = apply_update_offer(
+            &mut stdout,
+            &report,
+            || true,
+            || {
+                installed = true;
+                true
+            },
+        )
+        .unwrap();
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert!(installed);
+
+        let check_only = UpdateReport {
+            text: "viewr is up to date.\n".to_owned(),
+            exit_code: 0,
+            offer_install: false,
+        };
+        installed = false;
+        let mut asked = false;
+        let mut stdout = Vec::new();
+        let code = apply_update_offer(
+            &mut stdout,
+            &check_only,
+            || {
+                asked = true;
+                true
+            },
+            || {
+                installed = true;
+                true
+            },
+        )
+        .unwrap();
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert!(!asked);
+        assert!(!installed);
+        assert!(String::from_utf8(stdout).unwrap().contains("up to date"));
     }
 
     #[test]
@@ -1948,7 +2102,7 @@ mod tests {
             (HelpTopic::Doctor, "viewr doctor - local diagnostics"),
             (HelpTopic::Benchmark, "viewr benchmark <dir>"),
             (HelpTopic::Benchmark, "no such directory"),
-            (HelpTopic::Update, "there is no `viewr update --download`"),
+            (HelpTopic::Update, "There is no `viewr update --download`"),
             (HelpTopic::Version, "viewr version - show the version"),
             (
                 HelpTopic::PerformanceProbe,

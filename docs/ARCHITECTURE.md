@@ -545,9 +545,12 @@ Shipped:
   adapters are initialized before the hidden window becomes visible on all three
   targets; Linux startup first confines their D-Bus transport to local Unix IPC.
 - **`privacy`**: the earliest process-start boundary. On Linux it validates local
-  D-Bus environment transports, applies `no_new_privs`, installs the application
-  Internet-socket policy, and verifies enforcement before logging, workers, GUI
-  initialization, or application threads.
+  D-Bus environment transports. Every command except `viewr update` applies
+  `no_new_privs`, installs the application Internet-socket policy, and verifies
+  enforcement before logging, workers, GUI initialization, or application threads.
+  `viewr update` keeps the D-Bus check and skips the socket deny so the system
+  HTTPS tool can run. That command is source after the v0.7.11 tag and is not
+  in the published archives.
 
 ## The hot path: opening and flipping through images
 
@@ -869,11 +872,14 @@ because rust-cache does not record the image.
         OS packaging profiles add a second network-denial boundary when used.
 ```
 
-- **No remote-service client exists.** No HTTP, TLS, telemetry, or update client is
-  linked, and CI enforces the dependency policy (see `PRIVACY.md`). Linux's generic
-  D-Bus code is restricted to the AccessKit/AT-SPI path and viewr's reviewed
-  desktop-portal OpenURI and read-only Settings calls; startup permits Unix-domain
-  socket creation only and denies io_uring before application threads. Worker
+- **No remote-service client is linked.** No HTTP, TLS, or telemetry crate is
+  linked, and CI enforces the dependency policy (see `PRIVACY.md`). `viewr update`
+  may spawn the system HTTPS tool only when the user runs that command. That
+  command is source after the v0.7.11 tag and is not in the published archives.
+  Linux's generic D-Bus code is restricted to the AccessKit/AT-SPI path and
+  viewr's reviewed desktop-portal OpenURI and read-only Settings calls.
+  Every command except `viewr update` permits Unix-domain socket creation only
+  and denies Internet sockets and io_uring before application threads. Worker
   seccomp and enclosing OS package profiles add stricter boundaries.
 - **C-backed decoding is process-isolated.** The daemon receives one versioned
   request containing a validated format identifier and bounded encoded bytes,
@@ -894,7 +900,7 @@ because rust-cache does not record the image.
 
 ## What is intentionally absent
 
-No account layer. No sync engine. No network client. No telemetry/analytics/crash
+No account layer. No sync engine. No linked network client. No telemetry/analytics/crash
 pipeline. No plugin host. No embedded database of your library. No background
 service or auto-updater that runs when the app is closed. Each of these is a
 common source of the bloat, the privacy leaks, and the attack surface we exist to

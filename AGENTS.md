@@ -55,8 +55,11 @@ These are product requirements, not style:
 
 - No account, telemetry, advertising, cloud library, activity history, or
   background update checks.
-- No application HTTP or TLS client. `cargo-deny` and the privacy scripts
-  enforce this. Do not add `reqwest`, `hyper`, a TLS client, or similar.
+- No HTTP or TLS crate in the application. `cargo-deny` and the privacy
+  scripts enforce this. Do not add `reqwest`, `hyper`, a TLS client, or
+  similar. `viewr update` may spawn the system HTTPS tool only when the user
+  runs that command. The GUI, doctor, and packaged sandboxes stay
+  network-denied.
 - No catalog, sidecar, hidden rating database, or on-disk thumbnail library.
   Ratings write standard 0-to-5 XMP into supported JPEG files. The only
   persisted UI preferences are appearance, folder sort, and language: one

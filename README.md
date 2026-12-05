@@ -8,8 +8,10 @@ Open a photo or a whole folder and move through it. Make light edits without
 leaving the viewer: crop, rotate, fix a small blemish with Spot Heal, and save
 a copy. Cull as you go: rate JPEG keepers from 1 to 5, written into the file as
 standard XMP so other apps can read them, and send the rest to Trash with Undo.
-It is native Rust, with no account, no telemetry, and no application network
-client.
+It is native Rust, with no account, no telemetry, and no background update
+check. In source after the v0.7.11 tag, `viewr update` is the only command
+that contacts the official release page, and only when you run it. That
+command is not in the published v0.7.11 archives.
 
 The published v0.7.8 preview does not open camera RAW. This v0.7.11
 preview shows a DNG or Sony ARW file as its largest decodable embedded
@@ -44,7 +46,9 @@ library, or subscription.
   file paths without an application network client. No tracking is literal:
   there is no account, cloud service, telemetry, analytics, advertising,
   background indexer, activity history, crash-report uploader, or automatic
-  update check.
+  update check. In source after the v0.7.11 tag, `viewr update` spawns the
+  system HTTPS tool only when you run that command. The published v0.7.11
+  archives do not include that command.
 - **Focused, not bare.** Folder navigation, ratings, rotation, crop, bounded Spot
   Heal, Save As, and conversion are intentional core viewer tools. Deeper work
   stays with an editor you choose through native Open With, without adding a
@@ -171,8 +175,11 @@ tests. The precise boundaries are in [Privacy](docs/PRIVACY.md),
 [Architecture](docs/ARCHITECTURE.md), and the [Security Policy](SECURITY.md).
 
 Installer scripts are separate foreground tools. They contact only the official
-GitHub repository after the user runs them. viewr itself never checks for updates
-automatically.
+GitHub repository after the user runs them. The published v0.7.11 `viewr update`
+prints those commands and does not contact GitHub. In source after that tag,
+`viewr update` can run the same installer after you confirm. A failed download
+is a failed install and leaves the current files in place. The viewer does
+not check for updates in the background.
 
 ## Essential controls
 

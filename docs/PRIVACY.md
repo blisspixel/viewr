@@ -10,8 +10,9 @@ code, and where possible it's enforced in CI so it can't quietly regress.
   graph has no HTTP, TLS, remote-service, or telemetry client. Linux permits local
   Unix-domain IPC for desktop and accessibility integration, while an early kernel
   policy denies Internet socket creation and io_uring for every command except
-  `viewr update`. That command contacts the official release page only when you
-  run it.
+  `viewr update`. In source after the v0.7.11 tag, that command contacts the
+  official release page only when you run it. It is not in the published
+  v0.7.11 archives.
 - viewr **collects nothing.** No telemetry, no analytics, no usage metrics, no
   "help us improve" data, no crash reports sent anywhere.
 - viewr **keeps no logs of your activity.** Which files you open, which folders you
@@ -395,8 +396,9 @@ launch a default application without the chooser.
 ## Updates
 
 viewr does **not** check for updates in the background or contact any server on
-launch. `viewr update` contacts the official GitHub release page only when you
-run it. `viewr update --check` prints the running version, the latest stable
+launch. The published v0.7.11 binary does not include a release check. In
+source after that tag, `viewr update` contacts the official GitHub release
+page only when you run it. `viewr update --check` prints the running version, the latest stable
 release, and the release notes link, and it does not install. Without `--check`,
 an installer-owned copy asks for yes before it runs the documented installer.
 A declined or failed install leaves the current files in place. A source build,

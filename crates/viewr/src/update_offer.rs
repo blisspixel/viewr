@@ -470,6 +470,23 @@ pub(crate) fn run_documented_installer(windows_command: &str, unix_command: &str
         .is_ok_and(|status| status.success())
 }
 
+/// Program and arguments for the Unix installer.
+///
+/// `sh -c` reports only the last stage of a pipeline. `curl | sh` exits 0
+/// when curl fails and `sh` reads an empty script. `bash -o pipefail` keeps
+/// curl's failure. A missing bash is a failed install, not a success.
+pub(crate) fn unix_installer_program_and_args(unix_command: &str) -> (String, Vec<String>) {
+    (
+        "bash".to_owned(),
+        vec![
+            "-o".to_owned(),
+            "pipefail".to_owned(),
+            "-c".to_owned(),
+            unix_command.to_owned(),
+        ],
+    )
+}
+
 fn documented_installer(windows_command: &str, unix_command: &str) -> Command {
     #[cfg(windows)]
     {
@@ -481,8 +498,9 @@ fn documented_installer(windows_command: &str, unix_command: &str) -> Command {
     #[cfg(not(windows))]
     {
         let _ = windows_command;
-        let mut command = Command::new("sh");
-        command.args(["-c", unix_command]);
+        let (program, args) = unix_installer_program_and_args(unix_command);
+        let mut command = Command::new(program);
+        command.args(args);
         command
     }
 }
@@ -493,7 +511,7 @@ mod tests {
         FLATPAK_ID, InstallMethod, LATEST_REDIRECT_URL, ReleaseGuidance, classify_install,
         confirmation_accepts, is_bundled_or_store_binary, is_cargo_target_binary,
         latest_redirect_curl_args, manual_guidance, parse_stable_version, report_checked,
-        report_local, stable_tag_from_latest_redirect,
+        report_local, stable_tag_from_latest_redirect, unix_installer_program_and_args,
     };
     use std::fs;
 
@@ -577,6 +595,34 @@ mod tests {
                 .iter()
                 .any(|arg| arg.contains("reqwest") || arg.contains('|'))
         );
+    }
+
+    #[test]
+    fn unix_installer_keeps_curl_failure_in_the_pipeline_status() {
+        let (program, args) = unix_installer_program_and_args(
+            "curl -fsSL https://github.com/blisspixel/viewr/releases/download/v0.7.11/install.sh | sh",
+        );
+        assert_eq!(program, "bash");
+        assert_eq!(
+            args,
+            [
+                "-o",
+                "pipefail",
+                "-c",
+                "curl -fsSL https://github.com/blisspixel/viewr/releases/download/v0.7.11/install.sh | sh",
+            ]
+        );
+        #[cfg(unix)]
+        {
+            let status = std::process::Command::new("bash")
+                .args(["-o", "pipefail", "-c", "false | true"])
+                .status()
+                .expect("bash");
+            assert!(
+                !status.success(),
+                "pipefail must report the failed first stage"
+            );
+        }
     }
 
     #[test]

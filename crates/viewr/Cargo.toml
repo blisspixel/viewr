@@ -37,16 +37,16 @@ jxl-oxide = { version = "0.12.6", features = ["image"] }
 # shared embedded-ICC ceiling during JPEG XL initialization and conversion.
 jxl-color = "0.11.0"
 viewr-protocol = { path = "../viewr-protocol" }
-# default_fonts stays explicit: 0.37 no longer enables the bundled fallback
+# default_fonts stays explicit: egui does not enable the bundled fallback
 # faces by default, and platform fonts are inserted in front of those faces.
 # monochrome_emoji_fonts restores the icon font that draws the page-step
 # triangles. Those faces are local and add no crate.
-egui = { version = "0.37", features = ["default_fonts", "monochrome_emoji_fonts"] }
-egui-winit = "0.37"
-egui-wgpu = "0.37"
-# egui 0.37's epaint pins skrifa 0.44. A second 0.50 copy would not change
-# the renderer and would fail the duplicate-version ban.
-skrifa = "0.44.0"
+egui = { version = "0.38", features = ["default_fonts", "monochrome_emoji_fonts"] }
+egui-winit = "0.38"
+egui-wgpu = "0.38"
+# epaint 0.38 requires skrifa ^0.49, which stops before 0.50. A second copy
+# would fail the duplicate-version ban and would not change the renderer.
+skrifa = "0.49.0"
 bytemuck = "1.25.2"
 # Pure-Rust SVG rasterizer (STACK Decision 4 / Phase 6 vector support).
 # Default features off: skip system fonts / text shaping so we do not pull

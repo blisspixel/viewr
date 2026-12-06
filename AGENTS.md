@@ -117,9 +117,10 @@ These gates narrow the working agreements for this repository.
   - An ordinary fix does not bump `rust-toolchain.toml`, the workspace
     version, or the public installer commands. Installers use immutable
     release assets. A toolchain move is its own reviewed change.
-  - wgpu stays on 30 and egui on 0.37 while #235 is open. epaint pins skrifa
-    0.44 and image pins moxcms 0.8. A second copy fails the duplicate-version
-    ban. Dependabot stays patch-only because these 0.x minors are breaking.
+  - wgpu stays on 30 while egui-wgpu 0.38 requires it. #235 stays open for
+    wgpu 31. image pins moxcms 0.8, so 0.9 stays out. epaint 0.38 requires
+    skrifa 0.49, not 0.50. Dependabot stays patch-only because these 0.x
+    minors are breaking.
   - `vendor/jxl-color` and `vendor/jxl-render` stay the reviewed patches.
 - #232 waits until after v0.8. #185 needs a license decision before any sensor
   RAW decoder. #202 still needs an original-M1 runtime receipt. Do not

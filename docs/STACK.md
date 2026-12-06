@@ -67,10 +67,10 @@ pipeline instead of inheriting one.
   folder previews, Image Information panel, crop controls, and dialogs. Optional
   panels are fully hideable; tools and information independently dock left or
   right; every visible panel reserves image-viewport space instead of floating.
-  The 0.37 line keeps `default_fonts` explicit and enables
+  The 0.38 line keeps `default_fonts` explicit and enables
   `monochrome_emoji_fonts`, so the page-step triangles still come from the
-  bundled icon font. Outline checks stay on skrifa 0.44 because epaint pins
-  that parser.
+  bundled icon font. Outline checks stay on skrifa 0.49 because epaint 0.38
+  requires that line and rejects 0.50. egui-wgpu 0.38 still requires wgpu 30.
 - **AccessKit** nodes describe custom controls and crop state. A direct,
   default-feature-disabled `accesskit_winit` adapter delivers them to native
   assistive technology on all three targets. On Linux, cargo-deny confines the
@@ -278,7 +278,7 @@ meets the isolated-worker bar.
 |---|---|---|
 | Windowing + input | `winit` | de-facto standard, minimal |
 | GPU rendering | `wgpu` | our own pipeline on top; swapchain color space stays Auto (historical sRGB) on the wgpu 30 line |
-| Text rendering | `egui` | immediate-mode GUI overlay on 0.37, including the bundled icon font for the page-step triangles |
+| Text rendering | `egui` | immediate-mode GUI overlay on 0.38, including the bundled icon font for the page-step triangles |
 | Accessibility | `accesskit` / `accesskit_winit` | semantic tree and native delivery on Windows/macOS/Linux; `accesskit_winit` 0.34 matches egui's accesskit 0.25; Linux local IPC is runtime confined |
 | Decode (common formats) | `image` | pure-Rust |
 | Decode JPEG XL | `jxl-oxide` | pure-Rust; reviewed local `jxl-color` and `jxl-render` patches enforce the 10 MiB ICC initialization ceiling and reject a malformed unused LF-frame level without panicking |

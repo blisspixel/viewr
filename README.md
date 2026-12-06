@@ -265,8 +265,9 @@ It does not rate the photo still on screen. The Linux archive stays
 linked on Ubuntu 24.04 with a measured GLIBC floor of 2.39. The
 representative-hardware and screen-reader acceptance rows remain open;
 this patch does not complete the v0.8 release-readiness milestone.
-Native review of the language catalogs remains open. The window and
-controls use wgpu 30 and egui 0.37. Pictures stay on the historical
+Native review of the language catalogs remains open. The published
+v0.7.11 window and controls use wgpu 30 and egui 0.37. Source after that
+tag uses egui 0.38 on the same wgpu 30 line. Pictures stay on the historical
 sRGB surface. A failed open in the default window on main also keeps
 the filename readable in German, French, and Spanish. The published
 v0.7.11 archives do not include that layout.

@@ -814,7 +814,7 @@ fn claim_initial_modal_focus(ctx: &egui::Context) -> bool {
 
 /// A centered modal.
 ///
-/// egui 0.37 gives `UiKind::Modal` the dialog role on the area content, which
+/// egui gives `UiKind::Modal` the dialog role on the area content, which
 /// is the node that owns the controls. The area response is only the move
 /// handle, so it stays unnamed.
 fn chrome_modal(id: impl core::hash::Hash + core::fmt::Debug) -> egui::Modal {
@@ -5820,7 +5820,7 @@ fn render_filmstrip_item(
     }
     if let Some(texture) = &item.texture {
         let image_rect = rect.shrink(4.0);
-        let size = texture.size_vec2();
+        let size = texture.resolution_vec2();
         let scale = (image_rect.width() / size.x).min(image_rect.height() / size.y);
         let draw = Rect::from_center_size(image_rect.center(), size * scale);
         painter.image(
@@ -7363,7 +7363,7 @@ mod tests {
 
     /// Run one egui pass and discard its texture updates.
     ///
-    /// egui 0.37 debug-asserts when texture updates are dropped while they are
+    /// egui debug-asserts when texture updates are dropped while they are
     /// still queued. The renderer drains those updates after uploading them.
     /// Tests never upload.
     fn run_frame(
@@ -7393,7 +7393,7 @@ mod tests {
         add_contents: impl FnMut(&mut egui::Ui),
     ) -> egui::FullOutput {
         let mut output = context.run_ui(input, add_contents);
-        // egui 0.37 debug-asserts if texture updates are dropped unapplied.
+        // egui debug-asserts if texture updates are dropped unapplied.
         // The renderer drains them after upload. Tests never upload.
         output.textures_delta.clear();
         output

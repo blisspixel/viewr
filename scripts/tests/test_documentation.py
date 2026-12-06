@@ -596,18 +596,22 @@ class DocumentationTests(unittest.TestCase):
         self.assertIn('multiple-versions = "deny"', deny_policy)
         self.assertNotIn('multiple-versions = "warn"', deny_policy)
 
-    def test_agents_md_starts_and_stops_tidy(self) -> None:
+    def test_agents_md_keeps_the_shared_baseline(self) -> None:
         agents = (REPOSITORY_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        start = "<!-- agent-baseline v1. Shared across repositories. Edit the canonical copy, not this block. -->"
+        end = "<!-- end agent-baseline v1 -->"
+        self.assertIn(start, agents)
+        self.assertIn(end, agents)
+        self.assertLess(agents.index("## Layout and seams"), agents.index(start))
+        self.assertLess(agents.index(end), agents.index("## Verify"))
+        self.assertLess(agents.index("## Verify"), agents.index("## Repository gates"))
         self.assertIn("### Start tidy, stop tidy", agents)
         self.assertIn("git fetch --prune", agents)
         self.assertIn("check PR state, not only", agents)
-        self.assertIn("When committing and pushing are in scope", agents)
-        self.assertIn("Never use", agents)
-        self.assertIn("`--force` to remove one", agents)
-        self.assertLess(
-            agents.index("## Autonomy"),
-            agents.index("### Start tidy, stop tidy"),
-        )
+        self.assertIn("never with `--force`", agents)
+        self.assertIn("only when the maintainer asked", agents)
+        self.assertLess(len(agents.splitlines()), 200)
+        self.assertLess(len(agents.encode()), 32 * 1024)
 
     def test_claude_md_imports_canonical_agents_md(self) -> None:
         claude = (REPOSITORY_ROOT / "CLAUDE.md").read_text(encoding="utf-8")

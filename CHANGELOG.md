@@ -5,6 +5,9 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+- The window and controls use egui 0.38. wgpu stays on 30 because egui-wgpu
+  0.38 requires it. Outline checks use skrifa 0.49 because epaint requires
+  that line. This is not in the published v0.7.11 archives.
 - `viewr update` checks the official release page only when you run it.
   `viewr update --check` prints the result and does not install. On an
   installer-owned copy, installing asks for yes and then runs the documented

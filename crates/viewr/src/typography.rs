@@ -254,7 +254,7 @@ mod tests {
                 assert!(galley.size().x > 0.0 && galley.size().y > 0.0);
             }
         });
-        // egui 0.37 debug-asserts if texture updates are dropped unapplied.
+        // egui debug-asserts if texture updates are dropped unapplied.
         output.textures_delta.clear();
     }
 }

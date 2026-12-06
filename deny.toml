@@ -113,24 +113,12 @@ skip = [
     { crate = "quick-xml@0.37.5", reason = "little_exif 0.6 requires quick-xml 0.37" },
     { crate = "quick-xml@0.41.0", reason = "wayland-scanner 0.31.11 requires quick-xml 0.41 at build time" },
 
-    # Winit and rustix retain two older windows-sys ABI lines.
+    # Winit and rustix retain two older windows-sys ABI lines. arboard 3.7
+    # dropped windows-sys 0.60, so the fuzz lock no longer carries that line
+    # or the 0.53 target crates it pulled in. The 0.52 target crates are now
+    # the only copy, so they no longer need a duplicate exception.
     { crate = "windows-sys@0.52.0", reason = "winit 0.30 and arboard 3 require windows-sys 0.52" },
     { crate = "windows-sys@0.59.0", reason = "viewr's native glue and rustix 0.38 require windows-sys 0.59" },
-
-    # The separate fuzz lock resolves arboard and uds_windows through
-    # windows-sys 0.60. Its generated target crates retain the 0.52 ABI while
-    # windows-sys 0.60 brings in 0.53. The main check permits these entries to be
-    # unmatched; the fuzz check denies warnings and proves every entry is live.
-    { crate = "windows-sys@0.60.2", reason = "the fuzz lock's arboard and uds_windows paths require windows-sys 0.60" },
-    { crate = "windows-targets@0.52.6", reason = "the fuzz lock's windows-sys 0.52 paths require targets 0.52" },
-    { crate = "windows_aarch64_gnullvm@0.52.6", reason = "windows-targets 0.52 requires its matching generated target crate" },
-    { crate = "windows_aarch64_msvc@0.52.6", reason = "windows-targets 0.52 requires its matching generated target crate" },
-    { crate = "windows_i686_gnu@0.52.6", reason = "windows-targets 0.52 requires its matching generated target crate" },
-    { crate = "windows_i686_gnullvm@0.52.6", reason = "windows-targets 0.52 requires its matching generated target crate" },
-    { crate = "windows_i686_msvc@0.52.6", reason = "windows-targets 0.52 requires its matching generated target crate" },
-    { crate = "windows_x86_64_gnu@0.52.6", reason = "windows-targets 0.52 requires its matching generated target crate" },
-    { crate = "windows_x86_64_gnullvm@0.52.6", reason = "windows-targets 0.52 requires its matching generated target crate" },
-    { crate = "windows_x86_64_msvc@0.52.6", reason = "windows-targets 0.52 requires its matching generated target crate" },
 ]
 # The dependency half of the privacy invariant. HTTP clients/servers, websocket,
 # QUIC, and TLS stacks fail the build. Linux accessibility requires upstream's

@@ -795,7 +795,7 @@ impl Renderer {
         let tris = self
             .egui_ctx
             .tessellate(full_output.shapes, full_output.pixels_per_point);
-        // egui 0.37 debug-asserts if these updates are dropped while still
+        // egui debug-asserts if these updates are dropped while still
         // queued. Draining them is the painter taking ownership, matching
         // egui-wgpu: upload before the render passes, free after submit.
         for (id, image_deltas) in full_output.textures_delta.set.drain() {

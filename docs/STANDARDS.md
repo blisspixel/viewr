@@ -206,11 +206,15 @@ higher standard than the rest of the app.
   TLS, websocket, QUIC, and remote-service clients, and permits Linux's generic
   D-Bus implementation only behind AccessKit/AT-SPI and the reviewed OpenURI
   Open With chooser. Linux startup accepts only
-  Unix D-Bus environment transports, installs `no_new_privs`, denies non-Unix
-  socket creation and io_uring before application threads, covers x32 syscall
-  aliases on x86-64, verifies `EPERM`, and fails closed. Package profiles add an
-  independent whole-application boundary.
-  Together these controls make "it cannot phone home" checked rather than claimed.
+  Unix D-Bus environment transports. Every command except `viewr update`
+  installs `no_new_privs`, denies non-Unix socket creation and io_uring before
+  application threads, covers x32 syscall aliases on x86-64, verifies `EPERM`,
+  and fails closed. `viewr update` skips that socket deny so a user-run check
+  can spawn the system HTTPS tool. It is source after the v0.7.11 tag and is
+  not in the published archives. Package profiles add an independent
+  whole-application boundary.
+  Together these controls check that ordinary use cannot phone home, and they
+  name the one user-run command that can.
 - Every new dependency is a deliberate decision. Fewer, well-chosen crates over
   many convenient ones. Each crate is code we ship, audit, and are responsible for.
 

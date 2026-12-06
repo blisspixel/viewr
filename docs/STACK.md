@@ -190,11 +190,15 @@ users who explicitly want it.
 ## Decision 7: Security posture: sandboxed, no network
 
 - **No remote-service client is linked.** The application implements no HTTP,
-  TLS, telemetry, or update client. Linux local accessibility IPC uses the generic
-  D-Bus code supplied upstream, restricted to the AccessKit dependency path and
-  the reviewed OpenURI Open With chooser, and
-  protected by a verified Internet-socket deny policy before threads start. This
-  layered invariant is enforced in CI and at runtime (see `PRIVACY.md`).
+  TLS, or telemetry crate. In source after the v0.7.11 tag, `viewr update`
+  spawns the system HTTPS tool only when the user runs that command. That
+  command is not in the published v0.7.11 archives, and it skips the
+  Internet-socket deny so the system tool can run. Every other command is
+  protected by a verified Internet-socket deny policy before threads start.
+  Linux local accessibility IPC uses the generic D-Bus code supplied upstream,
+  restricted to the AccessKit dependency path and the reviewed OpenURI Open
+  With chooser. This layered invariant is enforced in CI and at runtime
+  (see `PRIVACY.md`).
   Photos stored on local network storage (NAS, SMB, CIFS, NFS) are accessed
   as standard operating-system filesystem paths; no userland network client or
   remote protocol stack exists in viewr.

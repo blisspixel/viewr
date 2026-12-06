@@ -660,7 +660,9 @@ generative fill, and an unbounded Poisson solve are outside this focused tool.
   version and one prominent Get latest release action. It does not check a network,
   claim that the running build is latest, download, or install. The action opens
   the official stable release in an external browser only after the user activates
-  it. Terminal installation commands remain in the install guide and CLI.
+  it. The CLI `viewr update` command is the user-run check in source after the
+  v0.7.11 tag. It is not in the published v0.7.11 archives. This modal does not
+  perform it. Terminal installation commands remain in the install guide and CLI.
 
 ### Micro-interactions
 - Buttons use deterministic hover, active, selected, and focus colors. Custom

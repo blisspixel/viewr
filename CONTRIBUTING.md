@@ -33,7 +33,9 @@ The full quality, coverage, privacy, fuzzing, and platform checks are documented
 
 - Keep changes focused and reviewable.
 - Add a regression test for behavior changes when practical.
-- Preserve the no-network, no-telemetry, and no-activity-log product boundaries.
+- Preserve the no-telemetry and no-activity-log product boundaries. The only
+  network exception is the user-run `viewr update` command. Do not add a
+  background check or an HTTP crate.
 - Treat image bytes, metadata, paths, filenames, and operating-system integration as
   security-sensitive input.
 - Update README, CHANGELOG, ROADMAP, or detailed docs whenever public behavior or a

@@ -282,6 +282,13 @@ class DocumentationTests(unittest.TestCase):
                 "notarized",
                 "Representative-hardware",
             ),
+            "docs/releases/v0.8.0.md": (
+                "release-readiness beta over",
+                "GitHub build-provenance attestations",
+                "not Authenticode-signed",
+                "notarized",
+                "Representative-hardware",
+            ),
             "CHANGELOG.md": (
                 "## 0.7.11 - 2026-12-02",
                 "## 0.7.10 - 2026-12-01",
@@ -369,7 +376,7 @@ class DocumentationTests(unittest.TestCase):
             "Failed-open patch                 [released, acceptance rows open]",
             roadmap,
         )
-        self.assertIn("`0.7.11`, the published failed-open", publishing)
+        self.assertIn("`0.8.0`, prepared for the release-readiness", publishing)
         self.assertNotIn("`0.7.11`, verified candidate and tag-ready", publishing)
         self.assertIn(
             "7bb1ac28730b30ff6e431f51171d9477d3fa9720b1816ad19b8070427243fa1c",

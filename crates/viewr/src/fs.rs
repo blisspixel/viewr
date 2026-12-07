@@ -2147,16 +2147,13 @@ fn actual_windows_file_name(parent: &Path, requested: &OsStr) -> io::Result<OsSt
 /// case-sensitive Windows directory, the first matching spelling wins.
 #[must_use]
 pub(crate) fn catalog_paths_match(left: &Path, right: &Path) -> bool {
-    if left == right {
-        return true;
-    }
     #[cfg(windows)]
     {
-        windows_os_str_eq_ignore_case(left.as_os_str(), right.as_os_str())
+        left == right || windows_os_str_eq_ignore_case(left.as_os_str(), right.as_os_str())
     }
     #[cfg(not(windows))]
     {
-        false
+        left == right
     }
 }
 

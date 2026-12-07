@@ -49,6 +49,7 @@ class CiInstallPackagesTests(unittest.TestCase):
         self.assertIn("NEEDRESTART_SUSPEND=1", self.script)
         self.assertIn("NEEDRESTART_MODE=l", self.script)
         self.assertIn("DPkg::Lock::Timeout=60", self.script)
+        self.assertIn("dpkg --configure -a", self.script)
 
         delays = [attempt * 15 for attempt in range(1, attempts)]
         worst_case = attempts * (attempt_seconds + term_grace_seconds) + sum(delays)

@@ -65,6 +65,7 @@ printf 'en\n' > "$XDG_CONFIG_HOME/viewr/language"
 cat > "$XDG_CONFIG_HOME/mimeapps.list" <<'EOF'
 [Default Applications]
 image/png=org.example.image.desktop
+image/webp=org.example.image.desktop
 EOF
 # xdg-mime keeps a default only when that desktop file's Exec target exists
 # as a file. The name "true" is a shell builtin, so the lookup treats it as
@@ -81,7 +82,7 @@ cat > "$XDG_DATA_HOME/applications/org.example.image.desktop" <<'EOF'
 Type=Application
 Name=Example Image
 Exec=/usr/bin/true
-MimeType=image/png;
+MimeType=image/png;image/webp;
 EOF
 
 mime_query() {
@@ -177,10 +178,21 @@ grep -Fqx "StartupWMClass=io.github.blisspixel.viewr" "$new_desktop"
 export PATH="$VIEWR_BIN_DIR:$PATH"
 xdg-mime default io.github.blisspixel.viewr.desktop image/png
 xdg-mime default io.github.blisspixel.viewr.desktop image/jpeg
-[ "$(xdg-mime query default image/png)" = "io.github.blisspixel.viewr.desktop" ]
-[ "$(xdg-mime query default image/jpeg)" = "io.github.blisspixel.viewr.desktop" ]
-webp_default=$(xdg-mime query default image/webp 2>/dev/null || true)
-[ "$webp_default" != "io.github.blisspixel.viewr.desktop" ]
+png_default=$(xdg-mime query default image/png)
+[ "$png_default" = "io.github.blisspixel.viewr.desktop" ] || {
+  echo "unexpected image/png default after opt-in: $png_default" >&2
+  exit 1
+}
+jpeg_default=$(xdg-mime query default image/jpeg)
+[ "$jpeg_default" = "io.github.blisspixel.viewr.desktop" ] || {
+  echo "unexpected image/jpeg default after opt-in: $jpeg_default" >&2
+  exit 1
+}
+webp_default=$(xdg-mime query default image/webp)
+[ "$webp_default" = "org.example.image.desktop" ] || {
+  echo "unexpected image/webp default after opt-in: $webp_default" >&2
+  exit 1
+}
 mimeapps_before_uninstall=$(cat "$XDG_CONFIG_HOME/mimeapps.list")
 
 # Uninstall removes the owned tree, symlink, and launcher while preserving user preferences and mimeapps.list.

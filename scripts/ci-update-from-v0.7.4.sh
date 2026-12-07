@@ -148,4 +148,49 @@ if [ "$mime_before" != "$mime_after" ]; then
   exit 1
 fi
 
-printf '%s\n' "updated published v0.7.4 to the candidate; image/png default unchanged"
+"$VIEWR_BIN_DIR/viewr" doctor >/dev/null
+
+# Same-version reinstall stays idempotent and keeps launcher identity intact.
+VIEWR_VERSION=0.7.11 VIEWR_LOCAL_RELEASE="$candidate_dir" sh "$repo/install.sh"
+[ "$(readlink "$VIEWR_BIN_DIR/viewr")" = "$VIEWR_INSTALL_ROOT/releases/v0.7.11/viewr" ]
+[ -f "$new_desktop" ] && [ -f "$new_icon" ]
+[ ! -e "$old_desktop" ] && [ ! -e "$old_icon" ]
+
+# Explicit rollback to verified v0.7.4 restores the prior command and desktop identity.
+VIEWR_VERSION=0.7.4 VIEWR_LOCAL_RELEASE="$published" sh "$repo/install.sh"
+[ "$(readlink "$VIEWR_BIN_DIR/viewr")" = "$published_release" ]
+[ "$("$VIEWR_BIN_DIR/viewr" --version)" = "viewr 0.7.4" ]
+[ -f "$old_desktop" ] && [ -f "$old_icon" ]
+[ ! -e "$new_desktop" ] && [ ! -e "$new_icon" ]
+mime_after_rollback=$(mime_query)
+[ "$mime_before" = "$mime_after_rollback" ]
+
+# Re-updating returns cleanly to the workspace candidate and its desktop identity.
+VIEWR_VERSION=0.7.11 VIEWR_LOCAL_RELEASE="$candidate_dir" sh "$repo/install.sh"
+[ "$(readlink "$VIEWR_BIN_DIR/viewr")" = "$VIEWR_INSTALL_ROOT/releases/v0.7.11/viewr" ]
+[ -f "$new_desktop" ] && [ -f "$new_icon" ]
+[ ! -e "$old_desktop" ] && [ ! -e "$old_icon" ]
+grep -Fqx "Icon=io.github.blisspixel.viewr" "$new_desktop"
+grep -Fqx "StartupWMClass=io.github.blisspixel.viewr" "$new_desktop"
+
+# Opt-in file association binds only the formats explicitly requested in the sandbox.
+export PATH="$VIEWR_BIN_DIR:$PATH"
+xdg-mime default io.github.blisspixel.viewr.desktop image/png
+xdg-mime default io.github.blisspixel.viewr.desktop image/jpeg
+[ "$(xdg-mime query default image/png)" = "io.github.blisspixel.viewr.desktop" ]
+[ "$(xdg-mime query default image/jpeg)" = "io.github.blisspixel.viewr.desktop" ]
+webp_default=$(xdg-mime query default image/webp 2>/dev/null || true)
+[ "$webp_default" != "io.github.blisspixel.viewr.desktop" ]
+mimeapps_before_uninstall=$(cat "$XDG_CONFIG_HOME/mimeapps.list")
+
+# Uninstall removes the owned tree, symlink, and launcher while preserving user preferences and mimeapps.list.
+sh "$repo/install.sh" uninstall
+[ ! -e "$VIEWR_INSTALL_ROOT" ]
+[ ! -e "$VIEWR_BIN_DIR/viewr" ] && [ ! -L "$VIEWR_BIN_DIR/viewr" ]
+[ ! -e "$new_desktop" ] && [ ! -e "$new_icon" ]
+[ "$(cat "$XDG_CONFIG_HOME/viewr/folder-sort")" = "name" ]
+[ "$(cat "$XDG_CONFIG_HOME/viewr/appearance")" = "dark" ]
+[ "$(cat "$XDG_CONFIG_HOME/viewr/language")" = "en" ]
+[ "$(cat "$XDG_CONFIG_HOME/mimeapps.list")" = "$mimeapps_before_uninstall" ]
+
+printf '%s\n' "verified Linux update, reinstall, rollback, opt-in associations, and uninstall"

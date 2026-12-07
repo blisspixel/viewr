@@ -67,6 +67,17 @@ $utf8 = [Text.UTF8Encoding]::new($false)
 [IO.File]::WriteAllText((Join-Path $preferenceDir "appearance"), "dark`n", $utf8)
 [IO.File]::WriteAllText((Join-Path $preferenceDir "language"), "en`n", $utf8)
 
+$menuDir = Join-Path $root "start-menu"
+New-Item -ItemType Directory -Force -Path $menuDir | Out-Null
+$env:VIEWR_START_MENU_DIR = $menuDir
+$shell = New-Object -ComObject WScript.Shell
+$unrelatedShortcut = $shell.CreateShortcut((Join-Path $menuDir "other.lnk"))
+$unrelatedShortcut.TargetPath = Join-Path $env:SystemRoot "notepad.exe"
+$unrelatedShortcut.Save()
+$pathFile = Join-Path $root "user-path.txt"
+$env:VIEWR_USER_PATH_FILE = $pathFile
+[IO.File]::WriteAllText($pathFile, "C:\keep", $utf8)
+
 $classesBefore = Join-Path $root "classes-before.reg"
 $classesAfter = Join-Path $root "classes-after.reg"
 & reg.exe export "HKCU\Software\Classes" $classesBefore /y
@@ -98,36 +109,81 @@ foreach ($attempt in 1..3) {
 if (-not $publishedInstalled) {
     throw "published v0.7.4 installer did not finish"
 }
-& "$PSScriptRoot\..\install.ps1" -Version 0.7.11 -InstallDir $installDir -NoPath -NoShortcut -LocalRelease $candidateDir
+& "$PSScriptRoot\..\install.ps1" -Version 0.7.11 -InstallDir $installDir -LocalRelease $candidateDir
+
+function Invoke-InstalledViewr([string]$Binary, [string]$Argument) {
+    # viewr is a Windows GUI binary. The call operator does not capture its
+    # stdout. Redirect the handles the same way the installer probes --version.
+    $startInfo = [Diagnostics.ProcessStartInfo]::new()
+    $startInfo.FileName = $Binary
+    $startInfo.Arguments = $Argument
+    $startInfo.WorkingDirectory = Split-Path -Parent $Binary
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::new()
+    $process.StartInfo = $startInfo
+    try {
+        if (-not $process.Start()) { throw "could not start $Binary" }
+        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+        $stderrTask = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit(15000)) {
+            try { $process.Kill() } catch { }
+            $process.WaitForExit()
+            throw "$Argument probe timed out for $Binary"
+        }
+        $stderr = $stderrTask.GetAwaiter().GetResult()
+        $stdout = $stdoutTask.GetAwaiter().GetResult().Trim()
+        if ($process.ExitCode -ne 0) { throw "$Argument probe failed ($($process.ExitCode)): $stderr" }
+        return $stdout
+    }
+    finally {
+        $process.Dispose()
+    }
+}
 
 $installed = Join-Path $installDir "viewr.exe"
-# viewr is a Windows GUI binary. The call operator does not capture its
-# stdout. Redirect the handles the same way the installer probes --version.
-$startInfo = [Diagnostics.ProcessStartInfo]::new()
-$startInfo.FileName = $installed
-$startInfo.Arguments = "--version"
-$startInfo.WorkingDirectory = Split-Path -Parent $installed
-$startInfo.UseShellExecute = $false
-$startInfo.CreateNoWindow = $true
-$startInfo.RedirectStandardOutput = $true
-$startInfo.RedirectStandardError = $true
-$process = [Diagnostics.Process]::new()
-$process.StartInfo = $startInfo
-if (-not $process.Start()) { throw "could not start $installed" }
-$stdoutTask = $process.StandardOutput.ReadToEndAsync()
-$stderrTask = $process.StandardError.ReadToEndAsync()
-if (-not $process.WaitForExit(15000)) { throw "version probe timed out for $installed" }
-$stderr = $stderrTask.GetAwaiter().GetResult()
-$reported = $stdoutTask.GetAwaiter().GetResult().Trim()
-if ($process.ExitCode -ne 0) { throw "version probe failed ($($process.ExitCode)): $stderr" }
+$reported = Invoke-InstalledViewr $installed "--version"
 if ($reported -cne "viewr 0.7.11") {
     throw "installed version was '$reported'"
 }
+$null = Invoke-InstalledViewr $installed "doctor"
 $installedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $installed).Hash
 $candidateHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $candidateBinary).Hash
 if ($installedHash -cne $candidateHash) {
     throw "installed binary does not match the candidate build"
 }
+if ([IO.File]::ReadAllText($pathFile) -cne "C:\keep;$installDir") {
+    throw "isolated PATH was not updated by candidate install"
+}
+if (-not (Test-Path -LiteralPath (Join-Path $menuDir "viewr.lnk") -PathType Leaf)) {
+    throw "candidate install did not create the isolated Start menu shortcut"
+}
+
+# Same-version reinstall keeps PATH deduplicated and the candidate intact.
+& "$PSScriptRoot\..\install.ps1" -Version 0.7.11 -InstallDir $installDir -LocalRelease $candidateDir
+if ([IO.File]::ReadAllText($pathFile) -cne "C:\keep;$installDir") {
+    throw "reinstall duplicated or modified isolated PATH"
+}
+
+# Explicit rollback to verified v0.7.4 restores that release without touching associations.
+& "$PSScriptRoot\..\install.ps1" -Version 0.7.4 -InstallDir $installDir -LocalRelease $published
+$rolledBack = Invoke-InstalledViewr $installed "--version"
+if ($rolledBack -cne "viewr 0.7.4") {
+    throw "rolled-back version was '$rolledBack'"
+}
+
+# Re-update returns cleanly to the workspace candidate.
+& "$PSScriptRoot\..\install.ps1" -Version 0.7.11 -InstallDir $installDir -LocalRelease $candidateDir
+$restored = Invoke-InstalledViewr $installed "--version"
+if ($restored -cne "viewr 0.7.11") {
+    throw "re-updated version was '$restored'"
+}
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $installed).Hash -cne $candidateHash) {
+    throw "re-updated binary does not match the candidate build"
+}
+
 foreach ($name in @("folder-sort", "appearance", "language")) {
     $expected = switch ($name) {
         "folder-sort" { "name`n" }
@@ -147,6 +203,32 @@ if ($leftovers.Count -ne 0) {
     throw "installer staging remains: $($leftovers.Name -join ', ')"
 }
 
+# Uninstall removes the owned directory, PATH entry, and shortcut while keeping preferences and unrelated items.
+& "$PSScriptRoot\..\install.ps1" -Uninstall -InstallDir $installDir
+if (Test-Path -LiteralPath $installDir) {
+    throw "uninstall left the installer-owned directory"
+}
+if ([IO.File]::ReadAllText($pathFile) -cne "C:\keep") {
+    throw "uninstall modified an unrelated PATH entry"
+}
+if (Test-Path -LiteralPath (Join-Path $menuDir "viewr.lnk")) {
+    throw "uninstall left the viewr Start menu shortcut"
+}
+if (-not (Test-Path -LiteralPath (Join-Path $menuDir "other.lnk") -PathType Leaf)) {
+    throw "uninstall removed an unrelated Start menu shortcut"
+}
+foreach ($name in @("folder-sort", "appearance", "language")) {
+    $expected = switch ($name) {
+        "folder-sort" { "name`n" }
+        "appearance" { "dark`n" }
+        "language" { "en`n" }
+    }
+    $actual = [IO.File]::ReadAllText((Join-Path $preferenceDir $name))
+    if ($actual -cne $expected) {
+        throw "uninstall changed preference: $name"
+    }
+}
+
 & reg.exe export "HKCU\Software\Classes" $classesAfter /y
 if ($LASTEXITCODE -ne 0) { throw "could not re-export HKCU\Software\Classes" }
 $beforeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $classesBefore).Hash
@@ -155,4 +237,4 @@ if ($beforeHash -cne $afterHash) {
     throw "HKCU\Software\Classes changed"
 }
 
-Write-Host "updated published v0.7.4 to the candidate; HKCU\Software\Classes unchanged"
+Write-Host "verified Windows update, reinstall, rollback, and uninstall; HKCU\Software\Classes unchanged"

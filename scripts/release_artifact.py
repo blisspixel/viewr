@@ -104,6 +104,12 @@ VERSION_PATTERN = re.compile(
 SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
 TOOLCHAIN_PATTERN = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 README_LINK_PATTERN = re.compile(r"(?<!!)\[[^\]]+\]\(([^)]+)\)")
+REPOSITORY_PATTERN = re.compile(
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}"
+)
+INSTALLER_SCRIPT_NAMES = ("install.ps1", "install.sh")
+DEFAULT_REPOSITORY = "blisspixel/viewr"
+MAX_SIDECAR_BYTES = 256
 
 
 class ReleaseError(ValueError):
@@ -1051,31 +1057,40 @@ def build_release_artifact(
     return archive_path
 
 
+def _verify_sha256_sidecar(asset_path: Path, description: str) -> str:
+    """Verify `<digest>  <filename>\\n` sidecar against an asset file."""
+    _require_regular_file(asset_path, description)
+    asset_path = asset_path.resolve(strict=True)
+    sidecar_path = Path(f"{asset_path}.sha256")
+    _require_regular_file(sidecar_path, f"{description} checksum sidecar")
+    if sidecar_path.stat().st_size > MAX_SIDECAR_BYTES:
+        raise ReleaseError(f"{description} checksum sidecar exceeds size limit")
+    try:
+        sidecar = sidecar_path.read_bytes().decode("ascii")
+    except UnicodeDecodeError as error:
+        raise ReleaseError(f"{description} checksum sidecar must be ASCII") from error
+    match = re.fullmatch(r"([0-9a-f]{64})  ([^/\\\r\n]+)\r?\n", sidecar)
+    if match is None or match.group(2) != asset_path.name:
+        raise ReleaseError(
+            f"{description} checksum sidecar has an invalid format or filename"
+        )
+    actual_digest = sha256_file(asset_path)
+    if not hmac.compare_digest(match.group(1), actual_digest):
+        raise ReleaseError(f"{description} checksum does not match its sidecar")
+    return actual_digest
+
+
 def verify_release_artifact(archive_path: Path) -> dict[str, object]:
     """Verify a sidecar checksum and every member described by the manifest."""
-    archive_path = archive_path.resolve(strict=True)
     _require_regular_file(archive_path, "release archive")
+    archive_path = archive_path.resolve(strict=True)
     if archive_path.suffix != ".zip":
         raise ReleaseError("release archive must use the .zip format")
-    sidecar_path = archive_path.with_suffix(archive_path.suffix + ".sha256")
-    _require_regular_file(sidecar_path, "release checksum sidecar")
-    try:
-        sidecar = sidecar_path.read_text(encoding="ascii")
-    except UnicodeDecodeError as error:
-        raise ReleaseError("release checksum sidecar must be ASCII") from error
-    match = re.fullmatch(r"([0-9a-f]{64})  ([^/\\\r\n]+)\n", sidecar)
-    if match is None or match.group(2) != archive_path.name:
-        raise ReleaseError("release checksum sidecar has an invalid format or filename")
-    actual_digest = sha256_file(archive_path)
-    if not hmac.compare_digest(match.group(1), actual_digest):
-        raise ReleaseError("release archive checksum does not match its sidecar")
+    _verify_sha256_sidecar(archive_path, "release archive")
     return _verify_archive_contract(archive_path, archive_path.name)
 
 
-def verify_release_set(
-    directory: Path, expected_tag: str
-) -> dict[str, dict[str, object]]:
-    """Verify the exact supported-target asset set for one release tag."""
+def _validate_release_tag(expected_tag: str) -> str:
     if (
         not expected_tag.startswith("v")
         or VERSION_PATTERN.fullmatch(expected_tag[1:]) is None
@@ -1083,7 +1098,14 @@ def verify_release_set(
         raise ReleaseError(
             "expected release tag must be v followed by a semantic version"
         )
-    version = expected_tag[1:]
+    return expected_tag[1:]
+
+
+def verify_release_set(
+    directory: Path, expected_tag: str
+) -> dict[str, dict[str, object]]:
+    """Verify the exact supported-target asset set for one release tag."""
+    version = _validate_release_tag(expected_tag)
     try:
         directory = directory.resolve(strict=True)
     except FileNotFoundError as error:
@@ -1118,6 +1140,163 @@ def verify_release_set(
             raise ReleaseError("release set manifest identity mismatch")
         manifests[target] = manifest
     return manifests
+
+
+def verify_published_release_dir(
+    directory: Path, expected_tag: str
+) -> dict[str, dict[str, object]]:
+    """Verify the complete 12-asset published release directory for one tag."""
+    version = _validate_release_tag(expected_tag)
+    try:
+        if _is_reparse_point(directory):
+            raise ReleaseError(
+                "published release path must be a regular non-link directory"
+            )
+        directory = directory.resolve(strict=True)
+    except FileNotFoundError as error:
+        raise ReleaseError(
+            f"missing published release directory: {directory}"
+        ) from error
+    if not directory.is_dir():
+        raise ReleaseError(
+            "published release path must be a regular non-link directory"
+        )
+
+    expected_names = {
+        name
+        for target in SUPPORTED_TARGETS
+        for name in (
+            f"viewr-{version}-{target}.zip",
+            f"viewr-{version}-{target}.zip.sha256",
+        )
+    }
+    for script in INSTALLER_SCRIPT_NAMES:
+        expected_names.add(script)
+        expected_names.add(f"{script}.sha256")
+
+    actual_names: set[str] = set()
+    for entry in directory.iterdir():
+        _require_regular_file(entry, "published release asset")
+        actual_names.add(entry.name)
+    if actual_names != expected_names:
+        missing = sorted(expected_names - actual_names)
+        unexpected = sorted(actual_names - expected_names)
+        raise ReleaseError(
+            f"published release asset set mismatch; missing={missing}, unexpected={unexpected}"
+        )
+
+    for script in INSTALLER_SCRIPT_NAMES:
+        _verify_sha256_sidecar(directory / script, f"installer script {script}")
+
+    manifests: dict[str, dict[str, object]] = {}
+    for target in sorted(SUPPORTED_TARGETS):
+        archive = directory / f"viewr-{version}-{target}.zip"
+        manifest = verify_release_artifact(archive)
+        if manifest.get("version") != version or manifest.get("target") != target:
+            raise ReleaseError("published release manifest identity mismatch")
+        manifests[target] = manifest
+    return manifests
+
+
+def _run_gh_command(arguments: list[str], description: str) -> None:
+    try:
+        completed = subprocess.run(
+            ["gh", *arguments],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    except OSError as error:
+        raise ReleaseError(f"could not run gh for {description}: {error}") from error
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout).strip()
+        raise ReleaseError(f"{description} failed: {detail or completed.returncode}")
+
+
+def verify_published_release(
+    expected_tag: str,
+    repository: str = DEFAULT_REPOSITORY,
+    directory: Path | None = None,
+) -> dict[str, dict[str, object]]:
+    """Verify a published GitHub release's 12 assets, checksums, and provenance."""
+    version = _validate_release_tag(expected_tag)
+    if (
+        REPOSITORY_PATTERN.fullmatch(repository) is None
+        or ".." in repository
+        or repository.endswith(".")
+    ):
+        raise ReleaseError(f"invalid GitHub repository identifier: {repository}")
+    if directory is not None:
+        return verify_published_release_dir(directory, expected_tag)
+
+    _run_gh_command(
+        ["release", "verify", expected_tag, "--repo", repository],
+        f"gh release verify {expected_tag}",
+    )
+    with tempfile.TemporaryDirectory(prefix="viewr-verify-published-") as temporary:
+        destination = Path(temporary).resolve(strict=True)
+        _run_gh_command(
+            [
+                "release",
+                "download",
+                expected_tag,
+                "--repo",
+                repository,
+                "--dir",
+                os.fspath(destination),
+                "--clobber",
+            ],
+            f"gh release download {expected_tag}",
+        )
+        manifests = verify_published_release_dir(destination, expected_tag)
+        signer_workflow = f"{repository}/.github/workflows/release.yml"
+        source_ref = f"refs/tags/{expected_tag}"
+        asset_names = sorted(
+            [
+                *(
+                    name
+                    for target in SUPPORTED_TARGETS
+                    for name in (
+                        f"viewr-{version}-{target}.zip",
+                        f"viewr-{version}-{target}.zip.sha256",
+                    )
+                ),
+                *(
+                    name
+                    for script in INSTALLER_SCRIPT_NAMES
+                    for name in (script, f"{script}.sha256")
+                ),
+            ]
+        )
+        for name in asset_names:
+            asset = destination / name
+            _run_gh_command(
+                [
+                    "release",
+                    "verify-asset",
+                    expected_tag,
+                    os.fspath(asset),
+                    "--repo",
+                    repository,
+                ],
+                f"gh release verify-asset {name}",
+            )
+            _run_gh_command(
+                [
+                    "attestation",
+                    "verify",
+                    os.fspath(asset),
+                    "--repo",
+                    repository,
+                    "--signer-workflow",
+                    signer_workflow,
+                    "--source-ref",
+                    source_ref,
+                    "--deny-self-hosted-runners",
+                ],
+                f"gh attestation verify {name}",
+            )
+        return manifests
 
 
 def _resolve_source_date_epoch(repository_root: Path, explicit: int | None) -> int:
@@ -1165,6 +1344,18 @@ def _argument_parser() -> argparse.ArgumentParser:
     )
     verify_set.add_argument("directory", type=Path)
     verify_set.add_argument("--expected-tag", required=True)
+    verify_published = subparsers.add_parser(
+        "verify-published",
+        help="verify a published 12-asset release, checksums, manifests, and provenance",
+    )
+    verify_published.add_argument("--tag", required=True)
+    verify_published.add_argument("--repo", default=DEFAULT_REPOSITORY)
+    verify_published.add_argument(
+        "--dir",
+        type=Path,
+        default=None,
+        help="verify an already-downloaded local 12-asset directory without online gh provenance checks",
+    )
     return parser
 
 
@@ -1192,9 +1383,18 @@ def main(arguments: list[str] | None = None) -> int:
         elif args.command == "verify":
             verify_release_artifact(args.archive)
             print(f"verified {args.archive}")
-        else:
+        elif args.command == "verify-set":
             verify_release_set(args.directory, args.expected_tag)
             print(f"verified release set {args.directory} for {args.expected_tag}")
+        else:
+            verify_published_release(args.tag, args.repo, args.dir)
+            if args.dir is not None:
+                print(
+                    f"verified local 12-asset release directory {args.dir} for {args.tag} "
+                    "(online provenance not checked)"
+                )
+            else:
+                print(f"verified published release {args.tag} ({args.repo})")
         return 0
     except (OSError, ReleaseError) as error:
         print(f"release-artifact: error: {error}", file=sys.stderr)

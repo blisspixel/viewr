@@ -143,11 +143,31 @@ function Test-OwnedViewrDirectory([string]$Directory) {
 }
 
 function Remove-ViewrInstallDirFromPath([string]$PathValue, [string]$Directory) {
-    $target = $Directory.TrimEnd('\')
-    $segments = @($PathValue -split ';' | Where-Object {
-            -not [string]::IsNullOrWhiteSpace($_) -and $_.TrimEnd('\') -ine $target
+    $target = $Directory.Trim().TrimEnd('\', '/')
+    $segments = @($PathValue -split ';' | ForEach-Object { $_.Trim() } | Where-Object {
+            -not [string]::IsNullOrWhiteSpace($_) -and $_.TrimEnd('\', '/') -ine $target
         })
     return ($segments -join ';')
+}
+
+function Resolve-IsolatedOverridePath([string]$RawPath, [string]$Name, [switch]$Directory) {
+    if (-not [IO.Path]::IsPathRooted($RawPath)) {
+        Stop-Install "$Name must be an absolute path"
+    }
+    $resolved = [IO.Path]::GetFullPath($RawPath)
+    if (Test-Path -LiteralPath $resolved) {
+        $item = Get-Item -LiteralPath $resolved -Force
+        if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            Stop-Install "$Name must not be a link or reparse point"
+        }
+        if ($Directory -and -not $item.PSIsContainer) {
+            Stop-Install "$Name must be a directory"
+        }
+        if (-not $Directory -and $item.PSIsContainer) {
+            Stop-Install "$Name must be a file"
+        }
+    }
+    return $resolved
 }
 
 if ($Uninstall) {
@@ -160,6 +180,7 @@ if ($Uninstall) {
     if (-not $NoPath) {
         $pathFile = $env:VIEWR_USER_PATH_FILE
         if (-not [string]::IsNullOrWhiteSpace($pathFile)) {
+            $pathFile = Resolve-IsolatedOverridePath $pathFile "VIEWR_USER_PATH_FILE"
             $userPath = ""
             if (Test-Path -LiteralPath $pathFile -PathType Leaf) {
                 $userPath = [IO.File]::ReadAllText($pathFile)
@@ -188,6 +209,9 @@ if ($Uninstall) {
         $programs = $env:VIEWR_START_MENU_DIR
         if ([string]::IsNullOrWhiteSpace($programs)) {
             $programs = [Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)
+        }
+        else {
+            $programs = Resolve-IsolatedOverridePath $programs "VIEWR_START_MENU_DIR" -Directory
         }
         $shortcutPath = Join-Path $programs "viewr.lnk"
         if (Test-Path -LiteralPath $shortcutPath -PathType Leaf) {
@@ -546,21 +570,55 @@ try {
     }
 
     if (-not $NoPath) {
-        $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-        $segments = @($userPath -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-        if (-not ($segments | Where-Object { $_.TrimEnd('\') -ieq $InstallDir.TrimEnd('\') })) {
-            $updatedPath = (($segments + $InstallDir) -join ';')
-            [Environment]::SetEnvironmentVariable("Path", $updatedPath, "User")
+        $pathFile = $env:VIEWR_USER_PATH_FILE
+        if (-not [string]::IsNullOrWhiteSpace($pathFile)) {
+            $pathFile = Resolve-IsolatedOverridePath $pathFile "VIEWR_USER_PATH_FILE"
+            $userPath = ""
+            if (Test-Path -LiteralPath $pathFile -PathType Leaf) {
+                $userPath = [IO.File]::ReadAllText($pathFile)
+            }
+            $target = $InstallDir.Trim().TrimEnd('\', '/')
+            $segments = @($userPath -split ';' | ForEach-Object { $_.Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+            if (-not ($segments | Where-Object { $_.TrimEnd('\', '/') -ieq $target })) {
+                $updatedPath = (($segments + $InstallDir) -join ';')
+                [IO.File]::WriteAllText(
+                    $pathFile,
+                    $updatedPath,
+                    [Text.UTF8Encoding]::new($false)
+                )
+            }
         }
-        if (-not (($env:Path -split ';') | Where-Object { $_.TrimEnd('\') -ieq $InstallDir.TrimEnd('\') })) {
-            $env:Path = "$InstallDir;$env:Path"
+        else {
+            $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+            $target = $InstallDir.Trim().TrimEnd('\', '/')
+            $segments = @($userPath -split ';' | ForEach-Object { $_.Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+            if (-not ($segments | Where-Object { $_.TrimEnd('\', '/') -ieq $target })) {
+                $updatedPath = (($segments + $InstallDir) -join ';')
+                [Environment]::SetEnvironmentVariable("Path", $updatedPath, "User")
+            }
+            if (-not (($env:Path -split ';') | Where-Object { $_.Trim().TrimEnd('\', '/') -ieq $target })) {
+                $env:Path = "$InstallDir;$env:Path"
+            }
         }
     }
 
     if (-not $NoShortcut) {
         try {
-            $programs = [Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)
+            $programs = $env:VIEWR_START_MENU_DIR
+            if ([string]::IsNullOrWhiteSpace($programs)) {
+                $programs = [Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)
+            }
+            else {
+                $programs = Resolve-IsolatedOverridePath $programs "VIEWR_START_MENU_DIR" -Directory
+            }
             $shortcutPath = Join-Path $programs "viewr.lnk"
+            if (Test-Path -LiteralPath $shortcutPath) {
+                $existingShortcut = Get-Item -LiteralPath $shortcutPath -Force
+                if ($existingShortcut.PSIsContainer -or
+                    ($existingShortcut.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                    Stop-Install "existing Start menu shortcut path is not a regular file"
+                }
+            }
             $shell = New-Object -ComObject WScript.Shell
             $shortcut = $shell.CreateShortcut($shortcutPath)
             $shortcut.TargetPath = Join-Path $InstallDir "viewr.exe"

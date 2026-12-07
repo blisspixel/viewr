@@ -165,7 +165,7 @@ v1.0.0  Broadly recommended release
 | **v0.5.0** | Format-contract preview | Format breadth without honest page and color contracts misleads users | Multi-page and multi-frame containers expose bounded, identifiable navigation. The format table distinguishes decode, animation, page, metadata, and color behavior. Camera RAW either meets the isolated-worker bar or is explicitly deferred from 1.0. |
 | **v0.6.0** | Integrated product-quality beta | Isolated green checks do not prove the product feels right | Primary first-time, power-user, admin, failure-recovery, and visual-polish paths pass on representative Windows, macOS, and Linux hardware. Startup, navigation, memory, mixed-DPI, multi-monitor, empty, loading, and error states meet budgets with no unresolved high-severity product-quality issue. |
 | **v0.7.0** | Accessibility preview | Implementation can be green while real AT fails | Automated semantic, contrast, keyboard, native Windows UI Automation, and cross-platform build checks pass. Release notes disclose missing Narrator, VoiceOver, Orca, and representative-hardware evidence. A known critical or high-severity defect still blocks publication. |
-| **v0.8.0** | Release-readiness beta | Install and update must be boring before trust theater | The release workflow verifies attestations before a draft is published, and CI installs published v0.7.4 and updates it to the workspace candidate on Linux, Windows, and the portable Apple Silicon command. Uninstall, rollback, an application-bundle install, full file-association acceptance, and an original-M1 receipt remain open. Keep missing representative-hardware and assistive-technology rows visible without claiming acceptance. Unsigned candidates remain acceptable only with an explicit trust boundary. |
+| **v0.8.0** | Release-readiness beta | Install and update must be boring before trust theater | The release workflow verifies attestations before a draft is published, `scripts/release_artifact.py verify-published` repeats the 12-asset provenance and manifest check, and CI installs published v0.7.4, updates to the workspace candidate, verifies `viewr doctor`, reinstalls, rolls back to verified v0.7.4, re-updates, and uninstalls on Linux, Windows, and the portable Apple Silicon command (with Linux opt-in XDG associations and Windows isolated PATH/shortcut lifecycle checks). Application-bundle install, interactive Windows/macOS association acceptance, and an original-M1 receipt remain open. Keep missing representative-hardware and assistive-technology rows visible without claiming acceptance. Unsigned candidates remain acceptable only with an explicit trust boundary. |
 | **v0.9.0** | Publisher-authenticated release candidate | Signing is last because scope must be frozen first | Windows Authenticode-signed delivery; macOS Developer ID-signed, hardened, notarized, and stapled; normal Linux package verified on Wayland and X11. Full security, dependency, fuzz, coverage, performance, privacy, accessibility, packaging, upgrade, rollback, documentation, and hardware matrices pass on the exact candidate. |
 | **v1.0.0** | Broadly recommended release | Not a new feature tranche after v0.9 | Proven v0.9 scope ships. Docs match artifacts. Normal workflows need no developer tools. No known critical or high-severity defect remains. |
 
@@ -188,22 +188,27 @@ claim attached retroactively to the immutable v0.6.0 release.
    the worker completed. Removing a redundant pre-open pathname stat reduced
    six Windows worker runs to 13.48 to 17.56 seconds while retaining the
    no-follow handle, native identity, version, and two header-snapshot checks.
-   Continue repeat runs to determine whether the intermittent late wake recurs.
+   Six additional optimized runs on the same development host on 2026-12-07
+   passed with 18.38 to 23.74 second worker wall times, zero settled idle
+   redraws, and zero late wakes.
 2. Turn clean install, reinstall, explicit update, uninstall, rollback, file
    associations, and artifact provenance into repeatable platform checks. Run
    them against verified release archives and fix any failures. Windows CI now
    injects an activation failure and verifies byte-for-byte restoration of the
-   previous installer-owned directory. Unix installer tests now inject release
-   and command activation failures and verify restoration or a retained backup;
+   previous installer-owned directory, plus isolated PATH and Start menu
+   creation and cleanup. Unix installer tests inject release and command
+   activation failures and verify restoration or a retained backup;
    reinstallation also refuses unexpected files and links in an existing
-   release directory. Uninstall now removes only an installer-owned tree:
-   Unix tests and the Windows smoke check refuse an unexpected file, leave
-   associations untouched, and on Windows remove a disposable PATH entry and a
-   shortcut that opens that installation. CI also installs published v0.7.4 on
-   the portable Apple Silicon command and updates it to the workspace candidate.
-   That job does not accept a file association, an application bundle, or an
-   original M1. Full file-association acceptance, application-bundle install,
-   and provenance beyond the existing release-workflow check remain open.
+   release directory. All three platform update jobs now install published
+   v0.7.4, update to the workspace candidate, verify `viewr doctor`, reinstall
+   the candidate, explicitly roll back to verified v0.7.4, re-update to the
+   candidate, and uninstall while preserving preferences. Linux CI also checks
+   forward and reverse launcher identity migration plus disposable XDG opt-in
+   `xdg-mime` registration for PNG and JPEG. `scripts/release_artifact.py
+   verify-published` makes the full 12-asset checksum, manifest, and GitHub
+   attestation provenance check repeatable locally and in `release.yml`.
+   macOS application-bundle installation, Windows/macOS interactive file-
+   association acceptance, and an original-M1 receipt remain open.
 3. Prepare the v0.8.0 version and release notes before building one exact-commit
    non-publishing candidate. Require green CI, coverage, privacy, and fuzzing;
    verify every archive and the published limits under
@@ -357,7 +362,7 @@ but completed history does not override an open gate here.
 | Format contract | Complete for v0.5 | Released as [v0.5.0](https://github.com/blisspixel/viewr/releases/tag/v0.5.0) from [CI run 32333137825](https://github.com/blisspixel/viewr/actions/runs/32333137825), [fuzz run 32333137800](https://github.com/blisspixel/viewr/actions/runs/32333137800), and [release run 32333672485](https://github.com/blisspixel/viewr/actions/runs/32333672485) on commit `1a1eec1`. Multi-page TIFF and ICO expose bounded identifiable navigation without auto-play. The format table distinguishes decode, animation, page, metadata, and color. Camera RAW is explicitly deferred from 1.0. |
 | Integrated product quality | Shipped through v0.7.11; hardware matrix open | The representative-hardware acceptance evidence was not collected for the published tags. The matrix and candidate-artifact contract remain in [PRODUCT-QUALITY.md](PRODUCT-QUALITY.md). Three platform records, eight performance reports, and an accepted validator result are still needed to claim that evidence. This claim does not gate preview development. |
 | Human accessibility evidence | Automated coverage shipped; manual acceptance open | Automated semantics, contrast, and Windows UI Automation checks cover the preview. Narrator, VoiceOver, and Orca records need a new exact candidate before claiming native assistive-technology acceptance. Their absence does not gate preview publication. |
-| Release readiness | Open for v0.8 | Provenance verification runs before publication, and CI installs published v0.7.4 and updates it to the workspace candidate on Linux, Windows, and the portable Apple Silicon command. The Linux job checks launcher identity. The macOS job checks the portable command, preserved preferences, and the retained v0.7.4 tree. It does not accept a file association or an application bundle, and a macos-latest run is not an original-M1 receipt. Uninstall of an installer-owned tree is covered by the Unix installer tests and the Windows smoke check. Application-bundle install and full file-association acceptance remain open. Keep uncollected manual acceptance rows visible as separate claims. |
+| Release readiness | Ready for v0.8.0 candidate | `scripts/release_artifact.py verify-published` checks all 12 release assets, installer sidecars, archive manifests, and GitHub build attestations locally and in `release.yml`. Linux, Windows, and macOS Apple Silicon CI jobs install published v0.7.4, update to the workspace candidate, verify `viewr doctor`, reinstall, explicitly roll back to verified v0.7.4, re-update, and uninstall while preserving preferences and leaving default associations untouched. Linux CI also checks forward and reverse desktop-ID migration and disposable XDG opt-in PNG/JPEG associations. Windows CI also checks isolated PATH and Start menu shortcut lifecycle. Application-bundle install, interactive Windows/macOS association acceptance, original-M1, representative-hardware, and screen-reader rows remain explicitly open. |
 | Native platform trust | Deferred to v0.9 | Authenticode, Developer ID + notarization, normal Linux package proof. |
 
 The first public pre-1.0 release may remain clearly labeled as unsigned. A broadly

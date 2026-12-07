@@ -191,6 +191,16 @@ measurement surface small and auditable.
 
 ## Current evidence
 
+On this Windows development host on 2026-12-07, six additional optimized
+50,000-image runs built with Rust 1.100.1 and egui 0.38 passed two consecutive
+three-run gates with zero late wakes and zero timeouts. Background worker wall
+times measured 20.21, 22.33, and 19.15 seconds in the first gate and 18.38,
+23.57, and 23.74 seconds in the second gate. Large-folder peak resident set was
+337.86 and 337.47 MiB, slowest sampled navigation was 328.65 and 240.72 ms,
+settled idle redraws on all six large-folder runs were zero, and cache stress
+held four entries at the exact 256.00 MiB budget. These are development-host
+measurements, not candidate-bound release evidence.
+
 On this Windows development host on 2026-09-28, the inner-stage probe measured
 93.84 seconds of summed final-verification work in a passing 50,000-image run;
 the worker's wall time was 23.84 seconds. One repeat hit the 60-second probe

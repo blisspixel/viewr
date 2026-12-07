@@ -435,10 +435,10 @@ Run the installer again to update from a verified release archive.
 {commands}
 The installer contacts only the official GitHub repository after you run it and
 verifies the release checksum and manifest. Those commands download the
-immutable v0.7.11 installer script, not a moving branch. The script installs the
+immutable v0.8.0 installer script, not a moving branch. The script installs the
 newest stable release unless you choose one. On macOS or Linux, put
-VIEWR_VERSION=0.7.11 before sh. On Windows, save the script and run it with
--Version 0.7.11. Run the command again, without a version, to install the
+VIEWR_VERSION=0.8.0 before sh. On Windows, save the script and run it with
+-Version 0.8.0. Run the command again, without a version, to install the
 newest stable release.
 {NO_BACKGROUND}
 
@@ -525,8 +525,8 @@ mod tests {
     fn guidance() -> ReleaseGuidance<'static> {
         ReleaseGuidance {
             releases_url: "https://github.com/blisspixel/viewr/releases",
-            windows_install: "irm https://github.com/blisspixel/viewr/releases/download/v0.7.11/install.ps1 | iex",
-            unix_install: "curl -fsSL https://github.com/blisspixel/viewr/releases/download/v0.7.11/install.sh | sh",
+            windows_install: "irm https://github.com/blisspixel/viewr/releases/download/v0.8.0/install.ps1 | iex",
+            unix_install: "curl -fsSL https://github.com/blisspixel/viewr/releases/download/v0.8.0/install.sh | sh",
         }
     }
 
@@ -802,10 +802,10 @@ mod tests {
         );
         let manual = manual_guidance(guidance());
         assert!(manual.contains("verifies the release checksum and manifest"));
-        assert!(manual.contains("immutable v0.7.11 installer script"));
+        assert!(manual.contains("immutable v0.8.0 installer script"));
         assert!(manual.contains("newest stable release"));
-        assert!(manual.contains("VIEWR_VERSION=0.7.11"));
-        assert!(manual.contains("-Version 0.7.11"));
+        assert!(manual.contains("VIEWR_VERSION=0.8.0"));
+        assert!(manual.contains("-Version 0.8.0"));
         assert!(
             manual.contains("there is no `viewr update --download`")
                 || manual.contains("There is no `viewr update --download`")

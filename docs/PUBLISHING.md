@@ -131,8 +131,9 @@ Four version states must not be conflated:
    currently v0.7.11.
 2. **Workspace version:** the semantic version compiled into `viewr`, used in
    archive names, and recorded in `Cargo.toml` and `Cargo.lock`. It is currently
-   `0.7.11`, the published failed-open patch. The changelog records that work
-   under 0.7.11.
+   `0.8.0`, prepared for the release-readiness beta candidate while `README.md`
+   and `docs/INSTALL.md` stay on the published v0.7.11 installers. The changelog
+   records candidate work under Unreleased until the tag-ready change.
 3. **Candidate identity:** the full commit SHA plus one non-publishing
    `Release artifacts` workflow run. A candidate is not a public release, even
    when its workspace version matches the public version. Never identify it by
@@ -240,6 +241,19 @@ native assistive-technology, native catalog review, the repeated
 file-association acceptance, or the rest of the v0.8 acceptance work.
 This patch is not v0.8.0.
 
+The v0.8.0 preparation advances the workspace version for the release-readiness
+beta. It includes user-run `viewr update`, the expanded three-platform CI
+lifecycle and rollback probes, the repeatable `scripts/release_artifact.py
+verify-published` 12-asset provenance check, failed-open filename readability in
+German, French, and Spanish, `egui 0.38` on `wgpu 30`, the pinned Rust 1.100.1
+toolchain, and the repeated Windows 50,000-file rating probe runs. It requires
+the complete automated gate and one exact candidate. README and INSTALL stay on
+the published v0.7.11 installers until the tag-ready change. Representative
+hardware, native assistive technology, native catalog review, macOS
+application-bundle installation, Windows and macOS interactive file-association
+acceptance, and an original-M1 receipt remain open and are disclosed in
+`docs/releases/v0.8.0.md`.
+
 Application source, dependencies, workflows, packaging, or user-facing behavior
 instructions changed after a candidate run invalidate that candidate and all
 evidence affected by it. Evidence records, actual release dates, public
@@ -275,7 +289,7 @@ production environment.
    validator when the required platform records are available:
 
    ```text
-   python -B scripts/product_quality_evidence.py gate docs/release-evidence/product-quality/v0.7.11
+   python -B scripts/product_quality_evidence.py gate docs/release-evidence/product-quality/v0.8.0
    ```
 
 2. On a feature branch, make the single version transition described in

@@ -37,6 +37,8 @@ Start with the document that matches the task.
 
 - [Roadmap](ROADMAP.md): the current release dashboard, version update points,
   ordered next steps, completed phases, and explicit non-goals.
+- [v0.8.0 release notes](releases/v0.8.0.md): the prepared release-readiness
+  beta notes and explicit preview limits.
 - [v0.7.11 release notes](releases/v0.7.11.md): the failed-open
   patch and its explicit evidence limits.
 - [v0.7.10 release notes](releases/v0.7.10.md): the previous composed-language

@@ -19,10 +19,10 @@ Two rules hold across every phase:
 | Item | State |
 | --- | --- |
 | Published install target | Immutable [v0.7.11](https://github.com/blisspixel/viewr/releases/tag/v0.7.11), the failed-open patch, with its uncollected acceptance rows disclosed |
-| Workspace version | `0.7.11`, the published failed-open patch |
+| Workspace version | `0.8.0`, prepared for the release-readiness beta candidate while public installers stay on v0.7.11 |
 | Source after that tag | The default window keeps the filename readable after a failed open, including in German, French, and Spanish. The rating notice uses the shorter move-to-a-photo sentence when the full sentence does not fit in two lines. The full sentence stays the tooltip and the accessible value. `viewr update` checks the official release page only when the user runs it, and an installer-owned copy installs only after yes. A failed download is a failed install. The changelog records this above the 0.7.11 heading. It is not in the v0.7.11 archives. The window and controls use egui 0.38. wgpu stays on 30 because egui-wgpu 0.38 requires it. Outline checks use skrifa 0.49 because epaint requires that line. That move is not in the v0.7.11 archives |
 | Active milestone | **v0.8.0** release readiness: repeatable install, update, rollback, association, and provenance checks on an exact candidate |
-| Next version update | Advance to v0.8.0 only in a reviewed release-preparation change after its scope and gates are ready |
+| Next version update | Workspace is prepared at `0.8.0`; collect one exact-commit non-publishing candidate before the tag-ready change |
 | Next tag allowed | **v0.8.0** after its release-readiness work and complete automated gate. Uncollected hardware or screen-reader rows stay open |
 | Later tags | Blocked until every earlier minor gate is closed |
 
@@ -326,7 +326,7 @@ catalog, or activity history.
 | Composed-language patch released | `0.7.10` | Candidate commit `344049641d95aa14030466d904c6a7dbcd2821c1`, [candidate run 46725139903](https://github.com/blisspixel/viewr/actions/runs/46725139903), and tag commit `ea04ff3a02ffc12ce441e32ccdbf43d65444873a` | [Release run 46746513189](https://github.com/blisspixel/viewr/actions/runs/46746513189) passed and published twelve immutable assets. Public archives, checksums, manifests, and provenance verified; extracted Linux doctor passed and the measured GLIBC floor is 2.39. Hardware, screen-reader, original-M1, and file-association rows stay open. This is not v0.8.0 |
 | Failed-open patch released | `0.7.11` | Candidate commit `7bb90ee1ba92289d4916ed6ac8e5af7acc2fafe4`, [candidate run 46966947074](https://github.com/blisspixel/viewr/actions/runs/46966947074), and tag commit `ceadb7efbfa2c8244999b1c86f8736a1bf29a227`. Earlier candidate run 46908863197 was invalidated by the pin-project-lite 0.2.19 refresh | [Release run 46988606610](https://github.com/blisspixel/viewr/actions/runs/46988606610) passed and published twelve immutable assets. Public archives, checksums, manifests, and provenance verified; extracted Linux doctor passed and the measured GLIBC floor is 2.39. Hardware, screen-reader, original-M1, and file-association rows stay open. This is not v0.8.0 |
 | Carried acceptance work | `0.8.0` after its version update | Full commit SHA plus one non-publishing candidate run | Collect open hardware and assistive-technology rows on a new candidate; never backfill a published tag |
-| v0.8 release line | `0.8.0` | Reviewed version update and exact candidate run | Begins after the v0.8 scope and gates are ready |
+| v0.8 release line | `0.8.0` | Prepared on `main` for one exact-commit non-publishing candidate run | Verify candidate archives and fixture set before the tag-ready change |
 
 The semantic version is not changed on every development commit. Before a
 milestone evidence cycle starts, it is advanced once to the intended tag so the

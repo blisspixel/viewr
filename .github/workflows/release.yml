@@ -278,22 +278,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          tag="$GITHUB_REF_NAME"
-          dest="${RUNNER_TEMP}/published-release"
-          mkdir -p "$dest"
-          gh release verify "$tag" --repo blisspixel/viewr
-          gh release download "$tag" --repo blisspixel/viewr --dir "$dest" --clobber
-          mapfile -t files < <(find "$dest" -maxdepth 1 -type f -print | sort)
-          if [ "${#files[@]}" -ne 12 ]; then
-            echo "published release did not contain exactly 12 assets" >&2
-            printf '%s\n' "${files[@]}" >&2
-            exit 1
-          fi
-          for asset in "${files[@]}"; do
-            gh release verify-asset "$tag" "$asset" --repo blisspixel/viewr
-            case "$asset" in
-              *.zip)
-                python -B scripts/release_artifact.py verify "$asset"
-                ;;
-            esac
-          done
+          python -B scripts/release_artifact.py verify-published \
+            --tag "$GITHUB_REF_NAME" \
+            --repo blisspixel/viewr

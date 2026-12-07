@@ -5,6 +5,13 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+- Release-readiness verification now covers the full install, reinstall,
+  update, explicit rollback to verified v0.7.4, and uninstall lifecycle on
+  Linux, Windows, and macOS Apple Silicon in CI, including Linux opt-in
+  `xdg-mime` PNG/JPEG registration, isolated Windows PATH and Start menu
+  shortcut lifecycle checks, and the repeatable `scripts/release_artifact.py
+  verify-published` 12-asset provenance verifier. This is not in the published
+  v0.7.11 archives.
 - Source and release builds use the pinned Rust 1.100.1 toolchain. This is not
   in the published v0.7.11 archives.
 - The window and controls use egui 0.38. wgpu stays on 30 because egui-wgpu

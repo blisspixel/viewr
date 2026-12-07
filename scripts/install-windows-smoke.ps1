@@ -8,7 +8,12 @@ Set-StrictMode -Version Latest
 
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
 $installer = Join-Path $repositoryRoot "install.ps1"
-$binaryDirectory = [IO.Path]::GetFullPath((Join-Path $repositoryRoot $BinaryDirectory))
+$binaryDirectory = if ([IO.Path]::IsPathRooted($BinaryDirectory)) {
+    [IO.Path]::GetFullPath($BinaryDirectory)
+}
+else {
+    [IO.Path]::GetFullPath((Join-Path $repositoryRoot $BinaryDirectory))
+}
 $mainBinary = Join-Path $binaryDirectory "viewr.exe"
 $workerBinary = Join-Path $binaryDirectory "viewr-decode.exe"
 foreach ($binary in @($mainBinary, $workerBinary)) {
@@ -208,15 +213,46 @@ try {
         )
     }
 
+    $menu = Join-Path $testRoot "start-menu"
+    [IO.Directory]::CreateDirectory($menu) | Out-Null
+    $env:VIEWR_START_MENU_DIR = $menu
+    $shell = New-Object -ComObject WScript.Shell
+    $otherShortcut = $shell.CreateShortcut((Join-Path $menu "other.lnk"))
+    $otherShortcut.TargetPath = Join-Path $env:SystemRoot "notepad.exe"
+    $otherShortcut.Save()
+    $pathFile = Join-Path $testRoot "user-path.txt"
+    $env:VIEWR_USER_PATH_FILE = $pathFile
+    [IO.File]::WriteAllText(
+        $pathFile,
+        "C:\keep",
+        [Text.UTF8Encoding]::new($false)
+    )
+
     $env:LOCALAPPDATA = $localAppData
-    & $installer -Version $version -InstallDir $installDir -NoPath -NoShortcut
+    & $installer -Version $version -InstallDir $installDir
     $firstMarker = Join-Path $installDir ".viewr-install.json"
     if (-not (Test-Path -LiteralPath $firstMarker -PathType Leaf)) {
         $installedNames = @(Get-ChildItem -LiteralPath $installDir -Force -Recurse |
             ForEach-Object { $_.Name }) -join ", "
         throw "first installation omitted its ownership marker; files: $installedNames"
     }
-    & $installer -Version $version -InstallDir $installDir -NoPath -NoShortcut
+    $pathAfterFirst = [IO.File]::ReadAllText($pathFile)
+    if ($pathAfterFirst -cne "C:\keep;$installDir") {
+        throw "install did not append install dir to isolated PATH: $pathAfterFirst"
+    }
+    $installedShortcutPath = Join-Path $menu "viewr.lnk"
+    if (-not (Test-Path -LiteralPath $installedShortcutPath -PathType Leaf)) {
+        throw "install did not create the Start menu shortcut"
+    }
+    $installedShortcut = $shell.CreateShortcut($installedShortcutPath)
+    if ([IO.Path]::GetFullPath($installedShortcut.TargetPath) -ine [IO.Path]::GetFullPath((Join-Path $installDir "viewr.exe"))) {
+        throw "Start menu shortcut targeted unexpected executable: $($installedShortcut.TargetPath)"
+    }
+    & $installer -Version $version -InstallDir $installDir
+    $pathAfterReinstall = [IO.File]::ReadAllText($pathFile)
+    if ($pathAfterReinstall -cne "C:\keep;$installDir") {
+        throw "reinstall duplicated or modified isolated PATH: $pathAfterReinstall"
+    }
 
     $installedVersion = Get-ViewrVersionLine (Join-Path $installDir "viewr.exe")
     if ($installedVersion -cne "viewr $version") {
@@ -302,24 +338,12 @@ try {
     }
     Remove-Item -LiteralPath $notes -Force
 
-    $menu = Join-Path $testRoot "start-menu"
-    [IO.Directory]::CreateDirectory($menu) | Out-Null
-    $env:VIEWR_START_MENU_DIR = $menu
-    $shell = New-Object -ComObject WScript.Shell
-    $ownedShortcut = $shell.CreateShortcut((Join-Path $menu "viewr.lnk"))
-    $ownedShortcut.TargetPath = Join-Path $installDir "viewr.exe"
-    $ownedShortcut.Save()
-    $otherShortcut = $shell.CreateShortcut((Join-Path $menu "other.lnk"))
-    $otherShortcut.TargetPath = Join-Path $env:SystemRoot "notepad.exe"
-    $otherShortcut.Save()
-    $pathFile = Join-Path $testRoot "user-path.txt"
-    $env:VIEWR_USER_PATH_FILE = $pathFile
+    # Verify trailing-backslash PATH entries are also cleaned up on uninstall.
     [IO.File]::WriteAllText(
         $pathFile,
-        "C:\keep;$installDir\",
+        "C:\keep;$installDir\`n",
         [Text.UTF8Encoding]::new($false)
     )
-
     & $installer -Uninstall -InstallDir $installDir
     if (Test-Path -LiteralPath $installDir) {
         throw "uninstall left the installer-owned directory"

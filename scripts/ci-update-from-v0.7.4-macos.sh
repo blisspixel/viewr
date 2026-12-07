@@ -126,4 +126,28 @@ leftovers=$(find "$VIEWR_INSTALL_ROOT" \( -name '.installing-*' -o -name '.backu
 associations=$(find "$HOME" "$VIEWR_INSTALL_ROOT" \( -name '*.desktop' -o -name '*.app' \) -print)
 [ -z "$associations" ]
 
-printf '%s\n' "updated published v0.7.4 to the candidate on Apple Silicon; preferences unchanged"
+"$VIEWR_BIN_DIR/viewr" doctor >/dev/null
+
+# Same-version reinstall stays idempotent.
+VIEWR_VERSION=0.7.11 VIEWR_LOCAL_RELEASE="$candidate_dir" sh "$repo/install.sh"
+[ "$(readlink "$VIEWR_BIN_DIR/viewr")" = "$installed_release" ]
+
+# Explicit rollback to verified v0.7.4 restores the prior command cleanly.
+VIEWR_VERSION=0.7.4 VIEWR_LOCAL_RELEASE="$published" sh "$repo/install.sh"
+[ "$(readlink "$VIEWR_BIN_DIR/viewr")" = "$published_release" ]
+[ "$("$VIEWR_BIN_DIR/viewr" --version)" = "viewr 0.7.4" ]
+
+# Re-update returns cleanly to the workspace candidate.
+VIEWR_VERSION=0.7.11 VIEWR_LOCAL_RELEASE="$candidate_dir" sh "$repo/install.sh"
+[ "$(readlink "$VIEWR_BIN_DIR/viewr")" = "$installed_release" ]
+[ "$(file_sha256 "$installed_release")" = "$candidate_hash" ]
+
+# Uninstall removes the owned tree and command symlink while preserving preferences.
+sh "$repo/install.sh" uninstall
+[ ! -e "$VIEWR_INSTALL_ROOT" ]
+[ ! -e "$VIEWR_BIN_DIR/viewr" ] && [ ! -L "$VIEWR_BIN_DIR/viewr" ]
+[ "$(cat "$preference_dir/folder-sort")" = "name" ]
+[ "$(cat "$preference_dir/appearance")" = "dark" ]
+[ "$(cat "$preference_dir/language")" = "en" ]
+
+printf '%s\n' "verified macOS Apple Silicon update, reinstall, rollback, and uninstall; preferences unchanged"

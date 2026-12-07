@@ -154,11 +154,19 @@ The update jobs install the attested published v0.7.4 archive with that
 release's installer, then install the workspace candidate. Linux and macOS pass
 `VIEWR_VERSION=0.7.4` because the published installer otherwise selects the
 latest stable release. Windows passes `-Version 0.7.4` and retries only a
-transient release lookup. The macOS job checks the portable Apple Silicon
-command, preserved preferences, and the retained v0.7.4 tree. The sandbox must
-not gain a desktop entry or an application bundle. Launch Services lives
-outside that sandbox, so this is not file-association acceptance, and the
-hosted runner is not an original-M1 receipt.
+transient release lookup. All three jobs verify the installed candidate's
+binary hash and `viewr doctor`, exercise a same-version reinstall, roll back
+explicitly to the verified v0.7.4 archive, re-update to the candidate, and
+run explicit uninstall while preserving saved preferences. The Linux job also
+checks launcher identity migration in both directions and opt-in `xdg-mime`
+registration for PNG and JPEG inside its disposable XDG sandbox while leaving
+associations untouched on uninstall. The Windows job exercises isolated PATH
+and Start Menu shortcut creation and removal while proving
+`HKCU\Software\Classes` stays unchanged. The macOS job checks the portable
+Apple Silicon command, preserved preferences, and the retained v0.7.4 tree.
+The sandbox must not gain a desktop entry or an application bundle. Launch
+Services lives outside that sandbox, so this is not file-association
+acceptance, and the hosted runner is not an original-M1 receipt.
 
 ## 3. Build the exact target
 
@@ -197,6 +205,17 @@ the sidecar before extraction, then verify GitHub provenance when GitHub CLI 2.4
 or newer is available. Older `gh` builds have neither `release verify` nor
 `attestation`; on those hosts the sidecar and the archive's internal per-file
 manifest are the integrity evidence:
+
+```text
+python -B scripts/release_artifact.py verify-published --tag <tag> --repo blisspixel/viewr
+```
+
+That single command runs `gh release verify`, downloads all 12 published assets
+into a temporary directory, checks the exact 12-asset set, verifies the
+SHA-256 sidecars of `install.ps1` and `install.sh`, runs `release_artifact.py`
+verification on every archive, and checks both `gh release verify-asset` and
+`gh attestation verify` against `release.yml@refs/tags/<tag>` with
+`--deny-self-hosted-runners` on every asset. Individual fallback commands stay:
 
 ```text
 gh release verify <tag> --repo blisspixel/viewr

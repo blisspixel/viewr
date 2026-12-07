@@ -706,12 +706,9 @@ class ReleaseArtifactTests(unittest.TestCase):
         )
         self.assertIn("name: Verify the published release", workflow)
         self.assertLess(undraft, workflow.index("name: Verify the published release"))
-        self.assertIn('gh release verify "$tag" --repo blisspixel/viewr', workflow)
-        self.assertIn(
-            'gh release verify-asset "$tag" "$asset" --repo blisspixel/viewr',
-            workflow,
-        )
-        self.assertIn("scripts/release_artifact.py verify", workflow)
+        self.assertIn("scripts/release_artifact.py verify-published", workflow)
+        self.assertIn('--tag "$GITHUB_REF_NAME"', workflow)
+        self.assertIn("--repo blisspixel/viewr", workflow)
 
     def test_public_and_compiled_installers_use_immutable_release_assets(
         self,
@@ -769,22 +766,30 @@ class ReleaseArtifactTests(unittest.TestCase):
         self.assertEqual(linux.count("gh release download v0.7.4"), 1)
         self.assertEqual(linux.count("viewr-0.7.4-x86_64-unknown-linux-gnu.zip"), 3)
         self.assertEqual(linux.count("viewr-0.7.11-x86_64-unknown-linux-gnu.zip"), 1)
-        self.assertEqual(linux.count("VIEWR_VERSION=0.7.4"), 1)
-        self.assertEqual(linux.count("VIEWR_VERSION=0.7.11"), 1)
+        self.assertEqual(linux.count("VIEWR_VERSION=0.7.4"), 2)
+        self.assertEqual(linux.count("VIEWR_VERSION=0.7.11"), 3)
         self.assertLess(
             linux.index("VIEWR_VERSION=0.7.4"),
             linux.index("VIEWR_VERSION=0.7.11"),
         )
         self.assertEqual(linux.count("releases/v0.7.4/viewr"), 1)
-        self.assertEqual(linux.count("releases/v0.7.11/viewr"), 3)
+        self.assertEqual(linux.count("releases/v0.7.11/viewr"), 5)
         self.assertLess(
             linux.index("releases/v0.7.4/viewr"),
             linux.index("releases/v0.7.11/viewr"),
         )
-        self.assertEqual(linux.count('"viewr 0.7.4"'), 2)
+        self.assertEqual(linux.count('"viewr 0.7.4"'), 3)
         self.assertIn('"viewr 0.7.11"', linux)
         self.assertLess(linux.index('"viewr 0.7.4"'), linux.index('"viewr 0.7.11"'))
         self.assertEqual(linux.count("--source-ref refs/tags/v0.7.4"), 2)
+        self.assertIn('"$VIEWR_BIN_DIR/viewr" doctor', linux)
+        self.assertIn(
+            "xdg-mime default io.github.blisspixel.viewr.desktop image/png", linux
+        )
+        self.assertIn(
+            "xdg-mime default io.github.blisspixel.viewr.desktop image/jpeg", linux
+        )
+        self.assertIn('sh "$repo/install.sh" uninstall', linux)
 
         macos = (PROJECT_ROOT / "scripts" / "ci-update-from-v0.7.4-macos.sh").read_text(
             encoding="utf-8"
@@ -795,20 +800,22 @@ class ReleaseArtifactTests(unittest.TestCase):
         self.assertNotIn("x86_64-apple-darwin", macos)
         self.assertNotIn("xdg-mime", macos)
         self.assertNotIn("image/png", macos)
-        self.assertEqual(macos.count("VIEWR_VERSION=0.7.4"), 1)
-        self.assertEqual(macos.count("VIEWR_VERSION=0.7.11"), 1)
+        self.assertEqual(macos.count("VIEWR_VERSION=0.7.4"), 2)
+        self.assertEqual(macos.count("VIEWR_VERSION=0.7.11"), 3)
         self.assertLess(
             macos.index("VIEWR_VERSION=0.7.4"),
             macos.index("VIEWR_VERSION=0.7.11"),
         )
         self.assertEqual(macos.count("releases/v0.7.4/viewr"), 1)
         self.assertEqual(macos.count("releases/v0.7.11/viewr"), 1)
-        self.assertEqual(macos.count('"viewr 0.7.4"'), 2)
+        self.assertEqual(macos.count('"viewr 0.7.4"'), 3)
         self.assertIn('"viewr 0.7.11"', macos)
         self.assertLess(macos.index('"viewr 0.7.4"'), macos.index('"viewr 0.7.11"'))
         self.assertEqual(macos.count("--source-ref refs/tags/v0.7.4"), 2)
         self.assertIn("Application Support/viewr", macos)
         self.assertIn("this update check runs on Apple Silicon", macos)
+        self.assertIn('"$VIEWR_BIN_DIR/viewr" doctor', macos)
+        self.assertIn('sh "$repo/install.sh" uninstall', macos)
 
         self.assertEqual(windows.count("gh release download v0.7.4"), 1)
         self.assertEqual(
@@ -819,11 +826,13 @@ class ReleaseArtifactTests(unittest.TestCase):
             windows.count("viewr-0.7.11-x86_64-pc-windows-msvc.zip"),
             1,
         )
-        self.assertEqual(windows.count("-Version 0.7.4"), 1)
-        self.assertEqual(windows.count("-Version 0.7.11"), 1)
+        self.assertEqual(windows.count("-Version 0.7.4"), 2)
+        self.assertEqual(windows.count("-Version 0.7.11"), 3)
         self.assertIn('"viewr 0.7.11"', windows)
-        self.assertNotIn('"viewr 0.7.4"', windows)
+        self.assertIn('"viewr 0.7.4"', windows)
         self.assertEqual(windows.count("--source-ref refs/tags/v0.7.4"), 2)
+        self.assertIn('Invoke-InstalledViewr $installed "doctor"', windows)
+        self.assertIn("-Uninstall -InstallDir $installDir", windows)
 
     def test_windows_update_retries_only_a_transient_release_lookup(self) -> None:
         windows = (PROJECT_ROOT / "scripts" / "ci-update-from-v0.7.4.ps1").read_text(
@@ -832,7 +841,7 @@ class ReleaseArtifactTests(unittest.TestCase):
         resolve = "could not resolve the selected official GitHub release"
         self.assertEqual(windows.count(resolve), 1)
         self.assertEqual(windows.count("foreach ($attempt in 1..3)"), 1)
-        self.assertEqual(windows.count("-Version 0.7.4"), 1)
+        self.assertEqual(windows.count("-Version 0.7.4"), 2)
         self.assertIn(
             "if (-not $message.Contains($resolveFailure) -or $attempt -eq 3)",
             windows,
@@ -848,9 +857,9 @@ class ReleaseArtifactTests(unittest.TestCase):
         self.assertEqual(
             windows.count(
                 '& "$PSScriptRoot\\..\\install.ps1" -Version 0.7.11 '
-                "-InstallDir $installDir -NoPath -NoShortcut -LocalRelease $candidateDir"
+                "-InstallDir $installDir -LocalRelease $candidateDir"
             ),
-            1,
+            3,
         )
 
     def test_linux_update_mime_probe_keeps_an_existing_png_default(self) -> None:
@@ -1155,6 +1164,151 @@ class ReleaseArtifactTests(unittest.TestCase):
         wrong_archive.write_bytes(b"not a zip")
         with self.assertRaisesRegex(release_artifact.ReleaseError, r"\.zip format"):
             release_artifact.verify_release_artifact(wrong_archive)
+
+    def _populate_published_release_dir(self, directory: Path) -> None:
+        directory.mkdir(parents=True, exist_ok=True)
+        for target in sorted(release_artifact.SUPPORTED_TARGETS):
+            archive = self.build(target)
+            sidecar = Path(f"{archive}.sha256")
+            shutil.copy2(archive, directory / archive.name)
+            shutil.copy2(sidecar, directory / sidecar.name)
+        for script in release_artifact.INSTALLER_SCRIPT_NAMES:
+            payload = f"# {script}\n".encode()
+            script_path = directory / script
+            script_path.write_bytes(payload)
+            digest = hashlib.sha256(payload).hexdigest()
+            (directory / f"{script}.sha256").write_text(
+                f"{digest}  {script}\n", encoding="ascii"
+            )
+
+    def test_verify_published_release_dir_checks_exact_twelve_assets_and_installers(
+        self,
+    ) -> None:
+        published = self.repository / "published"
+        self._populate_published_release_dir(published)
+
+        manifests = release_artifact.verify_published_release_dir(
+            published, f"v{TEST_WORKSPACE_VERSION}"
+        )
+        self.assertEqual(set(manifests), release_artifact.SUPPORTED_TARGETS)
+        self.assertEqual(
+            release_artifact.main(
+                [
+                    "verify-published",
+                    "--tag",
+                    f"v{TEST_WORKSPACE_VERSION}",
+                    "--dir",
+                    str(published),
+                ]
+            ),
+            0,
+        )
+
+        # Tampered installer script fails sidecar verification.
+        (published / "install.sh").write_bytes(b"# tampered\n")
+        with self.assertRaisesRegex(release_artifact.ReleaseError, "does not match"):
+            release_artifact.verify_published_release_dir(
+                published, f"v{TEST_WORKSPACE_VERSION}"
+            )
+
+        # Restoring installer and adding an extra asset fails the exact-12 set check.
+        self._populate_published_release_dir(published)
+        extra = published / "extra.txt"
+        extra.write_text("unexpected\n", encoding="utf-8")
+        with self.assertRaisesRegex(
+            release_artifact.ReleaseError, "published release asset set mismatch"
+        ):
+            release_artifact.verify_published_release_dir(
+                published, f"v{TEST_WORKSPACE_VERSION}"
+            )
+        extra.unlink()
+
+        with self.assertRaisesRegex(
+            release_artifact.ReleaseError, "missing published release directory"
+        ):
+            release_artifact.verify_published_release_dir(
+                self.repository / "missing", f"v{TEST_WORKSPACE_VERSION}"
+            )
+
+    def test_verify_published_release_invokes_gh_release_and_attestation_checks(
+        self,
+    ) -> None:
+        calls: list[list[str]] = []
+
+        def fake_run(
+            argv: list[str], **_kwargs: object
+        ) -> subprocess.CompletedProcess[str]:
+            calls.append(argv)
+            if argv[:3] == ["gh", "release", "download"]:
+                dest = Path(argv[argv.index("--dir") + 1])
+                self._populate_published_release_dir(dest)
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+        with mock.patch("subprocess.run", side_effect=fake_run):
+            manifests = release_artifact.verify_published_release(
+                f"v{TEST_WORKSPACE_VERSION}", "blisspixel/viewr"
+            )
+
+        self.assertEqual(set(manifests), release_artifact.SUPPORTED_TARGETS)
+        self.assertEqual(
+            calls[0],
+            [
+                "gh",
+                "release",
+                "verify",
+                f"v{TEST_WORKSPACE_VERSION}",
+                "--repo",
+                "blisspixel/viewr",
+            ],
+        )
+        verify_asset_calls = [
+            c for c in calls if c[:3] == ["gh", "release", "verify-asset"]
+        ]
+        attestation_calls = [
+            c for c in calls if c[:3] == ["gh", "attestation", "verify"]
+        ]
+        self.assertEqual(len(verify_asset_calls), 12)
+        self.assertEqual(len(attestation_calls), 12)
+        for call in attestation_calls:
+            self.assertIn("--deny-self-hosted-runners", call)
+            self.assertIn(f"refs/tags/v{TEST_WORKSPACE_VERSION}", call)
+            self.assertIn("blisspixel/viewr/.github/workflows/release.yml", call)
+
+        # Oversized sidecar must be rejected before unbounded reads.
+        oversized_dir = self.repository / "published-oversized"
+        self._populate_published_release_dir(oversized_dir)
+        sidecar_path = oversized_dir / "install.sh.sha256"
+        sidecar_path.write_bytes(b"a" * (release_artifact.MAX_SIDECAR_BYTES + 1))
+        with self.assertRaisesRegex(
+            release_artifact.ReleaseError, "exceeds size limit"
+        ):
+            release_artifact.verify_published_release_dir(
+                oversized_dir, f"v{TEST_WORKSPACE_VERSION}"
+            )
+
+        for bad_repo in ("not a repo", "../evil", "owner/..", "-owner/repo", "./."):
+            with (
+                self.subTest(bad_repo=bad_repo),
+                self.assertRaisesRegex(
+                    release_artifact.ReleaseError, "invalid GitHub repository"
+                ),
+            ):
+                release_artifact.verify_published_release(
+                    f"v{TEST_WORKSPACE_VERSION}", bad_repo
+                )
+
+        def failing_run(
+            argv: list[str], **_kwargs: object
+        ) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(argv, 1, stdout="", stderr="gh failed")
+
+        with (
+            mock.patch("subprocess.run", side_effect=failing_run),
+            self.assertRaisesRegex(release_artifact.ReleaseError, "gh failed"),
+        ):
+            release_artifact.verify_published_release(
+                f"v{TEST_WORKSPACE_VERSION}", "blisspixel/viewr"
+            )
 
 
 if __name__ == "__main__":

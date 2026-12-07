@@ -17,11 +17,11 @@ attempts=3
 attempt_seconds=240
 term_grace_seconds=20
 
-RUST_VERSION=1.99.1
-RUST_DIST_DATE=2026-10-15
+RUST_VERSION=1.100.1
+RUST_DIST_DATE=2026-11-27
 RUST_TARBALL="rust-${RUST_VERSION}-x86_64-unknown-linux-gnu.tar.xz"
 RUST_URL="https://static.rust-lang.org/dist/${RUST_DIST_DATE}/${RUST_TARBALL}"
-RUST_SHA256=231fcae47ee950621374725b5fc3b5441d2fbda2955ac45dd7dc816d8876cfe7
+RUST_SHA256=cf0d1dc00dbccc0bc63ec0bdb3da8bafe3e969cb3fbfa36dc5e6205467a50fea
 
 # The published repo file can redirect to itself. The ostree repo and its
 # signing key still answer, so add the remote from those when the file does

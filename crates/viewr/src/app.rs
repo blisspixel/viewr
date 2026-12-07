@@ -1826,8 +1826,7 @@ impl App {
         let catalog = self
             .playlist
             .as_ref()
-            .map(|playlist| playlist.files.iter().cloned().collect::<HashSet<_>>())
-            .unwrap_or_default();
+            .map_or_default(|playlist| playlist.files.iter().cloned().collect::<HashSet<_>>());
         let unrestored = self
             .last_trashed
             .iter()
@@ -3031,8 +3030,7 @@ impl App {
                 .session
                 .selected_path
                 .as_deref()
-                .map(crate::prefetch::privacy_safe_file_name)
-                .unwrap_or_default();
+                .map_or_default(crate::prefetch::privacy_safe_file_name);
             self.show_status_toast(rating_key_refusal_message(self.language, refusal, &name));
             return;
         }
@@ -7396,8 +7394,7 @@ impl App {
         } else {
             let text = current
                 .and_then(suggested_save_path)
-                .map(|path| path.display().to_string())
-                .unwrap_or_default();
+                .map_or_default(|path| path.display().to_string());
             (text, None)
         }
     }
@@ -7974,17 +7971,13 @@ impl App {
         let Some(current_path) = self.current_loaded_path() else {
             return false;
         };
-        if probe.last_presented_path.as_deref() != Some(current_path)
+        !(probe.last_presented_path.as_deref() != Some(current_path)
             || probe.navigation_target.is_some()
             || self.session.receiver.is_some()
             || self.preview_job.is_some()
             || self.auxiliary_job.is_some()
             || self.crop_job.is_some()
-            || self.folder_scan_job.is_some()
-        {
-            return false;
-        }
-        true
+            || self.folder_scan_job.is_some())
     }
 
     fn performance_probe_is_settled(&self) -> bool {

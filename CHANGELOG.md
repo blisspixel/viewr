@@ -5,6 +5,8 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+- Source and release builds use the pinned Rust 1.100.1 toolchain. This is not
+  in the published v0.7.11 archives.
 - The window and controls use egui 0.38. wgpu stays on 30 because egui-wgpu
   0.38 requires it. Outline checks use skrifa 0.49 because epaint requires
   that line. This is not in the published v0.7.11 archives.

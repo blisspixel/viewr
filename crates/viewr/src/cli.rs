@@ -293,7 +293,6 @@ Try `viewr help` for usage, or `viewr open <path>` for a path."
 }
 
 /// Run a CLI subcommand. Returns a process exit code.
-#[must_use]
 pub fn run(inv: Invocation) -> ExitCode {
     let stdout = io::stdout();
     let stderr = io::stderr();
@@ -1212,8 +1211,7 @@ fn bench_one_path(
     print_bench_row(
         &path
             .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default(),
+            .map_or_default(|s| s.to_string_lossy().into_owned()),
         pixels,
         &times,
         stdout,

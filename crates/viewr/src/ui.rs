@@ -3810,8 +3810,10 @@ fn render_platform_file_association_steps(
     ui: &mut egui::Ui,
     colors: ChromeColors,
     language: Language,
-    _close_clicked: &mut bool,
+    close_clicked: &mut bool,
 ) {
+    #[cfg(not(target_os = "windows"))]
+    let _ = close_clicked;
     #[cfg(target_os = "windows")]
     {
         ui.label(
@@ -3834,7 +3836,7 @@ fn render_platform_file_association_steps(
         {
             ui.ctx()
                 .open_url(egui::OpenUrl::same_tab("ms-settings:defaultapps"));
-            *_close_clicked = true;
+            *close_clicked = true;
         }
     }
     #[cfg(target_os = "linux")]
@@ -11907,8 +11909,7 @@ mod tests {
         let mut pending = nodes
             .iter()
             .find(|(id, _)| *id == root)
-            .map(|(_, node)| node.children().to_vec())
-            .unwrap_or_default();
+            .map_or_default(|(_, node)| node.children().to_vec());
         let mut seen = Vec::new();
         while let Some(id) = pending.pop() {
             if seen.contains(&id) {

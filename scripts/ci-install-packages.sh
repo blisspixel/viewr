@@ -34,6 +34,10 @@ apt_get() {
 }
 
 run_attempt() {
+  sudo env DEBIAN_FRONTEND=noninteractive \
+    NEEDRESTART_SUSPEND=1 \
+    NEEDRESTART_MODE=l \
+    dpkg --configure -a
   apt_get update
   apt_get install -y "$@"
 }

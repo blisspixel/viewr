@@ -427,7 +427,7 @@ fn load_from_path(path: Option<&Path>) -> Load {
 }
 
 fn load_from(path: &Path) -> Load {
-    let file = match crate::fs::open_file_no_atime(path) {
+    let file = match crate::fs::open_regular_file_no_follow(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Load::Missing,
         Err(_) => return Load::Recovered(Recovery::Unreadable),
@@ -461,6 +461,8 @@ fn load_from(path: &Path) -> Load {
 fn save_to(path: &Path, preference: Preference) -> Result<(), SaveError> {
     let parent = path.parent().ok_or(SaveError::ConfigurationUnavailable)?;
     fs::create_dir_all(parent).map_err(|_| SaveError::DirectoryUnavailable)?;
+    let directory =
+        crate::fs::DirectorySource::open(parent).map_err(|_| SaveError::DirectoryUnavailable)?;
     let mut temporary =
         tempfile::NamedTempFile::new_in(parent).map_err(|_| SaveError::TemporaryFileUnavailable)?;
     temporary
@@ -470,6 +472,9 @@ fn save_to(path: &Path, preference: Preference) -> Result<(), SaveError> {
         .as_file()
         .sync_all()
         .map_err(|_| SaveError::SyncFailed)?;
+    if !directory.matches_path(parent) {
+        return Err(SaveError::ReplaceFailed);
+    }
     temporary
         .persist(path)
         .map_err(|_| SaveError::ReplaceFailed)?;
@@ -477,41 +482,7 @@ fn save_to(path: &Path, preference: Preference) -> Result<(), SaveError> {
 }
 
 fn preference_path() -> Option<PathBuf> {
-    #[cfg(target_os = "windows")]
-    {
-        return std::env::var_os("APPDATA")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .map(|path| path.join("viewr").join("language"));
-    }
-    #[cfg(target_os = "macos")]
-    {
-        return std::env::var_os("HOME")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .map(|path| {
-                path.join("Library")
-                    .join("Application Support")
-                    .join("viewr")
-                    .join("language")
-            });
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        if let Some(path) = std::env::var_os("XDG_CONFIG_HOME")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-        {
-            return Some(path.join("viewr").join("language"));
-        }
-        return std::env::var_os("HOME")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .map(|path| path.join(".config").join("viewr").join("language"));
-    }
-    #[allow(unreachable_code)]
-    None
+    crate::fs::config_file_path("language")
 }
 
 struct Message {
@@ -748,9 +719,9 @@ const MESSAGES: &[Message] = &[
     },
     Message {
         english: "Copies the image on screen, including unsaved rotation, flips, crop, and Spot Heal.",
-        spanish: "Copia la imagen en pantalla, incluidos el giro, los volteos, el recorte y Spot Heal que aún no se han guardado.",
-        french: "Copie l'image à l'écran, y compris la rotation, les retournements, le recadrage et Spot Heal non enregistrés.",
-        german: "Kopiert das Bild auf dem Bildschirm, einschließlich nicht gespeicherter Drehung, Spiegelungen, Zuschnitt und Spot Heal.",
+        spanish: "Copia la imagen en pantalla, incluidos el giro, los volteos, el recorte y la corrección puntual que aún no se han guardado.",
+        french: "Copie l’image à l’écran, y compris la rotation, les retournements, le recadrage et la correction ponctuelle non enregistrés.",
+        german: "Kopiert das Bild auf dem Bildschirm, einschließlich nicht gespeicherter Drehung, Spiegelungen, Zuschnitt und Bereichsreparatur.",
     },
     Message {
         english: "Copied image.",
@@ -1298,7 +1269,7 @@ const MESSAGES: &[Message] = &[
         english: "Moving {files} to Trash...",
         spanish: "Moviendo {files} a la papelera...",
         french: "Mise à la corbeille de {files}...",
-        german: "{files} werden in den Papierkorb verschoben...",
+        german: "Verschieben von {files} in den Papierkorb...",
     },
     Message {
         english: "Finishing move to Trash for {files} before closing...",
@@ -1310,7 +1281,7 @@ const MESSAGES: &[Message] = &[
         english: "Permanently deleting {files}...",
         spanish: "Eliminando permanentemente {files}...",
         french: "Suppression définitive de {files}...",
-        german: "{files} werden endgültig gelöscht...",
+        german: "Endgültiges Löschen von {files}...",
     },
     Message {
         english: "Finishing permanent delete for {files} before closing...",
@@ -1322,7 +1293,7 @@ const MESSAGES: &[Message] = &[
         english: "Restoring {files} from Trash...",
         spanish: "Restaurando {files} desde la papelera...",
         french: "Restauration de {files} depuis la corbeille...",
-        german: "{files} werden aus dem Papierkorb wiederhergestellt...",
+        german: "Wiederherstellung von {files} aus dem Papierkorb...",
     },
     Message {
         english: "Finishing Trash restore for {files} before closing...",
@@ -1518,8 +1489,8 @@ const MESSAGES: &[Message] = &[
     },
     Message {
         english: "Restored {files}",
-        spanish: "Se restauraron {files}",
-        french: "{files} restauré(s)",
+        spanish: "Restaurado: {files}",
+        french: "Restauré : {files}",
         german: "{files} wiederhergestellt",
     },
     Message {
@@ -1548,9 +1519,9 @@ const MESSAGES: &[Message] = &[
     },
     Message {
         english: "{files} can retry with U",
-        spanish: "{files} se pueden reintentar con U",
-        french: "{files} peuvent être réessayés avec U",
-        german: "{files} können mit U erneut versucht werden",
+        spanish: "Reintento con U disponible para {files}",
+        french: "Nouvelle tentative avec U possible pour {files}",
+        german: "Erneuter Versuch mit U für {files} möglich",
     },
     Message {
         english: "{files} needs the blocking condition resolved, then U can retry",
@@ -1592,7 +1563,7 @@ const MESSAGES: &[Message] = &[
     Message {
         english: "Wait for {work} to finish {action}",
         spanish: "Espere a que {work} termine {action}",
-        french: "Attendez la fin de {work} {action}",
+        french: "Attendez que {work} se termine {action}",
         german: "Warten Sie, bis {work} abgeschlossen ist, {action}",
     },
     Message {
@@ -1713,7 +1684,7 @@ const MESSAGES: &[Message] = &[
         english: "before redoing an edit",
         spanish: "antes de rehacer una edición",
         french: "avant de rétablir une modification",
-        german: "bevor Sie eine Bearbeitung wiederherstellen",
+        german: "bevor Sie eine Bearbeitung wiederholen",
     },
     Message {
         english: "before refreshing the heal source",
@@ -2471,7 +2442,7 @@ const MESSAGES: &[Message] = &[
         english: "Close panel (I)",
         spanish: "Cerrar panel (I)",
         french: "Fermer le panneau (I)",
-        german: "Bedienfeld schließen (I)",
+        german: "Bereich schließen (I)",
     },
     Message {
         english: "Color · {profile}",
@@ -2728,20 +2699,20 @@ const MESSAGES: &[Message] = &[
     Message {
         english: "Previous frame",
         spanish: "Fotograma anterior",
-        french: "Image précédente",
-        german: "Vorheriges Bild",
+        french: "Trame précédente",
+        german: "Vorheriges Einzelbild",
     },
     Message {
         english: "Next frame",
         spanish: "Fotograma siguiente",
-        french: "Image suivante",
-        german: "Nächstes Bild",
+        french: "Trame suivante",
+        german: "Nächstes Einzelbild",
     },
     Message {
         english: "Frame {current} of {total}",
         spanish: "Fotograma {current} de {total}",
-        french: "Image {current} sur {total}",
-        german: "Bild {current} von {total}",
+        french: "Trame {current} sur {total}",
+        german: "Einzelbild {current} von {total}",
     },
     Message {
         english: "Page",
@@ -2754,18 +2725,6 @@ const MESSAGES: &[Message] = &[
         spanish: "Icono",
         french: "Icône",
         german: "Symbol",
-    },
-    Message {
-        english: "Previous {noun}",
-        spanish: "{noun} anterior",
-        french: "{noun} précédent",
-        german: "Vorherige {noun}",
-    },
-    Message {
-        english: "Next {noun}",
-        spanish: "{noun} siguiente",
-        french: "{noun} suivant",
-        german: "Nächste {noun}",
     },
     Message {
         english: "Previous Page",
@@ -2806,14 +2765,14 @@ const MESSAGES: &[Message] = &[
     Message {
         english: "Previous Frame",
         spanish: "Fotograma anterior",
-        french: "Image précédente",
-        german: "Vorheriges Bild",
+        french: "Trame précédente",
+        german: "Vorheriges Einzelbild",
     },
     Message {
         english: "Next Frame",
         spanish: "Fotograma siguiente",
-        french: "Image suivante",
-        german: "Nächstes Bild",
+        french: "Trame suivante",
+        german: "Nächstes Einzelbild",
     },
     Message {
         english: "Play Animation",
@@ -3143,7 +3102,7 @@ const MESSAGES: &[Message] = &[
         english: "Redid spot heal",
         spanish: "Se rehízo la corrección puntual",
         french: "Correction ponctuelle rétablie",
-        german: "Bereichsreparatur wiederhergestellt",
+        german: "Bereichsreparatur wiederholt",
     },
     Message {
         english: "Permanently deleting file in the background",
@@ -3873,7 +3832,7 @@ const MESSAGES: &[Message] = &[
     },
     Message {
         english: "{status}  |  Tab switches side  |  1-5 rates  |  Left/Right steps  |  Enter opens  |  Esc returns",
-        spanish: "{status}  |  Tab cambia de lado  |  1-5 califica  |  Left/Right cambia  |  Enter abre  |  Esc vuelve",
+        spanish: "{status}  |  Tab cambia de lado  |  1-5 valora  |  Left/Right cambia  |  Enter abre  |  Esc vuelve",
         french: "{status}  |  Tab change de côté  |  1-5 note  |  Left/Right parcourt  |  Enter ouvre  |  Esc revient",
         german: "{status}  |  Tab wechselt die Seite  |  1-5 bewertet  |  Left/Right blättert  |  Enter öffnet  |  Esc kehrt zurück",
     },
@@ -4142,10 +4101,58 @@ const MESSAGES: &[Message] = &[
         german: "viewr aktualisieren. Eine ausdrückliche Aktion öffnet die neueste offizielle Version auf GitHub. Keine automatische Netzwerkprüfung und kein Hintergrund-Updater.",
     },
     Message {
-        english: "Preferences. Default folder sort and opt-in default image viewer settings.",
-        spanish: "Preferencias. Orden de carpeta predeterminado y configuración opcional del visor de imágenes predeterminado.",
-        french: "Préférences. Tri par défaut des dossiers et réglages facultatifs de la visionneuse d’images par défaut.",
-        german: "Einstellungen. Standard-Ordnersortierung und optionale Einstellungen für die Standard-Bildanzeige.",
+        english: "Preferences. Language, default folder sort, and opt-in default image viewer settings.",
+        spanish: "Preferencias. Idioma, orden de carpeta predeterminado y configuración opcional del visor de imágenes predeterminado.",
+        french: "Préférences. Langue, tri par défaut des dossiers et réglages facultatifs de la visionneuse d’images par défaut.",
+        german: "Einstellungen. Sprache, Standard-Ordnersortierung und optionale Einstellungen für die Standard-Bildanzeige.",
+    },
+    Message {
+        english: "Leave two-up compare before editing",
+        spanish: "Salga de la comparación en paralelo antes de editar",
+        french: "Quittez la comparaison côte à côte avant de modifier",
+        german: "Beenden Sie den Zwei-Bilder-Vergleich vor dem Bearbeiten",
+    },
+    Message {
+        english: "Wait for image copy to finish",
+        spanish: "Espere a que termine la copia de la imagen",
+        french: "Attendez la fin de la copie de l’image",
+        german: "Warten Sie, bis das Kopieren des Bildes abgeschlossen ist",
+    },
+    Message {
+        english: "Type an image or folder path to open directly",
+        spanish: "Escriba la ruta de una imagen o carpeta para abrirla directamente",
+        french: "Saisissez le chemin d’une image ou d’un dossier à ouvrir directement",
+        german: "Geben Sie einen Bild- oder Ordnerpfad ein, um ihn direkt zu öffnen",
+    },
+    Message {
+        english: "Requires at least two matching photos in an open folder",
+        spanish: "Requiere al menos dos fotos coincidentes en una carpeta abierta",
+        french: "Nécessite au moins deux photos correspondantes dans un dossier ouvert",
+        german: "Erfordert mindestens zwei passende Fotos in einem geöffneten Ordner",
+    },
+    Message {
+        english: "Choose a non-square aspect ratio to swap orientation",
+        spanish: "Elija una relación de aspecto no cuadrada para intercambiar la orientación",
+        french: "Choisissez un format non carré pour inverser l’orientation",
+        german: "Wählen Sie ein nicht quadratisches Seitenverhältnis, um die Ausrichtung zu tauschen",
+    },
+    Message {
+        english: "Permanently delete",
+        spanish: "Eliminar permanentemente",
+        french: "Supprimer définitivement",
+        german: "Endgültig löschen",
+    },
+    Message {
+        english: "Undo / Redo Spot Heal",
+        spanish: "Deshacer / Rehacer corrección puntual",
+        french: "Annuler / Rétablir la correction ponctuelle",
+        german: "Bereichsreparatur rückgängig machen / wiederholen",
+    },
+    Message {
+        english: "Refresh Spot Heal source",
+        spanish: "Actualizar origen de corrección puntual",
+        french: "Actualiser la source de correction ponctuelle",
+        german: "Reparaturquelle aktualisieren",
     },
     Message {
         english: "viewr never changes file associations during installation or startup.",

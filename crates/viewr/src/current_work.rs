@@ -502,7 +502,7 @@ mod tests {
                 BlockedAction::Trash,
                 CurrentWork::FolderScan
             ),
-            "Attendez la fin de l\u{2019}analyse du dossier avant de mettre ce fichier à la corbeille"
+            "Attendez que l\u{2019}analyse du dossier se termine avant de mettre ce fichier à la corbeille"
         );
         assert_eq!(
             super::blocked_action_message(

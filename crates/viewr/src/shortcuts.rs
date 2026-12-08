@@ -113,7 +113,7 @@ pub(crate) const ABOUT_SHORTCUT_GROUPS: &[ShortcutGroup] = &[
         heading: "Open",
         items: &[
             ShortcutSpec {
-                keys: "{primary}+O",
+                keys: "O / {primary}+O",
                 action: "Open file",
             },
             ShortcutSpec {
@@ -220,12 +220,24 @@ pub(crate) const ABOUT_SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 action: "Crop / Spot Heal",
             },
             ShortcutSpec {
+                keys: "{primary}+Z / {primary}+Shift+Z",
+                action: "Undo / Redo Spot Heal",
+            },
+            ShortcutSpec {
+                keys: "/",
+                action: "Refresh Spot Heal source",
+            },
+            ShortcutSpec {
                 keys: "R L H V",
                 action: "Rotate and flip",
             },
             ShortcutSpec {
                 keys: "Delete",
                 action: "Move to Trash",
+            },
+            ShortcutSpec {
+                keys: "Shift+Delete",
+                action: "Permanently delete",
             },
             ShortcutSpec {
                 keys: "U",
@@ -527,7 +539,7 @@ mod tests {
             "F5 Reload file",
             "T G I Panels",
             "Space Fit; hold to pan",
-            "Ctrl+O Open file",
+            "O / Ctrl+O Open file",
             "Page Up / Page Down Previous / next image or collage group",
             "F / F11 Fullscreen",
             "Up / Shift+G Full-image collage",

@@ -546,7 +546,7 @@ fn load_preference_from_path(path: Option<&Path>) -> PreferenceLoad {
 }
 
 fn load_preference_from(path: &Path) -> PreferenceLoad {
-    let file = match crate::fs::open_file_no_atime(path) {
+    let file = match crate::fs::open_regular_file_no_follow(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return PreferenceLoad::Missing,
         Err(_) => return PreferenceLoad::Recovered(PreferenceRecovery::Unreadable),
@@ -586,6 +586,8 @@ fn save_preference_to(path: &Path, preference: Preference) -> Result<(), Prefere
         .parent()
         .ok_or(PreferenceSaveError::ConfigurationUnavailable)?;
     fs::create_dir_all(parent).map_err(|_| PreferenceSaveError::DirectoryUnavailable)?;
+    let directory = crate::fs::DirectorySource::open(parent)
+        .map_err(|_| PreferenceSaveError::DirectoryUnavailable)?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent)
         .map_err(|_| PreferenceSaveError::TemporaryFileUnavailable)?;
     temporary
@@ -595,6 +597,9 @@ fn save_preference_to(path: &Path, preference: Preference) -> Result<(), Prefere
         .as_file()
         .sync_all()
         .map_err(|_| PreferenceSaveError::SyncFailed)?;
+    if !directory.matches_path(parent) {
+        return Err(PreferenceSaveError::ReplaceFailed);
+    }
     temporary
         .persist(path)
         .map_err(|_| PreferenceSaveError::ReplaceFailed)?;
@@ -602,41 +607,7 @@ fn save_preference_to(path: &Path, preference: Preference) -> Result<(), Prefere
 }
 
 fn preference_path() -> Option<PathBuf> {
-    #[cfg(target_os = "windows")]
-    {
-        return std::env::var_os("APPDATA")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .map(|path| path.join("viewr").join("appearance"));
-    }
-    #[cfg(target_os = "macos")]
-    {
-        return std::env::var_os("HOME")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .map(|path| {
-                path.join("Library")
-                    .join("Application Support")
-                    .join("viewr")
-                    .join("appearance")
-            });
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        if let Some(path) = std::env::var_os("XDG_CONFIG_HOME")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-        {
-            return Some(path.join("viewr").join("appearance"));
-        }
-        return std::env::var_os("HOME")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .map(|path| path.join(".config").join("viewr").join("appearance"));
-    }
-    #[allow(unreachable_code)]
-    None
+    crate::fs::config_file_path("appearance")
 }
 
 #[cfg(test)]

@@ -78,7 +78,7 @@ disappears. This spec is the converged result of two rounds of design critique
   than the usual status cap. A failed open beside a kept image separates its
   status from that notice by the same 8px reading gap. A sticky explanation
   such as a missing-image substitution therefore
-  reads whole whenever the window has room. On main, notices can use two lines
+  reads whole whenever the window has room. Notices can use two lines
   within the fixed bar height; longer copy truncates with its complete tooltip
   and accessible text retained. A longer menu title does not spend the 120px
   filename slice. When the failed-open rating notice cannot show its full
@@ -134,12 +134,14 @@ disappears. This spec is the converged result of two rounds of design critique
   storage. Identical dimensions stay pixel-aligned at 100% and all zoom levels;
   different dimensions align by relative normalized position and state that in
   the bottom status bar. `Tab` switches focus between left and right panes,
-  `Left`/`Right`/`Home`/`End` step the focused side, `1`-`5`/`0` rate the
-  focused side through the fail-closed XMP write path, `Delete`/`U` trash and
-  undo, `Space` or `Ctrl/Cmd+0` fits, `Ctrl/Cmd+1` shows 100%, `+`/`-`/wheel
-  and drag zoom and pan both panes together, `Enter` opens the focused photo,
-  and `Escape` returns to the previous view (single photo or collage). Edit
-  tools (Crop and Spot Heal) are refused while compare is active.
+  `Left`/`Right`/`Page Up`/`Page Down`/`Home`/`End` and mouse Back/Forward step
+  the focused side, `1`-`5`/`0` rate the focused side through the fail-closed
+  XMP write path, `Delete`/`Shift+Delete`/`U` trash, permanently delete, and
+  undo, `Space` or `Ctrl/Cmd+0` fits, `Ctrl/Cmd+1` shows 100%, double-click
+  toggles Fit/100%, `+`/`-`/wheel and drag zoom and pan both panes together,
+  `Enter` opens the focused photo, and `Escape` returns to the previous view
+  (single photo or collage). Edit tools (Crop and Spot Heal) are refused with a
+  status notice while compare is active.
 - Image Information: an optional 304px panel contains file facts and the explicit
   export-privacy checkbox. Its Source Privacy section reports bounded EXIF tag and
   risk-category presence without displaying raw sensitive values, and states that

@@ -1336,6 +1336,73 @@ fn open_regular_at(directory: &std::fs::File, name: &OsStr) -> io::Result<std::f
     }
 }
 
+/// Open a regular file without following a final symlink or reparse point.
+pub(crate) fn open_regular_file_no_follow(path: &Path) -> io::Result<std::fs::File> {
+    let entry = std::fs::symlink_metadata(path)?;
+    if !metadata_is_markable_regular(&entry) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path must be an ordinary regular file",
+        ));
+    }
+    let file = open_regular_no_follow(path)?;
+    let opened = file.metadata()?;
+    if !metadata_is_markable_regular(&opened) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path changed from a regular file while opening",
+        ));
+    }
+    Ok(file)
+}
+
+/// Build the per-user configuration file path for a persisted preference.
+///
+/// Only absolute `APPDATA`, `XDG_CONFIG_HOME`, and `HOME` values are accepted
+/// so relative environment paths cannot redirect reads or writes into the
+/// current working directory.
+#[must_use]
+pub(crate) fn config_file_path(file_name: &str) -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        return std::env::var_os("APPDATA")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .map(|path| path.join("viewr").join(file_name));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return std::env::var_os("HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .map(|path| {
+                path.join("Library")
+                    .join("Application Support")
+                    .join("viewr")
+                    .join(file_name)
+            });
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(path) = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+        {
+            return Some(path.join("viewr").join(file_name));
+        }
+        return std::env::var_os("HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .map(|path| path.join(".config").join("viewr").join(file_name));
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
 /// Atomically replace an existing Windows file, optionally retaining a backup.
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)] // one audited failure-atomic Windows replacement boundary

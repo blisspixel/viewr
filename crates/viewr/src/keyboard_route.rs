@@ -185,12 +185,23 @@ pub(crate) fn route_consumed_keyboard_key(
     )
 }
 
+#[cfg(test)]
 #[must_use]
 pub(crate) fn route_consumed_keyboard_key_in_context(key: &Key, context: EscapeContext) -> bool {
+    route_consumed_keyboard_key_with_modifiers(key, context, false)
+}
+
+#[must_use]
+pub(crate) fn route_consumed_keyboard_key_with_modifiers(
+    key: &Key,
+    context: EscapeContext,
+    primary_modifier: bool,
+) -> bool {
     match key {
         Key::Character(character) => {
             let character = character.as_str();
             matches!(character, "+" | "=" | "-" | "_" | "/" | "?" | "[" | "]")
+                || (primary_modifier && matches!(character, "0" | "1"))
                 || [
                     "o", "t", "g", "i", "r", "l", "h", "v", "s", "c", "j", "u", "f", "z", "y",
                 ]
@@ -897,6 +908,33 @@ mod tests {
         assert!(!super::is_exit_shortcut(
             &Key::Character("f".into()),
             primary
+        ));
+    }
+
+    #[test]
+    fn primary_modifier_routes_zero_and_one_without_routing_bare_digits() {
+        let context = super::EscapeContext {
+            context_menu_open: false,
+            is_cropping: false,
+            is_healing: false,
+            is_compare: false,
+            is_mosaic: false,
+            empty_rating_filter: false,
+            is_fullscreen: false,
+        };
+        for digit in ["0", "1"] {
+            let key = Key::Character(digit.into());
+            assert!(!super::route_consumed_keyboard_key_with_modifiers(
+                &key, context, false
+            ));
+            assert!(super::route_consumed_keyboard_key_with_modifiers(
+                &key, context, true
+            ));
+        }
+        assert!(!super::route_consumed_keyboard_key_with_modifiers(
+            &Key::Character("5".into()),
+            context,
+            true
         ));
     }
 }

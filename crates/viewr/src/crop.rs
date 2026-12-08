@@ -174,15 +174,25 @@ pub(crate) fn default_crop_rect(image_size: (u32, u32), ratio: CropRatio) -> [f3
     )
 }
 
+fn sanitize_crop_bounds(bounds: [f32; 4]) -> [f32; 4] {
+    let finite_or = |value: f32, fallback: f32| if value.is_finite() { value } else { fallback };
+    let x0 = finite_or(bounds[0], DEFAULT_CROP_MARGIN);
+    let y0 = finite_or(bounds[1], DEFAULT_CROP_MARGIN);
+    let x1 = finite_or(bounds[2], 1.0 - DEFAULT_CROP_MARGIN);
+    let y1 = finite_or(bounds[3], 1.0 - DEFAULT_CROP_MARGIN);
+    let left = x0.min(x1).clamp(0.0, 1.0);
+    let top = y0.min(y1).clamp(0.0, 1.0);
+    let right = x0.max(x1).clamp(left, 1.0);
+    let bottom = y0.max(y1).clamp(top, 1.0);
+    [left, top, right, bottom]
+}
+
 pub(crate) fn fit_crop_rect_to_ratio(
     bounds: [f32; 4],
     image_size: (u32, u32),
     ratio: CropRatio,
 ) -> [f32; 4] {
-    let left = bounds[0].min(bounds[2]).clamp(0.0, 1.0);
-    let top = bounds[1].min(bounds[3]).clamp(0.0, 1.0);
-    let right = bounds[0].max(bounds[2]).clamp(left, 1.0);
-    let bottom = bounds[1].max(bounds[3]).clamp(top, 1.0);
+    let [left, top, right, bottom] = sanitize_crop_bounds(bounds);
     let Some(aspect) = crop_uv_aspect(image_size, ratio) else {
         return [left, top, right, bottom];
     };
@@ -257,12 +267,10 @@ pub(crate) fn resize_crop_rect_from_pointer(
     handle: CropHandle,
     pointer: (f32, f32),
 ) -> [f32; 4] {
-    let normalized = [
-        rect[0].min(rect[2]).clamp(0.0, 1.0),
-        rect[1].min(rect[3]).clamp(0.0, 1.0),
-        rect[0].max(rect[2]).clamp(0.0, 1.0),
-        rect[1].max(rect[3]).clamp(0.0, 1.0),
-    ];
+    let normalized = sanitize_crop_bounds(rect);
+    if !pointer.0.is_finite() || !pointer.1.is_finite() {
+        return normalized;
+    }
     let pointer = (pointer.0.clamp(0.0, 1.0), pointer.1.clamp(0.0, 1.0));
     crop_uv_aspect(image_size, ratio).map_or_else(
         || resize_free_crop_rect(normalized, handle, pointer),
@@ -275,10 +283,14 @@ fn resize_free_crop_rect(
     handle: CropHandle,
     pointer: (f32, f32),
 ) -> [f32; 4] {
-    let next_left = pointer.0.min(right - MINIMUM_CROP_SPAN);
-    let next_right = pointer.0.max(left + MINIMUM_CROP_SPAN);
-    let next_top = pointer.1.min(bottom - MINIMUM_CROP_SPAN);
-    let next_bottom = pointer.1.max(top + MINIMUM_CROP_SPAN);
+    let max_left = (right - MINIMUM_CROP_SPAN).max(0.0).min(right);
+    let min_right = (left + MINIMUM_CROP_SPAN).min(1.0).max(left);
+    let max_top = (bottom - MINIMUM_CROP_SPAN).max(0.0).min(bottom);
+    let min_bottom = (top + MINIMUM_CROP_SPAN).min(1.0).max(top);
+    let next_left = pointer.0.clamp(0.0, max_left);
+    let next_right = pointer.0.clamp(min_right, 1.0);
+    let next_top = pointer.1.clamp(0.0, max_top);
+    let next_bottom = pointer.1.clamp(min_bottom, 1.0);
     match handle {
         CropHandle::TopLeft => [next_left, next_top, right, bottom],
         CropHandle::Top => [left, next_top, right, bottom],
@@ -454,18 +466,29 @@ pub(crate) fn adjust_crop_rect(
     vertical: f32,
     resize: bool,
 ) -> [f32; 4] {
-    let left = rect[0].min(rect[2]).clamp(0.0, 1.0);
-    let top = rect[1].min(rect[3]).clamp(0.0, 1.0);
-    let right = rect[0].max(rect[2]).clamp(left, 1.0);
-    let bottom = rect[1].max(rect[3]).clamp(top, 1.0);
-    let width = (right - left).clamp(MINIMUM_CROP_SPAN, 1.0);
-    let height = (bottom - top).clamp(MINIMUM_CROP_SPAN, 1.0);
+    let [left, top, right, bottom] = sanitize_crop_bounds(rect);
+    let horizontal = if horizontal.is_finite() {
+        horizontal
+    } else {
+        0.0
+    };
+    let vertical = if vertical.is_finite() { vertical } else { 0.0 };
 
     if !resize {
-        let next_left = (left + horizontal).clamp(0.0, 1.0 - width);
-        let next_top = (top + vertical).clamp(0.0, 1.0 - height);
-        return [next_left, next_top, next_left + width, next_top + height];
+        let exact_width = (right - left).clamp(0.0, 1.0);
+        let exact_height = (bottom - top).clamp(0.0, 1.0);
+        let next_left = (left + horizontal).clamp(0.0, 1.0 - exact_width);
+        let next_top = (top + vertical).clamp(0.0, 1.0 - exact_height);
+        return [
+            next_left,
+            next_top,
+            next_left + exact_width,
+            next_top + exact_height,
+        ];
     }
+
+    let width = (right - left).clamp(MINIMUM_CROP_SPAN, 1.0);
+    let height = (bottom - top).clamp(MINIMUM_CROP_SPAN, 1.0);
 
     let mut next_width = (width + horizontal).clamp(MINIMUM_CROP_SPAN, 1.0);
     let mut next_height = (height + vertical).clamp(MINIMUM_CROP_SPAN, 1.0);
@@ -895,5 +918,39 @@ mod tests {
             crop_keyboard_delta(1.0, 0.0, crate::view::uv_transform(0, true, false), true),
             (1.0, 0.0),
         );
+    }
+
+    #[test]
+    fn non_finite_crop_inputs_do_not_panic_and_extreme_aspect_move_preserves_ratio() {
+        let recovered = fit_crop_rect_to_ratio([f32::NAN; 4], (400, 200), CropRatio::SQUARE);
+        assert!(recovered.iter().all(|value| value.is_finite()));
+
+        let adjusted = adjust_crop_rect(
+            [f32::NAN, 0.1, 0.5, f32::INFINITY],
+            (400, 200),
+            CropRatio::Free,
+            f32::NAN,
+            0.05,
+            false,
+        );
+        assert!(adjusted.iter().all(|value| value.is_finite()));
+
+        // On an extreme 4000x50 image, a 1:1 locked crop has UV width 0.01 (< 0.02).
+        // Moving it must preserve its exact width without inflating to MINIMUM_CROP_SPAN.
+        let extreme = [0.2, 0.1, 0.21, 0.9];
+        let moved = adjust_crop_rect(extreme, (4000, 50), CropRatio::SQUARE, 0.05, 0.0, false);
+        assert!(((moved[2] - moved[0]) - 0.01).abs() < 1e-6);
+
+        // Free resize near edge stays within [0.0, 1.0].
+        let tiny = [0.0, 0.0, 0.005, 0.005];
+        let resized = resize_crop_rect_from_pointer(
+            tiny,
+            (400, 400),
+            CropRatio::Free,
+            CropHandle::TopLeft,
+            (0.0, 0.0),
+        );
+        assert!(resized.iter().all(|value| (0.0..=1.0).contains(value)));
+        assert!(resized[0] <= resized[2] && resized[1] <= resized[3]);
     }
 }

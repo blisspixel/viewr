@@ -1192,6 +1192,11 @@ fn render_compare_overlay(
             )
             .into_string();
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label.clone()));
+        if let Some(description) = compare_pane_rating_description(pane.rating, language) {
+            response.ctx.accesskit_node_builder(response.id, |node| {
+                node.set_description(description);
+            });
+        }
         mark_as_list_item(&response, pane.selected);
         if ui.is_enabled() && pane.selected && !response.has_focus() {
             response.request_focus();
@@ -1255,6 +1260,24 @@ fn render_compare_overlay(
                     });
                 });
         });
+}
+
+fn compare_pane_rating_description(
+    rating: crate::ratings::RatingState,
+    language: Language,
+) -> Option<String> {
+    match rating {
+        crate::ratings::RatingState::Rated(rating) => Some(
+            language
+                .fill(
+                    tr!("{rating} of 5"),
+                    &[("rating", &rating.get().to_string())],
+                )
+                .into_string(),
+        ),
+        crate::ratings::RatingState::Unrated => Some(language.text(tr!("Unrated")).to_owned()),
+        _ => None,
+    }
 }
 
 fn render_compare_pane_badge(
@@ -2434,12 +2457,7 @@ fn file_menu(
                 actions.push(UiAction::PastePath);
                 ui.close();
             }
-            ui.add_enabled_ui(chrome.is_enabled(ChromeControl::OpenSource), |ui| {
-                ui.menu_button(frame.text(tr!("Open Path...")), |ui| {
-                    ui.set_width(330.0);
-                    render_path_entry(ui, actions, frame, chrome, "menu_path_input");
-                });
-            });
+            render_file_open_path_menu(ui, actions, frame, chrome);
             if ui
                 .add_enabled(
                     chrome.is_enabled(ChromeControl::Reload),
@@ -3062,28 +3080,7 @@ fn view_menu(
             view_zoom_menu(ui, actions, chrome, frame.cap_fit_at_actual_size);
             view_sequence_menu(ui, actions, frame);
             ui.separator();
-            if ui
-                .add_enabled(
-                    frame.rating.match_count > 1 && frame.img_size.is_some(),
-                    egui::Button::new(frame.text(tr!("Full-Image Collage")))
-                        .shortcut_text("Up / Shift+G"),
-                )
-                .clicked()
-            {
-                actions.push(UiAction::ToggleMosaic);
-                ui.close();
-            }
-            if ui
-                .add_enabled(
-                    frame.rating.match_count > 1 && frame.img_size.is_some(),
-                    egui::Button::new(frame.text(tr!("Two-Up Compare")))
-                        .shortcut_text("Shift+C"),
-                )
-                .clicked()
-            {
-                actions.push(UiAction::ToggleCompare);
-                ui.close();
-            }
+            view_overview_menu_items(ui, actions, frame, chrome);
             ui.separator();
             let mut advance = frame.advance_after_rating;
             if ui
@@ -3429,6 +3426,63 @@ fn render_dock_side_choices(
     }
 }
 
+fn render_file_open_path_menu(
+    ui: &mut egui::Ui,
+    actions: &mut Vec<UiAction>,
+    frame: &UiFrameOwned,
+    chrome: ChromeViewModel,
+) {
+    ui.add_enabled_ui(chrome.is_enabled(ChromeControl::OpenSource), |ui| {
+        let open_path = ui.menu_button(frame.text(tr!("Open Path...")), |ui| {
+            ui.set_width(330.0);
+            render_path_entry(ui, actions, frame, chrome, "menu_path_input");
+        });
+        open_path
+            .response
+            .on_hover_text(frame.text(tr!("Type an image or folder path to open directly")));
+    });
+}
+
+fn view_overview_menu_items(
+    ui: &mut egui::Ui,
+    actions: &mut Vec<UiAction>,
+    frame: &UiFrameOwned,
+    chrome: ChromeViewModel,
+) {
+    let overview_ready = chrome.is_enabled(ChromeControl::NavigateFilmstrip)
+        && frame.rating.match_count > 1
+        && frame.img_size.is_some();
+    let disabled_hint = frame.text(tr!(
+        "Requires at least two matching photos in an open folder"
+    ));
+    let collage = ui
+        .add_enabled(
+            overview_ready,
+            egui::Button::new(frame.text(tr!("Full-Image Collage"))).shortcut_text("Up / Shift+G"),
+        )
+        .on_disabled_hover_text(disabled_hint);
+    collage.ctx.accesskit_node_builder(collage.id, |node| {
+        node.set_keyboard_shortcut("Up / Shift+G");
+    });
+    if collage.clicked() {
+        actions.push(UiAction::ToggleMosaic);
+        ui.close();
+    }
+    let compare = ui
+        .add_enabled(
+            overview_ready,
+            egui::Button::new(frame.text(tr!("Two-Up Compare"))).shortcut_text("Shift+C"),
+        )
+        .on_disabled_hover_text(disabled_hint);
+    compare.ctx.accesskit_node_builder(compare.id, |node| {
+        node.set_keyboard_shortcut("Shift+C");
+    });
+    if compare.clicked() {
+        actions.push(UiAction::ToggleCompare);
+        ui.close();
+    }
+}
+
 fn background_menu(
     ui: &mut egui::Ui,
     actions: &mut Vec<UiAction>,
@@ -3437,7 +3491,16 @@ fn background_menu(
 ) {
     ui.set_min_width(172.0);
     for choice in crate::chrome::background_choices(language, current) {
-        if ui.radio(choice.selected, choice.label).clicked() {
+        let response = ui.radio(choice.selected, choice.label);
+        response.widget_info(|| {
+            WidgetInfo::selected(
+                Role::RadioButton,
+                ui.is_enabled(),
+                choice.selected,
+                choice.label,
+            )
+        });
+        if response.clicked() {
             actions.push(UiAction::SetBackground(choice.value));
             ui.close();
         }
@@ -3533,10 +3596,15 @@ fn help_menu(
                 ui.close();
             }
             ui.separator();
-            if ui
-                .add(egui::Button::new(frame.text(tr!("Keyboard shortcuts"))).shortcut_text("F1"))
-                .clicked()
-            {
+            let shortcuts_btn = ui.add(
+                egui::Button::new(frame.text(tr!("Keyboard shortcuts"))).shortcut_text("F1 / ?"),
+            );
+            shortcuts_btn
+                .ctx
+                .accesskit_node_builder(shortcuts_btn.id, |node| {
+                    node.set_keyboard_shortcut("F1 / ?");
+                });
+            if shortcuts_btn.clicked() {
                 actions.push(UiAction::ShowKeyboardShortcuts);
                 ui.close();
             }
@@ -3564,7 +3632,7 @@ fn render_about(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, frame: &UiFrameO
         )
         .show(ui.ctx(), |ui| {
             ui.set_max_width(520.0);
-            let body_height = (ui.ctx().content_rect().height() - 80.0).clamp(180.0, 640.0);
+            let body_height = (ui.ctx().content_rect().height() - 104.0).clamp(160.0, 640.0);
             ScrollArea::vertical()
                 .id_salt("about_body")
                 .max_height(body_height)
@@ -3595,7 +3663,9 @@ fn render_about(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, frame: &UiFrameO
                 });
             ui.add_space(10.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let close = ui.button(frame.text(tr!("Close")));
+                let close = ui.add(
+                    egui::Button::new(frame.text(tr!("Close"))).min_size(Vec2::new(72.0, 36.0)),
+                );
                 if focus_close {
                     close.request_focus();
                 }
@@ -3648,7 +3718,9 @@ fn render_keyboard_shortcuts(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, fra
                 });
             ui.add_space(10.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let close = ui.button(frame.text(tr!("Close")));
+                let close = ui.add(
+                    egui::Button::new(frame.text(tr!("Close"))).min_size(Vec2::new(72.0, 36.0)),
+                );
                 if focus_close {
                     close.request_focus();
                 }
@@ -3859,7 +3931,9 @@ fn render_update(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, frame: &UiFrame
                 }
                 ui.add_space(10.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let close = ui.button(frame.text(tr!("Close")));
+                    let close = ui.add(
+                        egui::Button::new(frame.text(tr!("Close"))).min_size(Vec2::new(72.0, 36.0)),
+                    );
                     if focus_close {
                         close.request_focus();
                     }
@@ -3894,66 +3968,18 @@ fn render_preferences(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, frame: &Ui
                 .inner_margin(egui::Margin::same(20)),
         )
         .show(ui.ctx(), |ui| {
-            ui.set_width(500.0);
-            ui.heading(
-                RichText::new(frame.text(tr!("Preferences")))
-                    .size(22.0)
-                    .color(colors.text),
-            );
-            ui.add_space(10.0);
-            render_language_preferences(ui, actions, frame, colors);
-            ui.add_space(14.0);
-            ui.separator();
-            ui.add_space(10.0);
-            ui.label(
-                RichText::new(frame.text(tr!("Default folder sort")))
-                    .size(15.0)
-                    .strong()
-                    .color(colors.text),
-            );
-            ui.label(
-                RichText::new(frame.text(tr!(
-                    "Used for future folders, launches, Folder Previews, and full-image collage groups. The file you open stays selected."
-                )))
-                .size(12.5)
-                .color(colors.muted),
-            );
-            ui.add_space(6.0);
-            ui.add_enabled_ui(!frame.folder_scan_busy, |ui| {
-                folder_sort_radios(ui, actions, frame.folder_sort, frame.language, false);
-            });
-            ui.label(
-                RichText::new(frame.text(tr!(
-                    "Latest First uses file modification time. Name uses natural filename order."
-                )))
-                .size(12.0)
-                .color(colors.muted),
-            );
-            ui.add_space(14.0);
-            ui.separator();
-            ui.add_space(10.0);
-            ui.label(
-                RichText::new(frame.text(tr!("Default image viewer")))
-                    .size(15.0)
-                    .strong()
-                    .color(colors.text),
-            );
-            ui.label(
-                RichText::new(frame.text(
-                    "File associations remain opt in and are selected per image type.",
-                ))
-                .size(12.5)
-                .color(colors.muted),
-            );
-            if ui
-                .button(frame.text(tr!("Open Default Image Viewer Guide...")))
-                .clicked()
-            {
-                actions.push(UiAction::ShowFileAssociations);
-            }
+            ui.set_max_width(500.0);
+            let body_height = (ui.ctx().content_rect().height() - 120.0).clamp(180.0, 560.0);
+            ScrollArea::vertical()
+                .id_salt("preferences_body")
+                .max_height(body_height)
+                .auto_shrink([false, true])
+                .show(ui, |ui| render_preferences_body(ui, actions, frame, colors));
             ui.add_space(14.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let close = ui.button(frame.text(tr!("Close")));
+                let close = ui.add(
+                    egui::Button::new(frame.text(tr!("Close"))).min_size(Vec2::new(72.0, 36.0)),
+                );
                 if focus_close {
                     close.request_focus();
                 }
@@ -3965,11 +3991,78 @@ fn render_preferences(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, frame: &Ui
     mark_as_modal_dialog(
         &response.response,
         frame.text(tr!(
-            "Preferences. Default folder sort and opt-in default image viewer settings."
+            "Preferences. Language, default folder sort, and opt-in default image viewer settings."
         )),
     );
     if close_clicked || response.should_close() {
         actions.push(UiAction::ClosePreferences);
+    }
+}
+
+fn render_preferences_body(
+    ui: &mut egui::Ui,
+    actions: &mut Vec<UiAction>,
+    frame: &UiFrameOwned,
+    colors: ChromeColors,
+) {
+    ui.heading(
+        RichText::new(frame.text(tr!("Preferences")))
+            .size(22.0)
+            .color(colors.text),
+    );
+    ui.add_space(10.0);
+    render_language_preferences(ui, actions, frame, colors);
+    ui.add_space(14.0);
+    ui.separator();
+    ui.add_space(10.0);
+    ui.label(
+        RichText::new(frame.text(tr!("Default folder sort")))
+            .size(15.0)
+            .strong()
+            .color(colors.text),
+    );
+    ui.label(
+        RichText::new(frame.text(tr!(
+            "Used for future folders, launches, Folder Previews, and full-image collage groups. The file you open stays selected."
+        )))
+        .size(12.5)
+        .color(colors.muted),
+    );
+    ui.add_space(6.0);
+    ui.add_enabled_ui(!frame.folder_scan_busy, |ui| {
+        folder_sort_radios(ui, actions, frame.folder_sort, frame.language, false);
+    });
+    ui.label(
+        RichText::new(frame.text(tr!(
+            "Latest First uses file modification time. Name uses natural filename order."
+        )))
+        .size(12.0)
+        .color(colors.muted),
+    );
+    ui.add_space(14.0);
+    ui.separator();
+    ui.add_space(10.0);
+    ui.label(
+        RichText::new(frame.text(tr!("Default image viewer")))
+            .size(15.0)
+            .strong()
+            .color(colors.text),
+    );
+    ui.label(
+        RichText::new(frame.text(tr!(
+            "File associations remain opt in and are selected per image type."
+        )))
+        .size(12.5)
+        .color(colors.muted),
+    );
+    if ui
+        .add(
+            egui::Button::new(frame.text(tr!("Open Default Image Viewer Guide...")))
+                .min_size(Vec2::new(0.0, 36.0)),
+        )
+        .clicked()
+    {
+        actions.push(UiAction::ShowFileAssociations);
     }
 }
 
@@ -3999,10 +4092,12 @@ fn render_language_preferences(
         } else {
             preference.native_name()
         };
-        if ui
-            .radio(frame.language_preference == preference, label)
-            .clicked()
-        {
+        let selected = frame.language_preference == preference;
+        let response = ui.radio(selected, label);
+        response.widget_info(|| {
+            WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), selected, label)
+        });
+        if response.clicked() {
             actions.push(UiAction::SetLanguage(preference));
         }
     }
@@ -4061,7 +4156,9 @@ fn render_file_associations(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, fram
                     });
                 ui.add_space(10.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let close = ui.button(frame.text(tr!("Close")));
+                    let close = ui.add(
+                        egui::Button::new(frame.text(tr!("Close"))).min_size(Vec2::new(72.0, 36.0)),
+                    );
                     if focus_close {
                         close.request_focus();
                     }
@@ -4197,10 +4294,18 @@ fn render_save_overwrite_confirmation(
             );
             ui.add_space(14.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button(frame.text(tr!("Replace file"))).clicked() {
+                if ui
+                    .add(
+                        egui::Button::new(frame.text(tr!("Replace file")))
+                            .min_size(Vec2::new(72.0, 36.0)),
+                    )
+                    .clicked()
+                {
                     confirm_clicked = true;
                 }
-                let cancel = ui.button(frame.text(tr!("Cancel")));
+                let cancel = ui.add(
+                    egui::Button::new(frame.text(tr!("Cancel"))).min_size(Vec2::new(72.0, 36.0)),
+                );
                 if focus_cancel {
                     cancel.request_focus();
                 }
@@ -4275,10 +4380,15 @@ fn render_rating_disclosure(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, fram
             );
             ui.add_space(14.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button(confirm).clicked() {
+                if ui
+                    .add(egui::Button::new(confirm).min_size(Vec2::new(72.0, 36.0)))
+                    .clicked()
+                {
                     confirm_clicked = true;
                 }
-                let cancel = ui.button(frame.text(tr!("Cancel")));
+                let cancel = ui.add(
+                    egui::Button::new(frame.text(tr!("Cancel"))).min_size(Vec2::new(72.0, 36.0)),
+                );
                 if focus_cancel {
                     cancel.request_focus();
                 }
@@ -4374,8 +4484,14 @@ fn render_filtered_empty_state(
                         ui.add_space(16.0);
                         let show_all = ui
                             .add(
-                                egui::Button::new(frame.text(tr!("Show all images")))
-                                    .shortcut_text("Esc"),
+                                egui::Button::new(
+                                    RichText::new(frame.text(tr!("Show all images")))
+                                        .color(colors.accent_ink)
+                                        .strong(),
+                                )
+                                .fill(colors.accent)
+                                .min_size(Vec2::new(140.0, 36.0))
+                                .shortcut_text("Esc"),
                             )
                             .on_hover_text(
                                 frame.text(tr!("Esc or Left/Right also shows all images")),
@@ -4722,6 +4838,9 @@ fn render_path_entry(
         }
         if open_clicked || submit {
             actions.push(UiAction::OpenEnteredPath);
+            if submit {
+                field.request_focus();
+            }
         }
         if let Some(error) = &frame.open_path_error {
             ScrollArea::vertical().max_height(72.0).show(ui, |ui| {
@@ -4775,6 +4894,9 @@ fn render_save_path_entry(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, frame:
     }
     if save_clicked || submit {
         actions.push(UiAction::SaveEnteredPath);
+        if submit {
+            field.request_focus();
+        }
     }
     if let Some(error) = &frame.save_path_error {
         ScrollArea::vertical().max_height(72.0).show(ui, |ui| {
@@ -6180,10 +6302,15 @@ fn filmstrip_accessibility_label(language: Language, item: &FilmstripItem) -> St
 fn render_toast(ui: &mut egui::Ui, toast: &ToastView, frame: &UiFrameOwned) {
     let colors = chrome_colors(ui);
     let image_viewport = image_viewport_rect(ui.ctx(), frame);
+    let bottom_clearance = if frame.compare.is_some() || frame.mosaic.is_some() {
+        56.0
+    } else {
+        12.0
+    };
     Area::new(egui::Id::unique("toast"))
         .fixed_pos(Pos2::new(
             image_viewport.center().x,
-            image_viewport.bottom() - 12.0,
+            image_viewport.bottom() - bottom_clearance,
         ))
         .pivot(Align2::CENTER_BOTTOM)
         .constrain_to(image_viewport)
@@ -6248,13 +6375,23 @@ fn render_crop_toolbar(
                             );
                             ui.separator();
                             crop_ratio_picker(ui, frame, actions);
+                            let can_swap = match frame.crop_ratio {
+                                crate::crop::CropRatio::Free => false,
+                                crate::crop::CropRatio::Original => frame
+                                    .img_size
+                                    .is_none_or(|(width, height)| width != height),
+                                crate::crop::CropRatio::Fixed { width, height } => width != height,
+                            };
                             if ui
                                 .add_enabled(
-                                    frame.crop_ratio != crate::crop::CropRatio::Free,
+                                    can_swap,
                                     egui::Button::new(frame.text(tr!("Swap"))).shortcut_text("X"),
                                 )
                                 .on_hover_text(frame.text(tr!(
                                     "Swap the crop between landscape and portrait"
+                                )))
+                                .on_disabled_hover_text(frame.text(tr!(
+                                    "Choose a non-square aspect ratio to swap orientation"
                                 )))
                                 .clicked()
                             {
@@ -9856,11 +9993,11 @@ mod tests {
         );
         assert_eq!(
             super::animation_frame_label(Language::French, 1, 3),
-            "Image 2 sur 3"
+            "Trame 2 sur 3"
         );
         assert_eq!(
             super::animation_frame_label(Language::German, 1, 3),
-            "Bild 2 von 3"
+            "Einzelbild 2 von 3"
         );
         let pseudo = super::animation_frame_label(Language::Pseudo, 1, 3);
         assert!(pseudo.contains("Frame 2 of 3"));

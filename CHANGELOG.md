@@ -10,13 +10,32 @@ and organized by user-visible concern.
   existing 640 MiB cache budget with zero on-disk state. Linked zoom and pan
   stay pixel-aligned at 100% for identical dimensions and use normalized
   relative alignment with an explicit status label when dimensions differ.
-  `Tab` switches the focused side, `Left`/`Right`/`Home`/`End` steps the
-  focused side through the active folder projection, `1`-`5`/`0` rates the
-  focused side through the existing fail-closed XMP pipeline, `Delete`/`U`
-  trashes and undoes, `Enter` opens the focused photo, and `Escape` returns to
-  the previous view (single photo or collage). Both panes expose localized
-  AccessKit list-item names and polite status announcements. This is not in the
-  published v0.8.0 archives.
+  `Tab` switches the focused side, `Left`/`Right`/`Page Up`/`Page Down`/`Home`/
+  `End` and mouse Back/Forward step the focused side through the active folder
+  projection, `1`-`5`/`0` rates the focused side through the existing
+  fail-closed XMP pipeline, `Delete`/`Shift+Delete`/`U` trashes, permanently
+  deletes, and undoes, double-click toggles Fit/100%, `Enter` opens the focused
+  photo, and `Escape` returns to the previous view (single photo or collage).
+  Both panes expose localized AccessKit list-item names (including rating
+  descriptions) and polite status announcements. This is not in the published
+  v0.8.0 archives.
+- Hardened local preference persistence (no-follow reads, `DirectorySource`
+  validation before writes, and absolute `APPDATA`/`HOME`/`XDG_CONFIG_HOME`),
+  Linux `x86_64` x32 compat seccomp rules for the six 512+ network syscalls,
+  `viewr benchmark` (bounded `scan_images`, sanitized terminal output, raw Unix
+  paths, and `--` option termination), `dng_preview` candidate deduplication and
+  bounded decode retries, and `jxl-color` ICC parametric gamma and post-`chad`
+  chromaticity validation.
+- Fixed collage GPU slot synchronization and focus preservation after Trash or
+  folder refresh, non-finite Crop/pan viewport collapse guards, extreme-aspect
+  Crop move preservation and free-resize clamping, prefetch cache non-destructive
+  eviction and transient-budget retry, Two-Up Compare transform reset and
+  coherence watching across unfocused panes, rating-discovery deferral during
+  active edits, clipboard-copy coordination with Spot Heal undo/redo, LIFO
+  abandoned-Trash queue restoration, toast clearance above Collage/Compare
+  status bars, scrollable Preferences modal with updated AccessKit labels and
+  36px modal buttons, `Ctrl/Cmd+0`/`1` routing when non-text widgets hold focus,
+  and Spanish/French/German catalog grammar and terminology fixes.
 - JPEG XL decoding now applies the shared `image::Limits` (`MAX_DECODE_DIMENSION`
   and `MAX_RGBA_BYTES`) to `jxl-oxide`'s `AllocTracker` from initialization,
   extracts raw codestreams from ISOBMFF containers without decompressing

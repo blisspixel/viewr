@@ -380,6 +380,7 @@ impl Renderer {
     ) -> Result<bool, Error> {
         let (uploaded, full_resolution) = self.build_image(image, prepared, "viewr image")?;
         self.image = Some(uploaded);
+        self.mosaic_current_slot = None;
         self.window.request_redraw();
         Ok(full_resolution)
     }

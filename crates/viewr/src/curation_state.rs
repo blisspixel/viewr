@@ -1017,7 +1017,7 @@ mod tests {
         );
         assert_eq!(
             curation_status(Language::German, CurationKind::Trash, 1, false),
-            "1 Datei werden in den Papierkorb verschoben..."
+            "Verschieben von 1 Datei in den Papierkorb..."
         );
         assert_eq!(
             super::files_sentence(EN, key::MOVING_TO_TRASH, "keep {files}"),
@@ -1258,11 +1258,11 @@ mod tests {
         );
         assert_eq!(
             restore_result_message(Language::Spanish, counts),
-            "Se restauraron 2 archivos; vuelva a abrir la carpeta de origen para actualizar su vista"
+            "Restaurado: 2 archivos; vuelva a abrir la carpeta de origen para actualizar su vista"
         );
         assert_eq!(
             restore_result_message(Language::French, counts),
-            "2 fichiers restauré(s) ; rouvrez le dossier source pour actualiser son affichage"
+            "Restauré : 2 fichiers ; rouvrez le dossier source pour actualiser son affichage"
         );
         assert_eq!(
             restore_result_message(Language::German, counts),

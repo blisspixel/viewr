@@ -45,6 +45,8 @@ struct Ifd {
     preview: Option<Candidate>,
 }
 
+const MAX_PREVIEW_DECODE_ATTEMPTS: usize = 4;
+
 /// Decode the largest embedded baseline JPEG preview.
 ///
 /// A frame past the pixel budget, or a frame the JPEG decoder rejects, is
@@ -52,7 +54,10 @@ struct Ifd {
 /// `None` means no such preview could be shown. Callers keep the camera-RAW
 /// refusal in that case.
 pub(crate) fn decode_embedded_preview(bytes: &[u8]) -> Option<DecodedOutput> {
-    for candidate in baseline_previews(bytes) {
+    for candidate in baseline_previews(bytes)
+        .into_iter()
+        .take(MAX_PREVIEW_DECODE_ATTEMPTS)
+    {
         let Some(end) = candidate.offset.checked_add(candidate.len) else {
             continue;
         };
@@ -84,11 +89,16 @@ fn baseline_previews(bytes: &[u8]) -> Vec<Candidate> {
     };
     let mut queue = vec![first];
     let mut seen = HashSet::new();
+    let mut seen_ranges = HashSet::new();
     let mut found = Vec::new();
     while let Some(offset) = queue.pop() {
-        if !seen.insert(offset) || seen.len() > MAX_IFDS {
+        if seen.contains(&offset) {
             continue;
         }
+        if seen.len() >= MAX_IFDS {
+            break;
+        }
+        seen.insert(offset);
         let Some(ifd) = parse_ifd(bytes, offset, le) else {
             continue;
         };
@@ -96,7 +106,9 @@ fn baseline_previews(bytes: &[u8]) -> Vec<Candidate> {
             queue.push(next);
         }
         queue.extend(ifd.sub_ifds);
-        if let Some(preview) = ifd.preview {
+        if let Some(preview) = ifd.preview
+            && seen_ranges.insert((preview.offset, preview.len))
+        {
             found.push(preview);
         }
     }

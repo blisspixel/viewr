@@ -82,6 +82,12 @@ impl IccProfileInfo {
             xyz_rgb_mat_adapted[1] + xyz_rgb_mat_adapted[4] + xyz_rgb_mat_adapted[7],
             xyz_rgb_mat_adapted[2] + xyz_rgb_mat_adapted[5] + xyz_rgb_mat_adapted[8],
         ];
+        if xyz_sum
+            .iter()
+            .any(|sum| !sum.is_finite() || sum.abs() < 1e-12)
+        {
+            return None;
+        }
         let primaries = [
             [
                 xyz_rgb_mat_adapted[0] / xyz_sum[0],
@@ -96,6 +102,13 @@ impl IccProfileInfo {
                 xyz_rgb_mat_adapted[5] / xyz_sum[2],
             ],
         ];
+        if primaries
+            .iter()
+            .flatten()
+            .any(|coord| !coord.is_finite() || coord.abs() > 1e3)
+        {
+            return None;
+        }
 
         'outer: for (known_primaries, ret) in PRIMARIES_TO_ENUM {
             for y in 0..3 {
@@ -130,7 +143,7 @@ impl IccProfileInfo {
         self.wtpt.map(|v| v as f32 / 65536f32)
     }
 
-    pub fn white_point(&self) -> WhitePoint {
+    pub fn white_point(&self) -> Option<WhitePoint> {
         const WP_TO_ENUM: [([f32; 2], WhitePoint); 3] = [
             (crate::consts::ILLUMINANT_D65, WhitePoint::D65),
             (crate::consts::ILLUMINANT_DCI, WhitePoint::Dci),
@@ -140,7 +153,16 @@ impl IccProfileInfo {
         let chad_inv = self.chad_inv();
         let ill_xyz = crate::ciexyz::matmul3vec(&chad_inv, &self.media_white());
         let xyz_sum = ill_xyz[0] + ill_xyz[1] + ill_xyz[2];
+        if !xyz_sum.is_finite() || xyz_sum.abs() < 1e-12 {
+            return None;
+        }
         let illuminant = [ill_xyz[0] / xyz_sum, ill_xyz[1] / xyz_sum];
+        if illuminant
+            .iter()
+            .any(|coord| !coord.is_finite() || coord.abs() > 1e3)
+        {
+            return None;
+        }
 
         'outer: for (known_wp, ret) in WP_TO_ENUM {
             for x in 0..2 {
@@ -149,13 +171,13 @@ impl IccProfileInfo {
                     continue 'outer;
                 }
             }
-            return ret;
+            return Some(ret);
         }
 
-        WhitePoint::Custom(Customxy {
+        Some(WhitePoint::Custom(Customxy {
             x: (illuminant[0] * 1e6 + 0.5) as i32,
             y: (illuminant[1] * 1e6 + 0.5) as i32,
-        })
+        }))
     }
 }
 
@@ -194,7 +216,12 @@ impl KnownIccTrc {
         match g_s15fixed16 {
             ..=65535 => None,
             65536 => Some(Self::Linear),
-            g => Some(Self::ParametricGamma(g as u32)),
+            g => {
+                let g_u64 = g as u64;
+                let g_1e7 = (g_u64 * 10_000_000 + 32_768) / 65_536;
+                u32::try_from(g_1e7).ok()?;
+                Some(Self::ParametricGamma(g as u32))
+            }
         }
     }
 }
@@ -409,7 +436,11 @@ pub fn detect_profile_info(profile: &[u8]) -> Result<IccProfileInfo> {
                     }
                     [b'c', b'u', b'r', b'v', 0, 0, 0, 0, 0, 0, 0, 0] => KnownIccTrc::Linear,
                     [b'c', b'u', b'r', b'v', 0, 0, 0, 0, 0, 0, 0, 1, a, b] => {
-                        KnownIccTrc::ParametricGamma(u32::from_be_bytes([0, *a, *b, 0]))
+                        let Some(trc) = KnownIccTrc::from_gamma(i32::from_be_bytes([0, *a, *b, 0]))
+                        else {
+                            continue;
+                        };
+                        trc
                     }
                     _ => continue,
                 };
@@ -557,10 +588,9 @@ pub(crate) fn parse_icc(profile: &[u8]) -> Result<EnumColourEncoding> {
     if info.is_cmyk() {
         Err(Error::UnsupportedIccProfile)
     } else if info.is_grayscale() {
-        let Some(tf) = info.trc_gray() else {
+        let (Some(tf), Some(wp)) = (info.trc_gray(), info.white_point()) else {
             return Err(Error::UnsupportedIccProfile);
         };
-        let wp = info.white_point();
         Ok(EnumColourEncoding {
             colour_space: ColourSpace::Grey,
             white_point: wp,
@@ -569,10 +599,11 @@ pub(crate) fn parse_icc(profile: &[u8]) -> Result<EnumColourEncoding> {
             rendering_intent,
         })
     } else if info.is_rgb() {
-        let (Some(tf), Some(primaries)) = (info.trc_color(), info.primaries()) else {
+        let (Some(tf), Some(primaries), Some(wp)) =
+            (info.trc_color(), info.primaries(), info.white_point())
+        else {
             return Err(Error::UnsupportedIccProfile);
         };
-        let wp = info.white_point();
         Ok(EnumColourEncoding {
             colour_space: ColourSpace::Rgb,
             white_point: wp,
@@ -738,5 +769,37 @@ mod tests {
                 ..
             },
         ));
+    }
+
+    #[test]
+    fn gamma_bounds_reject_u32_truncation_and_zero_curv() {
+        assert_eq!(super::KnownIccTrc::from_gamma(0), None);
+        assert_eq!(
+            super::KnownIccTrc::from_gamma(65_536),
+            Some(super::KnownIccTrc::Linear)
+        );
+        assert!(super::KnownIccTrc::from_gamma(i32::MAX).is_none());
+        assert!(super::KnownIccTrc::from_gamma(28_147_498).is_none());
+        assert!(super::KnownIccTrc::from_gamma(144_179).is_some()); // ~2.2
+    }
+
+    #[test]
+    fn degenerate_chad_white_point_returns_none_instead_of_nan() {
+        // Construct an invertible chad whose inverse maps wtpt=(1, 1, 0) to (1, -1, 0)
+        // so xyz_sum == 0.0.
+        let info = super::IccProfileInfo {
+            color_space: *b"GRAY",
+            rendering_intent: RenderingIntent::Relative,
+            chad: [
+                65_536, 0, 0, // row 0: X' = X
+                0, -65_536, 0, // row 1: Y' = -Y
+                0, 0, 65_536, // row 2: Z' = Z
+            ],
+            wtpt: [65_536, 65_536, 0],
+            trc_k: Some(super::KnownIccTrc::Linear),
+            trc_rgb: None,
+            xyz_rgb: None,
+        };
+        assert_eq!(info.white_point(), None);
     }
 }

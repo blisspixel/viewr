@@ -187,6 +187,12 @@ pub fn network_deny_filter() -> io::Result<CompiledFilter> {
         ],
     );
     insert_x32_aliases(&mut rules);
+    // On Linux x86_64, these six network syscalls use dedicated x32 compat
+    // numbers in the 512+ range rather than `native_nr | X32_SYSCALL_BIT`.
+    #[cfg(target_arch = "x86_64")]
+    for x32_nr in [518_i64, 519, 536, 537, 541, 542] {
+        rules.insert(x32_nr | X32_SYSCALL_BIT, Vec::new());
+    }
 
     compile_filter(
         SeccompFilter::new(

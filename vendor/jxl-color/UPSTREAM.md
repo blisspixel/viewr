@@ -25,9 +25,12 @@ The local deviations from that archive are deliberately narrow:
   allowing a later successful chunk to overwrite it. The file also documents
   the grayscale invariant previously represented by a stale placeholder comment.
 - `src/icc/parse.rs` validates the complete 12-byte CICP tag and reads its four
-  payload bytes after the type signature and reserved bytes. It also makes one
-  elided return lifetime explicit and removes test diagnostics so the pinned
-  compiler and anti-debug checks remain clean.
+  payload bytes after the type signature and reserved bytes, bounds parametric
+  gamma conversions to `u32` (including single-entry `curv` tags), and rejects
+  degenerate adapted white-point or primary chromaticities whose post-`chad`
+  sums collapse to zero or non-finite values. It also makes one elided return
+  lifetime explicit and removes test diagnostics so the pinned compiler and
+  anti-debug checks remain clean.
 - `src/xyb.rs` and `src/ycbcr.rs` require AVX2 and FMA before entering functions
   compiled with the AVX2 target feature.
 - `src/convert/tone_map.rs` corrects a test channel zip so the red, green, and

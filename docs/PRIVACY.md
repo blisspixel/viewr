@@ -216,9 +216,10 @@ A promise you can verify beats a promise you have to trust.
   a fixed load reason or failed save phase, never a raw error or configuration path.
 - viewr **does not** write history, a recently-opened list, thumbnail database,
   photo-library search index, rating/flag/pick database, or general settings
-  database. Filmstrip thumbnails, panel visibility/position, and neighbor
-  **prefetch** live **only in RAM for the current session** and disappear when the
-  app closes (never under temp or beside your photos). The accepted-source native
+  database. Filmstrip thumbnails, full-image collage and two-up compare textures,
+  panel visibility/position, and neighbor **prefetch** live **only in RAM for
+  the current session** and disappear when the app closes (never under temp or
+  beside your photos). The accepted-source native
   identity used for guarded Trash and permanent-delete checks is never persisted,
   displayed, or logged. Replacement, missing, unsupported, unavailable, and
   platform Trash outcomes enter diagnostics only as fixed categories.

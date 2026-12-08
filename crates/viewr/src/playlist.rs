@@ -454,6 +454,7 @@ impl Playlist {
 
         let previous_selected = self.files.get(self.index).cloned();
         let previous_selected_provenance = self.provenance.get(self.index).copied().flatten();
+        let previous_outside_filter = self.outside_filter;
         let previous_paths: HashSet<&Path> = self.files.iter().map(PathBuf::as_path).collect();
         let by_path: HashMap<&Path, RatingState> = self
             .files
@@ -517,9 +518,6 @@ impl Playlist {
         );
         self.empty_anchor = self.index;
         self.rebuild_visible();
-        self.outside_filter =
-            !self.visible_indices.is_empty() && !self.visible_indices.contains(&self.index);
-
         let selected_path = self.files.get(self.index).cloned();
         let followed_rename = previous_selected
             .as_ref()
@@ -527,6 +525,14 @@ impl Playlist {
             && selected_path
                 .as_ref()
                 .is_some_and(|path| rename_targets.contains(path));
+        let kept_previous = previous_selected
+            .as_ref()
+            .is_some_and(|old| selected_path.as_ref() == Some(old) || followed_rename);
+        self.outside_filter = (!self.visible_indices.is_empty()
+            && !self.visible_indices.contains(&self.index))
+            || (previous_outside_filter
+                && kept_previous
+                && !self.current_rating().matches(self.filter));
         PlaylistReconcile {
             removed,
             added,
@@ -1470,5 +1476,27 @@ mod tests {
         assert_eq!(playlist.show_all(), FilterSelection::Select(2));
         assert!(playlist.select(2));
         assert_eq!(playlist.files[playlist.index], path(1));
+    }
+
+    #[test]
+    fn reconcile_preserves_outside_filter_when_no_entries_match_filter() {
+        let mut playlist = Playlist::new(vec![path(0), path(1)], 0);
+        playlist.set_rating(&path(0), RatingState::Rated(Rating::new(5).unwrap()));
+        playlist.set_rating(&path(1), RatingState::Unrated);
+        assert_eq!(
+            playlist.set_filter(RatingFilter::AtLeast(Rating::new(4).unwrap())),
+            FilterSelection::Stay
+        );
+        // Rating the last matching photo down leaves visible_indices empty with outside_filter=true.
+        playlist.set_rating(&path(0), RatingState::Rated(Rating::new(1).unwrap()));
+        assert_eq!(playlist.visible_indices, [] as [usize; 0]);
+        assert!(playlist.outside_filter);
+        assert!(!playlist.empty_filter_can_show_all());
+
+        // An external folder reconcile adding an unrated file must keep outside_filter=true.
+        let reconcile = playlist.reconcile(vec![path(0), path(1), path(2)], vec![None; 3], None, 0);
+        assert_eq!(reconcile.selected_path, Some(path(0)));
+        assert!(playlist.outside_filter);
+        assert!(!playlist.empty_filter_can_show_all());
     }
 }

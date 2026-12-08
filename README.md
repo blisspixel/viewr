@@ -113,17 +113,18 @@ uninstall, Linux identity migration, or source builds, see
 | Fit or actual size | Space tap fits; double-click toggles Fit/100%; `Ctrl/Cmd+0` / `Ctrl/Cmd+1` |
 | Fullscreen | `F` or `F11`; Escape leaves after crop, Spot Heal, compare, and collage |
 | Full-image collage | Up or `Shift+G` (4, 9, 12 photos); Down steps back or opens; Enter opens; Escape leaves |
-| Two-up compare | `Shift+C` or View > Two-Up Compare (linked zoom and pan; `Tab` switches side; `1`-`5` rates; Escape returns; on `main` after v0.8.0) |
+| Two-up compare | `Shift+C` or View > Two-Up Compare (linked zoom and pan; `Tab` switches side; `1`-`5`/`0` rates; Escape returns; on `main` after v0.8.0) |
 | Zoom | `+`, `-`, wheel or trackpad (anchored under the pointer) |
 | Browse with the mouse | Back/Forward side buttons |
 | Tools, folder previews, image information | `T`, `G`, `I` |
 | Rate or clear rating | `1` through `5`, `0` |
 | Show unrated photos | View > Rating Filter > Unrated |
-| Crop or Spot Heal | `C`, `J` |
+| Crop or Spot Heal | `C`, `J` (`Ctrl/Cmd+Z` / `Ctrl/Cmd+Shift+Z` undo/redo Spot Heal; `/` refreshes source) |
+| Rotate and flip | `R`, `L`, `H`, `V` |
 | Reload after an external edit | `F5` |
 | Save As | `Ctrl/Cmd+Shift+S`, or File > Save Path |
 | Exit | File > Exit or Quit viewr; `Ctrl/Cmd+Q` |
-| Move current image to Trash | Delete |
+| Move current image to Trash | Delete (`Shift+Delete` permanently deletes after confirmation) |
 | Undo the latest recoverable Trash action | `U` |
 | Keyboard shortcuts | `?` or `F1`, or Help > Keyboard Shortcuts |
 
@@ -158,6 +159,7 @@ Local verification gate (pinned toolchain in `rust-toolchain.toml`):
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --all-targets --locked
+cargo test --workspace --doc --locked
 ```
 
 Read [Contributing](CONTRIBUTING.md), [Verification](docs/VERIFY.md),

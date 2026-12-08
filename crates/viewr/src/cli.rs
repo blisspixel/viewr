@@ -135,26 +135,32 @@ fn looks_like_path(path: &Path, exists: &dyn Fn(&Path) -> bool) -> bool {
         || text.contains(':')
 }
 
-fn parse_benchmark(rest: &[String]) -> Result<Invocation, String> {
+fn parse_benchmark(raw_rest: &[PathBuf]) -> Result<Invocation, String> {
     let mut verbose = false;
     let mut dir = None;
-    for argument in rest {
-        if argument == "--verbose" {
+    let mut end_of_options = false;
+    for raw_argument in raw_rest {
+        let argument = raw_argument.to_string_lossy();
+        if !end_of_options && argument == "--" {
+            end_of_options = true;
+            continue;
+        }
+        if !end_of_options && argument == "--verbose" {
             if verbose {
-                return Err(unexpected_argument(argument, "viewr benchmark"));
+                return Err(unexpected_argument(&argument, "viewr benchmark"));
             }
             verbose = true;
             continue;
         }
-        if argument.starts_with('-') {
-            return Err(unexpected_argument(argument, "viewr benchmark"));
+        if !end_of_options && argument.starts_with('-') {
+            return Err(unexpected_argument(&argument, "viewr benchmark"));
         }
         if dir.is_some() {
             return Err(
                 "usage: viewr benchmark [--verbose] [dir]. Try `viewr benchmark --help`.".into(),
             );
         }
-        dir = Some(PathBuf::from(argument));
+        dir = Some(raw_argument.clone());
     }
     Ok(Invocation::Benchmark { dir, verbose })
 }
@@ -172,6 +178,34 @@ fn parse_update(rest: &[String]) -> Result<Invocation, String> {
         return Err(unexpected_argument(argument, "viewr update"));
     }
     Ok(Invocation::Update { check_only })
+}
+
+fn parse_open(
+    args: &[PathBuf],
+    rest: &[String],
+    asked_for_help: bool,
+) -> Result<Invocation, String> {
+    if rest.first().is_some_and(|argument| argument == "--") {
+        if args.len() != 3 {
+            return Err("usage: viewr open <path>. Try `viewr open --help`.".into());
+        }
+        return Ok(Invocation::Gui {
+            image: Some(args[2].clone()),
+        });
+    }
+    if asked_for_help {
+        return Ok(Invocation::Help(HelpTopic::Open));
+    }
+    if let Some(flag) = rest.first().filter(|argument| argument.starts_with('-')) {
+        return Err(unexpected_argument(flag, "viewr open"));
+    }
+    if rest.len() > 1 {
+        return Err("usage: viewr open <path>. Try `viewr open --help`.".into());
+    }
+    let Some(image) = args.get(1).cloned() else {
+        return Err("usage: viewr open <path>. Try `viewr open --help`.".into());
+    };
+    Ok(Invocation::Gui { image: Some(image) })
 }
 
 fn unexpected_argument(argument: &str, command: &str) -> String {
@@ -246,7 +280,7 @@ where
             if asked_for_help {
                 return Ok(Invocation::Help(HelpTopic::Benchmark));
             }
-            parse_benchmark(&rest)
+            parse_benchmark(&args[1..])
         }
         "performance-probe" => {
             if asked_for_help {
@@ -262,21 +296,7 @@ where
                 image: args[1].clone(),
             })
         }
-        "open" => {
-            if asked_for_help {
-                return Ok(Invocation::Help(HelpTopic::Open));
-            }
-            if let Some(flag) = rest.first().filter(|argument| argument.starts_with('-')) {
-                return Err(unexpected_argument(flag, "viewr open"));
-            }
-            if rest.len() > 1 {
-                return Err("usage: viewr open <path>. Try `viewr open --help`.".into());
-            }
-            let Some(image) = args.get(1).cloned() else {
-                return Err("usage: viewr open <path>. Try `viewr open --help`.".into());
-            };
-            Ok(Invocation::Gui { image: Some(image) })
-        }
+        "open" => parse_open(&args, &rest, asked_for_help),
         // Flags that are not paths.
         flag if flag.starts_with('-') => Err(format!(
             "unknown option '{flag}'. Try `viewr help` for usage."
@@ -1143,12 +1163,7 @@ fn benchmark_to(
     writeln!(stdout, "{}", "-".repeat(64)).map_err(|e| e.to_string())?;
 
     if let Some(root) = dir {
-        let mut entries: Vec<_> = std::fs::read_dir(root)
-            .map_err(|e| e.to_string())?
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| p.is_file() && crate::fs::is_supported_image(p))
-            .collect();
+        let mut entries = crate::fs::scan_images(root).map_err(|e| e.to_string())?;
         entries.sort();
         if entries.is_empty() {
             return Err("no supported images in the given directory".into());
@@ -1200,18 +1215,14 @@ fn bench_one_path(
                 pixels = u64::from(img.width) * u64::from(img.height);
             }
             Err(error) => {
-                let name = path
-                    .file_name()
-                    .map_or_else(|| "(file)".into(), |s| s.to_string_lossy().into_owned());
+                let name = crate::prefetch::privacy_safe_file_name(path);
                 write_benchmark_skip(stderr, &name, &error, verbose, color_details)?;
                 return Ok(());
             }
         }
     }
     print_bench_row(
-        &path
-            .file_name()
-            .map_or_default(|s| s.to_string_lossy().into_owned()),
+        &crate::prefetch::privacy_safe_file_name(path),
         pixels,
         &times,
         stdout,
@@ -1259,7 +1270,7 @@ fn write_benchmark_skip(
     let reason = benchmark_reason(&failure.sentence);
     writeln!(stderr, "skip {name}: {reason}").map_err(|error| error.to_string())?;
     if verbose {
-        let detail = error.to_string();
+        let detail = sanitize_terminal_line(&error.to_string());
         if color_details {
             writeln!(stderr, "\u{1b}[2m{detail}\u{1b}[0m").map_err(|error| error.to_string())?;
         } else {
@@ -1267,6 +1278,24 @@ fn write_benchmark_skip(
         }
     }
     Ok(())
+}
+
+fn sanitize_terminal_line(value: &str) -> String {
+    value
+        .chars()
+        .map(|character| {
+            if character.is_control()
+                || matches!(
+                    character,
+                    '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}'
+                )
+            {
+                '?'
+            } else {
+                character
+            }
+        })
+        .collect()
 }
 
 /// Lowercase the first character and drop one trailing period.
@@ -2343,5 +2372,39 @@ mod tests {
             "skip half.jpg: the file is damaged or incomplete",
             "{error}"
         );
+    }
+
+    #[test]
+    fn open_and_benchmark_support_double_dash_and_sanitize_verbose_errors() {
+        let open = parse_args_with(["viewr", "open", "--", "-weird.png"], &|_| false).unwrap();
+        assert_eq!(
+            open,
+            Invocation::Gui {
+                image: Some(PathBuf::from("-weird.png"))
+            }
+        );
+        let bench = parse_args_with(["viewr", "benchmark", "--verbose", "--", "-dir"], &|_| {
+            false
+        })
+        .unwrap();
+        assert_eq!(
+            bench,
+            Invocation::Benchmark {
+                dir: Some(PathBuf::from("-dir")),
+                verbose: true,
+            }
+        );
+        let mut stderr = Vec::new();
+        super::write_benchmark_skip(
+            &mut stderr,
+            "photo.png",
+            &"bad\x1b[31m\r\nline",
+            true,
+            false,
+        )
+        .unwrap();
+        let text = String::from_utf8(stderr).unwrap();
+        assert!(!text.contains('\x1b'));
+        assert!(text.contains("bad?[31m??line"));
     }
 }

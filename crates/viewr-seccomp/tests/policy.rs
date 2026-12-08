@@ -171,17 +171,27 @@ fn network_policy_child_denies_native_and_x32_network_syscalls() {
         libc::EPERM,
     );
     #[cfg(target_arch = "x86_64")]
-    assert_errno(
-        unsafe {
-            libc::syscall(
-                libc::SYS_socket | X32_SYSCALL_BIT,
-                libc::AF_INET,
-                libc::SOCK_STREAM,
-                0,
-            )
-        },
-        libc::EPERM,
-    );
+    {
+        assert_errno(
+            unsafe {
+                libc::syscall(
+                    libc::SYS_socket | X32_SYSCALL_BIT,
+                    libc::AF_INET,
+                    libc::SOCK_STREAM,
+                    0,
+                )
+            },
+            libc::EPERM,
+        );
+        // Dedicated x32 compat numbers for sendmsg, recvmsg, sendmmsg, recvmmsg,
+        // setsockopt, and getsockopt must also fail with EPERM.
+        for x32_nr in [518_i64, 519, 536, 537, 541, 542] {
+            assert_errno(
+                unsafe { libc::syscall(x32_nr | X32_SYSCALL_BIT, -1, 0, 0, 0, 0, 0) },
+                libc::EPERM,
+            );
+        }
+    }
 }
 
 #[test]

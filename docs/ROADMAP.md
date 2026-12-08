@@ -263,35 +263,11 @@ the open hardware or accessibility evidence gates.
 | JPEG XL LF channel lengths | Shipped v0.7.9 | Adaptive low-frequency smoothing rejects channel buffers that do not share one grid instead of asserting. A release build no longer aborts on that malformed stream. |
 | Composed interface language | Shipped v0.7.10 | Spanish, French, and German own the status sentences that join a name, a count, or a measurement to the rest of the line. English wording stays the same. Native review of the whole catalog remains open. |
 | Failed open beside a preview | Shipped v0.7.11 | A kept RAW preview beside a file that cannot open keeps its filename. The failed-open status stays a reading gap away from the notice. The preview does not gain an Unrated or Reading chip. A rating key names the failed file and says to move to a photo. |
-| Failed-open filename slice | Shipped v0.8.0 | A failed open in the default 1000 by 700 window keeps the 120px filename slice in German, French, Spanish, and English. The rating notice uses the shorter move-to-a-photo sentence when the full sentence does not fit in two lines beside that slice. When the shorter sentence also does not fit, it truncates and the open status yields until the notice clears. The full sentence stays the tooltip and the accessible value. A wider window keeps the full sentence. |
+| Failed-open filename slice | Shipped v0.8.0 | A failed open in the default 1000 by 720 window keeps the 120px filename slice in German, French, Spanish, and English. The rating notice uses the shorter move-to-a-photo sentence when the full sentence does not fit in two lines beside that slice. When the shorter sentence also does not fit, it truncates and the open status yields until the notice clears. The full sentence stays the tooltip and the accessible value. A wider window keeps the full sentence. |
 
 Clipboard image open, touch gestures, and slideshow remain separately tracked
-candidates. Copying the on-screen image, the doctor report, plain-language
-failed opens, Windows catalog spelling, same-length rewrite rejection, the
-Linux window identity, and two-line top-bar notices shipped in v0.7.5.
-Transparency inspection, the local decode proof, the doctor decode self-test,
-and removal of an installer-owned tree shipped in v0.7.6. Damaged JPEG opens,
-RGB PNG icon entries, localized Image Information values, aligned CLI help,
-and typed Save Path shipped in v0.7.7. Named missing-format opens, damaged
-WebP, TIFF, and ICO files, the version command, benchmark path errors, stable folder
-order, AppleDouble sidecars, and the installer-script explanation shipped
-in v0.7.8. Windowed Fit, collage density, advance after rating, the Unrated
-filter, labelled DNG and Sony ARW previews, first-showable folder entry,
-JPEG rating times, the shortcut list, rating-notice lifetime, Windows Trash
-undo, arrow glyphs, the Linux archive floor, and rejection of unequal
-JPEG XL low-frequency channels shipped in v0.7.9. Composed interface
-language for the status, measurement, rating, Trash, and About lines
-shipped in v0.7.10. English wording stays the same. Native review of the
-catalogs remains open. A kept RAW preview beside a file that cannot open
-keeps its filename. The failed-open status stays a reading gap away from
-the notice. The preview does not gain an Unrated or Reading chip. A rating
-key names the failed file and says to move to a photo. That behavior
-shipped in v0.7.11. In v0.8.0, a failed open in the default window also
-keeps the filename readable in German, French, and Spanish, and the rating
-notice uses the shorter move-to-a-photo sentence when the full sentence
-does not fit in two lines.
-The viewing-control changes add no preference,
-catalog, or activity history.
+candidates. The viewing-control changes add no preference, catalog, or activity
+history.
 
 ### Version state and update points
 
@@ -307,7 +283,7 @@ catalog, or activity history.
 | Viewing and Linux-archive patch released | `0.7.9` | Candidate commit `c85a59458812648a3dc3a08fb4370e619f557454`, [candidate run 45931780878](https://github.com/blisspixel/viewr/actions/runs/45931780878), and tag commit `a0bb2f1bb1217566a3765c62468aa5a9be749a98` | [Release run 45937983450](https://github.com/blisspixel/viewr/actions/runs/45937983450) passed and published twelve immutable assets. Public archives, checksums, manifests, and provenance verified; extracted Linux doctor passed and the measured GLIBC floor is 2.39. Hardware, screen-reader, original-M1, and file-association rows stay open. This is not v0.8.0 |
 | Composed-language patch released | `0.7.10` | Candidate commit `344049641d95aa14030466d904c6a7dbcd2821c1`, [candidate run 46725139903](https://github.com/blisspixel/viewr/actions/runs/46725139903), and tag commit `ea04ff3a02ffc12ce441e32ccdbf43d65444873a` | [Release run 46746513189](https://github.com/blisspixel/viewr/actions/runs/46746513189) passed and published twelve immutable assets. Public archives, checksums, manifests, and provenance verified; extracted Linux doctor passed and the measured GLIBC floor is 2.39. Hardware, screen-reader, original-M1, and file-association rows stay open. This is not v0.8.0 |
 | Failed-open patch released | `0.7.11` | Candidate commit `7bb90ee1ba92289d4916ed6ac8e5af7acc2fafe4`, [candidate run 46966947074](https://github.com/blisspixel/viewr/actions/runs/46966947074), and tag commit `ceadb7efbfa2c8244999b1c86f8736a1bf29a227`. Earlier candidate run 46908863197 was invalidated by the pin-project-lite 0.2.19 refresh | [Release run 46988606610](https://github.com/blisspixel/viewr/actions/runs/46988606610) passed and published twelve immutable assets. Public archives, checksums, manifests, and provenance verified; extracted Linux doctor passed and the measured GLIBC floor is 2.39. Hardware, screen-reader, original-M1, and file-association rows stay open. This is not v0.8.0 |
-| Carried acceptance work | `0.8.0` after its version update | Full commit SHA plus one non-publishing candidate run | Collect open hardware and assistive-technology rows on a new candidate; never backfill a published tag |
+| Carried acceptance work | `0.9.0` after its version update | Full commit SHA plus one non-publishing candidate run | Collect open hardware and assistive-technology rows on a new candidate; never backfill a published tag |
 | v0.8 release line | `0.8.0` | Candidate commit `d23e97f7e6f923fee8ab7aa0e752778b6b366eb1`, [candidate run 47944252973](https://github.com/blisspixel/viewr/actions/runs/47944252973), and tag commit `17947495b074da9dc41388289951e84f3d268dbf` | [Release run 47957603442](https://github.com/blisspixel/viewr/actions/runs/47957603442) passed and published twelve immutable assets. Local `verify-published` and extracted Windows `viewr doctor` passed; Linux GLIBC floor is 2.39. Hardware, screen-reader, macOS bundle, Windows/macOS interactive association, original-M1, and native catalog rows remain open |
 
 The semantic version is not changed on every development commit. Before a

@@ -583,6 +583,11 @@ impl PrefetchCache {
     /// fit only by evicting a nearer neighbor, or that is itself outside the
     /// window and does not fit, is not cached, so a far decode never displaces
     /// the next image when large photos exhaust the byte budget.
+    #[must_use]
+    pub(crate) const fn max_bytes(&self) -> usize {
+        self.max_bytes
+    }
+
     pub(crate) fn insert_ranked(
         &mut self,
         path: PathBuf,
@@ -594,24 +599,37 @@ impl PrefetchCache {
         if image_bytes > self.max_bytes {
             return false;
         }
-        if let Some(replaced) = self.images.remove(&path) {
-            self.current_bytes = self.current_bytes.saturating_sub(replaced.rgba.len());
-            self.order.retain(|candidate| candidate != &path);
-        }
         let rank = |candidate: &Path| window.iter().position(|entry| entry == candidate);
         let new_rank = rank(&path);
-        while self.images.len() + 1 > self.capacity
-            || self.current_bytes.saturating_add(image_bytes) > self.max_bytes
+        let existing_bytes = self
+            .images
+            .get(&path)
+            .map_or(0, |existing| existing.rgba.len());
+        let mut simulated_len = self
+            .images
+            .len()
+            .saturating_sub(usize::from(self.images.contains_key(&path)));
+        let mut simulated_bytes = self.current_bytes.saturating_sub(existing_bytes);
+        let mut planned_victims: Vec<PathBuf> = Vec::new();
+        while simulated_len + 1 > self.capacity
+            || simulated_bytes.saturating_add(image_bytes) > self.max_bytes
         {
             let outside = self
                 .order
                 .iter()
-                .find(|candidate| rank(candidate).is_none())
+                .find(|candidate| {
+                    *candidate != &path
+                        && !planned_victims.contains(*candidate)
+                        && rank(candidate).is_none()
+                })
                 .cloned();
             let victim = outside.or_else(|| {
                 let new_rank = new_rank?;
                 self.order
                     .iter()
+                    .filter(|candidate| {
+                        *candidate != &path && !planned_victims.contains(*candidate)
+                    })
                     .filter_map(|candidate| rank(candidate).map(|ranked| (ranked, candidate)))
                     .filter(|(ranked, _)| *ranked > new_rank)
                     .max_by_key(|(ranked, _)| *ranked)
@@ -620,6 +638,19 @@ impl PrefetchCache {
             let Some(victim) = victim.filter(|_| new_rank.is_some()) else {
                 return false;
             };
+            let victim_bytes = self
+                .images
+                .get(&victim)
+                .map_or(0, |evicted| evicted.rgba.len());
+            simulated_len = simulated_len.saturating_sub(1);
+            simulated_bytes = simulated_bytes.saturating_sub(victim_bytes);
+            planned_victims.push(victim);
+        }
+        if let Some(replaced) = self.images.remove(&path) {
+            self.current_bytes = self.current_bytes.saturating_sub(replaced.rgba.len());
+            self.order.retain(|candidate| candidate != &path);
+        }
+        for victim in planned_victims {
             if let Some(evicted) = self.images.remove(&victim) {
                 self.current_bytes = self.current_bytes.saturating_sub(evicted.rgba.len());
             }
@@ -1447,5 +1478,27 @@ mod tests {
         assert!(cache.insert(selected_path.to_owned(), selected));
         assert!(cache.contains(selected_path));
         assert_eq!(cache.peek(selected_path).unwrap().rgba[0], 0);
+    }
+
+    #[test]
+    fn failed_insert_ranked_does_not_evict_lower_ranked_neighbors() {
+        let mut cache = PrefetchCache::with_limits(4, 256);
+        let window = vec![
+            PathBuf::from("rank0"),
+            PathBuf::from("rank1"),
+            PathBuf::from("rank2"),
+            PathBuf::from("rank3"),
+        ];
+        assert!(cache.insert_ranked(PathBuf::from("rank0"), bytes(0, 200), &window));
+        assert!(cache.insert_ranked(PathBuf::from("rank2"), bytes(2, 30), &window));
+        assert!(cache.insert_ranked(PathBuf::from("rank3"), bytes(3, 20), &window));
+        // rank1 (100 bytes) cannot fit without evicting rank0 (200 bytes), so
+        // insertion must fail without destructively evicting rank2 and rank3.
+        assert!(!cache.insert_ranked(PathBuf::from("rank1"), bytes(1, 100), &window));
+        assert!(cache.contains(std::path::Path::new("rank0")));
+        assert!(cache.contains(std::path::Path::new("rank2")));
+        assert!(cache.contains(std::path::Path::new("rank3")));
+        assert!(!cache.contains(std::path::Path::new("rank1")));
+        assert_eq!(cache.bytes(), 250);
     }
 }

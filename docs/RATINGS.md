@@ -86,8 +86,9 @@ Sources reviewed 2026-07-29.
 
 - `0` clears the rating after source writes have been disclosed for the session.
   `1` through `5` assign that exact rating. Key repeat is ignored.
-- Rating keys work only in normal image-viewing mode when no text or numeric field,
-  modal, menu, popup, Crop, Spot Heal, or destructive action owns input.
+- Rating keys work in normal image-viewing mode and in Two-Up Compare when no
+  text or numeric field, modal, menu, popup, Crop, Spot Heal, or destructive
+  action owns input.
 - Once the first-write disclosure opens, only its Save rating and Cancel actions
   may run from that frame's collected controls. An operating-system open, drop,
   completed folder open, filter replacement, navigation, or source reload cancels

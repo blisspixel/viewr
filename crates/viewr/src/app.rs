@@ -73,7 +73,7 @@ use crate::keyboard_route::{
     DeletionShortcut, EscapeAction, EscapeContext, compare_key_reaches_app, deletion_shortcut,
     escape_action, escape_press_reaches_app, is_fullscreen_toggle_key, is_space_key,
     is_trash_shortcut_key, mosaic_key_reaches_app, rating_assignment_for_key, rating_keys_apply,
-    repeated_viewer_action_allowed, route_consumed_keyboard_key_in_context,
+    repeated_viewer_action_allowed, route_consumed_keyboard_key_with_modifiers,
     single_key_shortcut_allowed, space_press_starts_hold, space_release_must_unwind,
     space_tap_fits, widget_popup_owns_event,
 };
@@ -492,6 +492,7 @@ struct PlaylistScope;
 #[derive(Default)]
 struct MosaicView {
     page: Option<crate::mosaic::MosaicPage>,
+    page_paths: Vec<PathBuf>,
     uploaded_paths: Vec<Option<PathBuf>>,
     unavailable_paths: HashSet<PathBuf>,
     memory_limited: bool,
@@ -1958,6 +1959,7 @@ impl App {
         }
         if self.compare.is_active() {
             self.sync_compare_after_catalog_change();
+            self.refresh_compare_pane_sources();
         }
         if self
             .playlist
@@ -1982,17 +1984,75 @@ impl App {
             .page
             .as_ref()
             .map_or(crate::mosaic::ENTRY_PAGE_SIZE, |page| page.page_size);
+        let anchor_index = self.playlist.as_ref().and_then(|playlist| {
+            let visible = playlist.visible_projection();
+            let old_focused = self.mosaic.page.as_ref().map(|page| page.focused);
+            if let Some(focused) = old_focused {
+                let candidate_order =
+                    (focused..self.mosaic.page_paths.len()).chain((0..focused).rev());
+                for slot in candidate_order {
+                    if let Some(path) = self.mosaic.page_paths.get(slot)
+                        && let Some(index) = playlist.catalog_index_of(path)
+                        && visible.contains(&index)
+                    {
+                        return Some(index);
+                    }
+                }
+            }
+            playlist.catalog_index()
+        });
         let page = self.playlist.as_ref().and_then(|playlist| {
             crate::mosaic::MosaicPage::around(
                 playlist.visible_projection(),
-                playlist.catalog_index()?,
+                anchor_index?,
                 page_size,
             )
         });
-        match page {
-            Some(page) if self.mosaic.page.as_ref() == Some(&page) => {}
-            Some(page) => self.install_mosaic_page(page),
-            None => self.leave_full_image_mosaic(),
+        let resolved_paths = page.as_ref().and_then(|page| {
+            let playlist = self.playlist.as_ref()?;
+            Some(
+                page.indices
+                    .iter()
+                    .filter_map(|&index| playlist.files.get(index).cloned())
+                    .collect::<Vec<_>>(),
+            )
+        });
+        match (page, resolved_paths) {
+            (Some(page), Some(paths))
+                if self.mosaic.page.as_ref() == Some(&page) && self.mosaic.page_paths == paths => {}
+            (Some(page), _) => self.install_mosaic_page(page),
+            (None, _) => self.leave_full_image_mosaic(),
+        }
+    }
+
+    fn refresh_compare_pane_sources(&mut self) {
+        if !self.compare.is_active() {
+            return;
+        }
+        let mut invalidated = false;
+        for slot in 0..2 {
+            let Some(path) = self.compare.pane_paths[slot].clone() else {
+                continue;
+            };
+            if self.session.presented_path.as_deref() == Some(path.as_path()) {
+                continue;
+            }
+            let stale = self
+                .prefetch_sources
+                .get(&path)
+                .is_some_and(|source| !source.version_is_current());
+            if stale {
+                self.remove_prefetched_image(&path);
+                self.prefetch_schedule.allow(&path);
+                self.compare.uploaded_paths[slot] = None;
+                self.compare.unavailable_paths.remove(&path);
+                invalidated = true;
+            }
+        }
+        if invalidated {
+            self.sync_compare_gpu();
+            self.kick_prefetch();
+            self.request_redraw();
         }
     }
 
@@ -2604,6 +2664,7 @@ impl App {
             self.compare.memory_limited = current_bytes >= crate::mosaic::MAX_CACHE_BYTES;
             self.compare.uploaded_paths = [None, None];
             self.sync_compare_gpu();
+            self.kick_prefetch();
         } else if let Some(page_size) = self.mosaic.page.as_ref().map(|page| page.page_size) {
             let current_bytes = self.current_image.as_ref().map_or(0, |img| img.rgba.len());
             self.remove_prefetched_image(path);
@@ -2613,7 +2674,9 @@ impl App {
             self.prefetch_sources
                 .retain(|candidate, _| prefetch.contains(candidate));
             self.mosaic.memory_limited = current_bytes >= crate::mosaic::MAX_CACHE_BYTES;
+            self.mosaic.uploaded_paths.fill(None);
             self.sync_mosaic_gpu();
+            self.kick_prefetch();
         }
     }
 
@@ -3363,11 +3426,23 @@ impl App {
         match rating_discovery_transition(filter, worker_active, has_loading_ratings) {
             RatingDiscoveryTransition::Apply => {}
             RatingDiscoveryTransition::Start => {
+                if self.compare.is_active() {
+                    self.clear_two_up_compare();
+                }
+                if self.mosaic.is_active() {
+                    self.clear_full_image_mosaic();
+                }
                 self.start_rating_discovery();
                 self.request_redraw();
                 return;
             }
             RatingDiscoveryTransition::KeepRunning => {
+                if self.compare.is_active() {
+                    self.clear_two_up_compare();
+                }
+                if self.mosaic.is_active() {
+                    self.clear_full_image_mosaic();
+                }
                 self.request_redraw();
                 return;
             }
@@ -3434,8 +3509,8 @@ impl App {
                 result_rx: receiver,
             });
         } else {
-            if let Some(playlist) = self.playlist.as_mut() {
-                playlist.show_all();
+            if let Some(selection) = self.playlist.as_mut().map(Playlist::show_all) {
+                self.apply_filter_selection(selection);
             }
             self.show_status_toast(self.language.localize(tr!(
                 "Could not finish reading folder ratings. Showing all images."
@@ -3445,10 +3520,18 @@ impl App {
 
     fn poll_rating_discovery(&mut self) {
         // A completed scan re-applies the rating filter, which can move or
-        // clear the selection. While a rating write is in flight the current
-        // image's rating is not final, so the result stays queued until the
-        // write settles; `about_to_wait` polls the write first.
-        if self.rating_write_worker.is_some() {
+        // clear the selection. Keep the result queued while a rating write or
+        // exclusive edit/save/curation workflow is active so in-progress work
+        // is never torn down mid-action.
+        if self.rating_write_worker.is_some()
+            || self.transform.is_cropping
+            || self.crop_job.is_some()
+            || self.heal.active
+            || self.heal.is_busy()
+            || self.heal.painting
+            || self.save_transaction_active()
+            || self.curation_worker.is_some()
+        {
             return;
         }
         let Some(worker) = self.rating_scan_worker.as_ref() else {
@@ -3478,8 +3561,8 @@ impl App {
             if let Some(probe) = self.performance_probe.as_mut() {
                 probe.rating_scan_failed = true;
             }
-            if let Some(playlist) = self.playlist.as_mut() {
-                playlist.show_all();
+            if let Some(selection) = self.playlist.as_mut().map(Playlist::show_all) {
+                self.apply_filter_selection(selection);
             }
             self.show_status_toast(self.language.localize(tr!(
                 "Could not finish reading folder ratings. Showing all images."
@@ -3859,6 +3942,12 @@ impl App {
             // so external disk changes are never silently discarded.
             return;
         }
+        let applies = crate::file_coherence::watch_applies(self.current_loaded_path(), &watch_path)
+            || ((self.compare.is_active() || self.mosaic.is_active())
+                && self.session.presented_path.as_deref() == Some(watch_path.as_path()));
+        if !applies {
+            return;
+        }
         let observation = watch
             .latest
             .lock()
@@ -3867,9 +3956,6 @@ impl App {
         let Some(observation) = observation else {
             return;
         };
-        if !crate::file_coherence::watch_applies(self.current_loaded_path(), &watch_path) {
-            return;
-        }
         let facts = crate::file_coherence::CoherenceFacts::from_observation(
             observation,
             crate::file_coherence::UnsavedEdits {
@@ -4176,6 +4262,9 @@ impl App {
     }
 
     fn screen_to_uv(&self, x: f64, y: f64) -> Option<(f32, f32)> {
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
         let renderer = self.renderer.as_ref()?;
         let win_size = renderer.window_size();
         if win_size.width == 0 || win_size.height == 0 {
@@ -4199,6 +4288,16 @@ impl App {
         p.scale[1] *= self.transform.zoom;
         p.offset[0] += self.transform.offset_x;
         p.offset[1] += self.transform.offset_y;
+
+        if !p.scale[0].is_finite()
+            || p.scale[0] <= 0.0
+            || !p.scale[1].is_finite()
+            || p.scale[1] <= 0.0
+            || !p.offset[0].is_finite()
+            || !p.offset[1].is_finite()
+        {
+            return None;
+        }
 
         let corner_x = (ndc_x - p.offset[0]) / p.scale[0];
         let corner_y = (ndc_y - p.offset[1]) / p.scale[1];
@@ -4333,9 +4432,14 @@ impl App {
     }
 
     fn install_mosaic_page(&mut self, page: crate::mosaic::MosaicPage) {
-        if self.playlist.is_none() {
+        let Some(page_paths) = self.playlist.as_ref().map(|playlist| {
+            page.indices
+                .iter()
+                .filter_map(|&index| playlist.files.get(index).cloned())
+                .collect::<Vec<_>>()
+        }) else {
             return;
-        }
+        };
         let current_bytes = self
             .current_image
             .as_ref()
@@ -4351,6 +4455,7 @@ impl App {
         }
         self.mosaic = MosaicView {
             uploaded_paths: vec![None; page.indices.len()],
+            page_paths,
             page: Some(page),
             memory_limited: current_bytes >= crate::mosaic::MAX_CACHE_BYTES,
             display_limited: false,
@@ -4379,6 +4484,7 @@ impl App {
     fn sync_collage_after_catalog_change(&mut self) {
         if self.compare.is_active() {
             self.sync_compare_after_catalog_change();
+            self.refresh_compare_pane_sources();
         }
         if !self.mosaic.is_active() {
             return;
@@ -4412,12 +4518,6 @@ impl App {
         }
         if self.block_browse_while_busy(BrowseTarget::RatingWriteTarget) {
             return;
-        }
-        if self.transform.is_cropping {
-            self.cancel_crop();
-        }
-        if self.heal.active {
-            self.toggle_heal_mode();
         }
         let Some(playlist) = self.playlist.as_ref() else {
             self.show_toast(
@@ -4480,7 +4580,7 @@ impl App {
             crate::compare::CompareSide::Right => right_path.clone(),
         };
         if let Some(playlist) = self.playlist.as_mut() {
-            playlist.index = pair.focused_index();
+            playlist.select(pair.focused_index());
         }
         self.context_menu_pos = None;
         self.cancel_rating_disclosure_for_source_change();
@@ -4550,6 +4650,7 @@ impl App {
             .as_deref()
             .is_some_and(|path| self.session.presented_path.as_deref() != Some(path));
         if needs_load && let Some(path) = selected {
+            self.transform = Transform::default();
             self.spawn_image_load(path);
         }
         self.kick_prefetch();
@@ -4586,6 +4687,7 @@ impl App {
                 .as_deref()
                 .is_some_and(|path| self.session.presented_path.as_deref() != Some(path));
             if needs_load && let Some(path) = selected {
+                self.transform = Transform::default();
                 self.spawn_image_load(path);
             }
             self.kick_prefetch();
@@ -4617,7 +4719,7 @@ impl App {
         }
         let focused_index = pair.focused_index();
         if let Some(playlist) = self.playlist.as_mut() {
-            playlist.index = focused_index;
+            playlist.select(focused_index);
             if let Some(path) = playlist.files.get(focused_index).cloned() {
                 self.cancel_rating_disclosure_for_source_change();
                 self.session.selected_path = Some(path);
@@ -5005,6 +5107,7 @@ impl App {
         self.announce_settled_rating(announce_view, assignment);
         if self.compare.is_active() {
             self.sync_compare_after_catalog_change();
+            self.refresh_compare_pane_sources();
         }
         if let Some(next) = advance_to {
             self.go_to_index(next);
@@ -5881,7 +5984,9 @@ impl App {
                         false
                     }
                     PrefetchDestination::CacheNeighbor => {
-                        let retained = if self.mosaic.is_active() || self.compare.is_active() {
+                        let image_bytes = image.image.rgba.len();
+                        let overview_active = self.mosaic.is_active() || self.compare.is_active();
+                        let retained = if overview_active {
                             self.insert_mosaic_image_if_fits(path.clone(), image)
                         } else {
                             self.insert_ranked_neighbor(path.clone(), image)
@@ -5899,7 +6004,7 @@ impl App {
                                 prefetch::privacy_safe_file_name(&path)
                             ));
                         }
-                        !retained
+                        !retained && (overview_active || image_bytes > self.prefetch.max_bytes())
                     }
                     PrefetchDestination::Ignore => false,
                 },
@@ -6044,11 +6149,11 @@ impl App {
         ) {
             return TrashQueueProgress::Running;
         }
-        self.revert_submitted_removal(&submitted);
         let abandoned = std::mem::take(&mut self.pending_trash);
-        for queued in &abandoned {
+        for queued in abandoned.iter().rev() {
             self.revert_submitted_removal(&queued.context);
         }
+        self.revert_submitted_removal(&submitted);
         let abandoned = abandoned.len();
         if abandoned > 0 {
             log::error!(
@@ -6072,7 +6177,7 @@ impl App {
     fn revert_abandoned_trash_queue(&mut self) -> usize {
         let abandoned = std::mem::take(&mut self.pending_trash);
         let count = abandoned.len();
-        for queued in &abandoned {
+        for queued in abandoned.iter().rev() {
             self.revert_submitted_removal(&queued.context);
         }
         count
@@ -6714,6 +6819,10 @@ impl App {
         if self.block_edit_history_while_busy(BlockedAction::StartHealStroke) {
             return;
         }
+        if self.copy_job.is_some() {
+            self.show_toast(self.language.localize(tr!("Wait for image copy to finish")));
+            return;
+        }
         self.heal.stroke.clear();
         let Some(point) = self.heal_point_at(self.cursor_pos) else {
             self.heal.painting = false;
@@ -6821,6 +6930,10 @@ impl App {
     fn poll_heal_result(&mut self) {
         use std::sync::mpsc::TryRecvError;
 
+        if self.copy_job.is_some() {
+            return;
+        }
+
         let polled = self.heal.worker.as_ref().map(|worker| {
             (
                 worker.result_rx.try_recv(),
@@ -6914,6 +7027,10 @@ impl App {
         if self.block_edit_history_while_busy(BlockedAction::UndoEdit) {
             return;
         }
+        if self.copy_job.is_some() {
+            self.show_toast(self.language.localize(tr!("Wait for image copy to finish")));
+            return;
+        }
         let result = {
             let (current_image, renderer, history) = (
                 &mut self.current_image,
@@ -6949,6 +7066,10 @@ impl App {
             return;
         }
         if self.block_edit_history_while_busy(BlockedAction::RedoEdit) {
+            return;
+        }
+        if self.copy_job.is_some() {
+            self.show_toast(self.language.localize(tr!("Wait for image copy to finish")));
             return;
         }
         let result = {
@@ -7677,8 +7798,8 @@ impl App {
             // bookkeeping and neighbor work. Store the listing's spelling.
             let stored = playlist.files[index].clone();
             self.session.selected_path = Some(stored);
-            self.kick_prefetch();
             self.sync_collage_after_catalog_change();
+            self.kick_prefetch();
             self.request_redraw();
             return;
         }
@@ -7692,8 +7813,8 @@ impl App {
         ) {
             self.spawn_image_load(next_path);
         }
-        self.kick_prefetch();
         self.sync_collage_after_catalog_change();
+        self.kick_prefetch();
     }
 
     fn handle_missing_selected_path(&mut self, path: PathBuf) {
@@ -9386,9 +9507,10 @@ impl ApplicationHandler<UserEvent> for App {
                             egui_popup_open,
                             self.context_menu_pos.is_some(),
                             text_input_owns_event,
-                        ]) && route_consumed_keyboard_key_in_context(
+                        ]) && route_consumed_keyboard_key_with_modifiers(
                             &event.logical_key,
                             self.escape_context(),
+                            primary_modifier_pressed(self.modifiers),
                         ))
                 }
                 WindowEvent::MouseInput { .. }
@@ -9630,6 +9752,11 @@ impl ApplicationHandler<UserEvent> for App {
                         && let Some(side) = self.compare.dragging_side
                         && let Some(panes) = self.compare_panes()
                     {
+                        if let Some((_, (click_x, click_y))) = self.last_click
+                            && !within_click_distance((click_x, click_y), (position.x, position.y))
+                        {
+                            self.last_click = None;
+                        }
                         let image_size = self.renderer.as_ref().and_then(|renderer| {
                             renderer
                                 .mosaic_image_size(side.slot())
@@ -9651,7 +9778,12 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                     return;
                 }
-                if self.mouse_right_down && self.heal.active {
+                if self.mouse_right_down
+                    && self.heal.active
+                    && !self.heal.is_busy()
+                    && !self.heal.painting
+                    && self.curation_worker.is_none()
+                {
                     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                     let new_radius = (f64::from(self.heal.brush_radius) + dx * 0.5).clamp(
                         f64::from(crate::heal::MIN_BRUSH_RADIUS),
@@ -9744,9 +9876,11 @@ impl ApplicationHandler<UserEvent> for App {
                     let dy = position.y - last_y;
                     if let Some(renderer) = self.renderer.as_mut() {
                         let win_size = renderer.window_size();
-                        self.transform.offset_x += (dx as f32) / (win_size.width as f32 / 2.0);
-                        self.transform.offset_y -= (dy as f32) / (win_size.height as f32 / 2.0);
-                        renderer.window().request_redraw();
+                        if win_size.width > 0 && win_size.height > 0 {
+                            self.transform.offset_x += (dx as f32) / (win_size.width as f32 / 2.0);
+                            self.transform.offset_y -= (dy as f32) / (win_size.height as f32 / 2.0);
+                            renderer.window().request_redraw();
+                        }
                     }
                     self.constrain_pan();
                 }
@@ -9912,8 +10046,12 @@ impl ApplicationHandler<UserEvent> for App {
                         }
                         Key::Named(NamedKey::Tab) => self.toggle_compare_focus(),
                         Key::Named(NamedKey::Enter) => self.open_focused_compare_photo(),
-                        Key::Named(NamedKey::ArrowRight) => self.step_compare_focused(1),
-                        Key::Named(NamedKey::ArrowLeft) => self.step_compare_focused(-1),
+                        Key::Named(NamedKey::ArrowRight | NamedKey::PageDown) => {
+                            self.step_compare_focused(1);
+                        }
+                        Key::Named(NamedKey::ArrowLeft | NamedKey::PageUp) => {
+                            self.step_compare_focused(-1);
+                        }
                         Key::Named(NamedKey::Home) => self.jump_compare_focused(false),
                         Key::Named(NamedKey::End) => self.jump_compare_focused(true),
                         Key::Character(c)
@@ -9945,6 +10083,15 @@ impl ApplicationHandler<UserEvent> for App {
                                 && single_key_shortcut_allowed(self.modifiers) =>
                         {
                             self.undo_trash();
+                        }
+                        Key::Character(c)
+                            if (c.eq_ignore_ascii_case("c") || c.eq_ignore_ascii_case("j"))
+                                && single_key_shortcut_allowed(self.modifiers) =>
+                        {
+                            self.show_toast(
+                                self.language
+                                    .localize(tr!("Leave two-up compare before editing")),
+                            );
                         }
                         Key::Character(c) if single_key_shortcut_allowed(self.modifiers) => {
                             if let Some(assignment) = rating_assignment_for_key(c.as_str(), repeat)

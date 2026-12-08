@@ -25,7 +25,7 @@ case "$arch" in
 esac
 
 candidate_dir="$repo/target/release-artifacts"
-candidate_archive="$candidate_dir/viewr-0.8.0-aarch64-apple-darwin.zip"
+candidate_archive="$candidate_dir/viewr-0.8.1-aarch64-apple-darwin.zip"
 candidate_binary="$repo/target/release/viewr"
 [ -f "$candidate_archive" ] || {
   echo "missing candidate archive: $candidate_archive" >&2
@@ -98,11 +98,11 @@ published_version=$("$published_release" --version)
 [ "$published_version" = "viewr 0.7.4" ]
 [ "$(readlink "$VIEWR_BIN_DIR/viewr")" = "$published_release" ]
 
-VIEWR_VERSION=0.8.0 VIEWR_LOCAL_RELEASE="$candidate_dir" sh "$repo/install.sh"
+VIEWR_VERSION=0.8.1 VIEWR_LOCAL_RELEASE="$candidate_dir" sh "$repo/install.sh"
 
-installed_release="$VIEWR_INSTALL_ROOT/releases/v0.8.0/viewr"
+installed_release="$VIEWR_INSTALL_ROOT/releases/v0.8.1/viewr"
 installed_version=$("$installed_release" --version)
-[ "$installed_version" = "viewr 0.8.0" ]
+[ "$installed_version" = "viewr 0.8.1" ]
 [ "$(readlink "$VIEWR_BIN_DIR/viewr")" = "$installed_release" ]
 retained_version=$("$published_release" --version)
 [ "$retained_version" = "viewr 0.7.4" ]
@@ -129,7 +129,7 @@ associations=$(find "$HOME" "$VIEWR_INSTALL_ROOT" \( -name '*.desktop' -o -name 
 "$VIEWR_BIN_DIR/viewr" doctor >/dev/null
 
 # Same-version reinstall stays idempotent.
-VIEWR_VERSION=0.8.0 VIEWR_LOCAL_RELEASE="$candidate_dir" sh "$repo/install.sh"
+VIEWR_VERSION=0.8.1 VIEWR_LOCAL_RELEASE="$candidate_dir" sh "$repo/install.sh"
 [ "$(readlink "$VIEWR_BIN_DIR/viewr")" = "$installed_release" ]
 
 # Explicit rollback to verified v0.7.4 restores the prior command cleanly.
@@ -138,7 +138,7 @@ VIEWR_VERSION=0.7.4 VIEWR_LOCAL_RELEASE="$published" sh "$repo/install.sh"
 [ "$("$VIEWR_BIN_DIR/viewr" --version)" = "viewr 0.7.4" ]
 
 # Re-update returns cleanly to the workspace candidate.
-VIEWR_VERSION=0.8.0 VIEWR_LOCAL_RELEASE="$candidate_dir" sh "$repo/install.sh"
+VIEWR_VERSION=0.8.1 VIEWR_LOCAL_RELEASE="$candidate_dir" sh "$repo/install.sh"
 [ "$(readlink "$VIEWR_BIN_DIR/viewr")" = "$installed_release" ]
 [ "$(file_sha256 "$installed_release")" = "$candidate_hash" ]
 

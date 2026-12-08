@@ -135,8 +135,10 @@ Four version states must not be conflated:
    currently v0.8.0.
 2. **Workspace version:** the semantic version compiled into `viewr`, used in
    archive names, and recorded in `Cargo.toml` and `Cargo.lock`. It is currently
-   `0.8.0`, the published release-readiness beta. The changelog records that
-   work under 0.8.0.
+   `0.8.1`, prepared for the security, two-up compare, and quality patch
+   candidate while `README.md` and `docs/INSTALL.md` stay on the published
+   v0.8.0 installers. The changelog records candidate work under Unreleased
+   until the tag-ready change.
 3. **Candidate identity:** the full commit SHA plus one non-publishing
    `Release artifacts` workflow run. A candidate is not a public release, even
    when its workspace version matches the public version. Never identify it by
@@ -258,6 +260,16 @@ application-bundle installation, Windows and macOS interactive file-association
 acceptance, and an original-M1 receipt remain open and are disclosed in
 `docs/releases/v0.8.0.md`.
 
+The v0.8.1 preparation advances the workspace version for the security, two-up
+compare, and quality patch over v0.8.0. It includes Two-Up Compare at linked
+zoom (#232), JPEG XL/OpenEXR/ICO/TIFF/HEIC/spline/DNG/ICC parser hardening,
+installer Zip Slip and TLS 1.2+ hardening, preference and Linux x32 seccomp
+hardening, SVG straight-alpha rendering, collage/compare/crop/prefetch/UI fixes,
+and ES/FR/DE catalog grammar corrections. README and INSTALL stay on the
+published v0.8.0 installers until the tag-ready change. Open representative-
+hardware, native assistive-technology, original-M1, and native catalog rows
+remain open and are disclosed in `docs/releases/v0.8.1.md`.
+
 Application source, dependencies, workflows, packaging, or user-facing behavior
 instructions changed after a candidate run invalidate that candidate and all
 evidence affected by it. Evidence records, actual release dates, public
@@ -293,7 +305,7 @@ production environment.
    validator when the required platform records are available:
 
    ```text
-   python -B scripts/product_quality_evidence.py gate docs/release-evidence/product-quality/v0.8.0
+   python -B scripts/product_quality_evidence.py gate docs/release-evidence/product-quality/v0.8.1
    ```
 
 2. On a feature branch, make the single version transition described in

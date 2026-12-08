@@ -28,9 +28,9 @@ pub(crate) const OFFICIAL_RELEASES_URL: &str = "https://github.com/blisspixel/vi
 pub(crate) const OFFICIAL_LATEST_RELEASE_URL: &str =
     "https://github.com/blisspixel/viewr/releases/latest";
 pub(crate) const WINDOWS_INSTALL_COMMAND: &str =
-    "irm https://github.com/blisspixel/viewr/releases/download/v0.8.0/install.ps1 | iex";
+    "irm https://github.com/blisspixel/viewr/releases/download/v0.8.1/install.ps1 | iex";
 pub(crate) const UNIX_INSTALL_COMMAND: &str =
-    "curl -fsSL https://github.com/blisspixel/viewr/releases/download/v0.8.0/install.sh | sh";
+    "curl -fsSL https://github.com/blisspixel/viewr/releases/download/v0.8.1/install.sh | sh";
 
 /// Which help screen the user asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1659,8 +1659,8 @@ mod tests {
         assert!(version.starts_with("viewr "));
 
         assert!(OFFICIAL_LATEST_RELEASE_URL.starts_with(OFFICIAL_RELEASES_URL));
-        assert!(WINDOWS_INSTALL_COMMAND.contains("/releases/download/v0.8.0/"));
-        assert!(UNIX_INSTALL_COMMAND.contains("/releases/download/v0.8.0/"));
+        assert!(WINDOWS_INSTALL_COMMAND.contains("/releases/download/v0.8.1/"));
+        assert!(UNIX_INSTALL_COMMAND.contains("/releases/download/v0.8.1/"));
         assert!(!WINDOWS_INSTALL_COMMAND.contains("/main/"));
         assert!(!UNIX_INSTALL_COMMAND.contains("/main/"));
         let manual = manual_guidance(release_guidance());
@@ -1670,10 +1670,10 @@ mod tests {
         assert!(manual.contains("verifies the release checksum and manifest"));
         assert!(manual.contains("cargo build --release --workspace --locked"));
         assert!(manual.contains("creates no background updater"));
-        assert!(manual.contains("immutable v0.8.0 installer script"));
+        assert!(manual.contains("immutable v0.8.1 installer script"));
         assert!(manual.contains("newest stable release"));
-        assert!(manual.contains("VIEWR_VERSION=0.8.0"));
-        assert!(manual.contains("-Version 0.8.0"));
+        assert!(manual.contains("VIEWR_VERSION=0.8.1"));
+        assert!(manual.contains("-Version 0.8.1"));
         assert!(!manual.contains("git pull"));
         assert!(!manual.contains("latest version"));
 

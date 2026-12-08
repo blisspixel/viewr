@@ -10,9 +10,8 @@ code, and where possible it's enforced in CI so it can't quietly regress.
   graph has no HTTP, TLS, remote-service, or telemetry client. Linux permits local
   Unix-domain IPC for desktop and accessibility integration, while an early kernel
   policy denies Internet socket creation and io_uring for every command except
-  `viewr update`. In source after the v0.7.11 tag, that command contacts the
-  official release page only when you run it. It is not in the published
-  v0.7.11 archives.
+  `viewr update`. Shipped in v0.8.0, that command contacts the official release
+  page only when you run it.
 - viewr **collects nothing.** No telemetry, no analytics, no usage metrics, no
   "help us improve" data, no crash reports sent anywhere.
 - viewr **keeps no logs of your activity.** Which files you open, which folders you
@@ -119,8 +118,7 @@ A promise you can verify beats a promise you have to trust.
    and io_uring with seccomp, mirrors those denials onto x32 syscall aliases on
    x86-64, and verifies that an Internet socket fails with `EPERM`.
    `viewr update` stops after the D-Bus check so the system HTTPS tool can run.
-   That command is source after the v0.7.11 tag and is not in the published
-   archives. Startup fails closed if any selected step fails.
+   Startup fails closed if any selected step fails.
 2. **Network-denied packaging profiles.** The repository contains local packaging
    profiles with no network entitlement:
    - **macOS**: App Sandbox, no `com.apple.security.network.*` entitlement.
@@ -399,8 +397,7 @@ launch a default application without the chooser.
 ## Updates
 
 viewr does **not** check for updates in the background or contact any server on
-launch. The published v0.7.11 binary does not include a release check. In
-source after that tag, `viewr update` contacts the official GitHub release
+launch. Shipped in v0.8.0, `viewr update` contacts the official GitHub release
 page only when you run it. `viewr update --check` prints the running version, the latest stable
 release, and the release notes link, and it does not install. Without `--check`,
 an installer-owned copy asks for yes before it runs the documented installer.

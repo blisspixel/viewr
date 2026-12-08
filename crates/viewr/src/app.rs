@@ -1569,7 +1569,8 @@ impl App {
         }
         self.cancel_open_with_check();
         let extensions = crate::fs::supported_extensions().collect::<Vec<_>>();
-        let mut dialog = rfd::FileDialog::new().add_filter("Images", &extensions);
+        let mut dialog =
+            rfd::FileDialog::new().add_filter(self.language.text(tr!("Images")), &extensions);
         if let Some(renderer) = &self.renderer {
             dialog = dialog.set_parent(renderer.window().as_ref());
         }
@@ -2583,6 +2584,15 @@ impl App {
             }
         }
         self.start_coherence_watch();
+        self.sync_active_overview_after_presentation(path);
+        if !full_resolution {
+            self.show_toast(self.language.localize(tr!(
+                "Full image shown as a GPU-limited preview; export remains full resolution"
+            )));
+        }
+    }
+
+    fn sync_active_overview_after_presentation(&mut self, path: &Path) {
         if self.compare.is_active() {
             let current_bytes = self.current_image.as_ref().map_or(0, |img| img.rgba.len());
             self.remove_prefetched_image(path);
@@ -2594,11 +2604,16 @@ impl App {
             self.compare.memory_limited = current_bytes >= crate::mosaic::MAX_CACHE_BYTES;
             self.compare.uploaded_paths = [None, None];
             self.sync_compare_gpu();
-        }
-        if !full_resolution {
-            self.show_toast(self.language.localize(tr!(
-                "Full image shown as a GPU-limited preview; export remains full resolution"
-            )));
+        } else if let Some(page_size) = self.mosaic.page.as_ref().map(|page| page.page_size) {
+            let current_bytes = self.current_image.as_ref().map_or(0, |img| img.rgba.len());
+            self.remove_prefetched_image(path);
+            let neighbor_budget = crate::mosaic::MAX_CACHE_BYTES.saturating_sub(current_bytes);
+            self.prefetch.set_limits(page_size, neighbor_budget);
+            let prefetch = &self.prefetch;
+            self.prefetch_sources
+                .retain(|candidate, _| prefetch.contains(candidate));
+            self.mosaic.memory_limited = current_bytes >= crate::mosaic::MAX_CACHE_BYTES;
+            self.sync_mosaic_gpu();
         }
     }
 
@@ -2676,13 +2691,24 @@ impl App {
         }
     }
 
+    fn exit_heal_mode_for_source_change(&mut self) {
+        self.heal.reset_for_image();
+        if self.heal.active {
+            self.heal.active = false;
+            if let Some((show_tools, tools_open)) = self.tools_before_heal.take() {
+                self.show_tools_panel = show_tools;
+                self.tools_panel_open = tools_open;
+            }
+        }
+    }
+
     fn invalidate_displayed_image(&mut self) {
         self.cancel_rating_disclosure_for_source_change();
         self.external_edit_pending = external_edit_pending_after_frame_transition(
             self.external_edit_pending,
             PresentedFrameTransition::Invalidate,
         );
-        self.heal.reset_for_image();
+        self.exit_heal_mode_for_source_change();
         self.cancel_crop_work();
         self.preview_job = None;
         self.preview_load_retry_blocked = false;
@@ -2717,7 +2743,7 @@ impl App {
             self.external_edit_pending,
             PresentedFrameTransition::RetainForReplacement,
         );
-        self.heal.reset_for_image();
+        self.exit_heal_mode_for_source_change();
         self.cancel_crop_work();
         self.preview_job = None;
         self.preview_load_retry_blocked = false;
@@ -3820,6 +3846,19 @@ impl App {
             return;
         };
         let watch_path = watch.path.clone();
+        let busy = crate::file_coherence::SessionBusy {
+            loading: self.session.is_loading() || self.preview_job.is_some(),
+            saving: self.save_transaction_active(),
+            healing: self.heal.is_busy() || self.heal.painting,
+            cropping: self.crop_job.is_some(),
+            curating: self.curation_worker.is_some(),
+            rating: self.rating_write_worker.is_some() || self.rating_scan_worker.is_some(),
+        };
+        if crate::file_coherence::session_is_busy(busy) {
+            // Keep any pending observation queued until the busy operation ends
+            // so external disk changes are never silently discarded.
+            return;
+        }
         let observation = watch
             .latest
             .lock()
@@ -3840,18 +3879,11 @@ impl App {
                     || self.heal.is_busy()
                     || self.heal.painting
                     || self.heal.history.can_undo(),
-                rotated_or_flipped: self.transform.rotation_steps != 0
+                rotated_or_flipped: self.transform.rotation_steps.rem_euclid(4) != 0
                     || self.transform.flip_h
                     || self.transform.flip_v,
             },
-            crate::file_coherence::SessionBusy {
-                loading: self.session.is_loading() || self.preview_job.is_some(),
-                saving: self.save_transaction_active(),
-                healing: self.heal.is_busy() || self.heal.painting,
-                cropping: self.crop_job.is_some(),
-                curating: self.curation_worker.is_some(),
-                rating: self.rating_write_worker.is_some() || self.rating_scan_worker.is_some(),
-            },
+            busy,
         );
         self.apply_coherence_action(crate::file_coherence::coalesce(
             crate::file_coherence::CoherenceAction::Ignore,
@@ -4296,6 +4328,7 @@ impl App {
         ) else {
             return;
         };
+        self.pause_animation();
         self.install_mosaic_page(page);
     }
 
@@ -4429,6 +4462,7 @@ impl App {
         if self.mosaic.is_active() {
             self.clear_full_image_mosaic();
         }
+        self.pause_animation();
         self.install_compare_pair(pair, true);
     }
 
@@ -4600,6 +4634,9 @@ impl App {
     }
 
     fn step_compare_focused(&mut self, delta: isize) {
+        if self.block_browse_while_busy(BrowseTarget::RatingWriteTarget) {
+            return;
+        }
         let Some(mut pair) = self.compare.pair.clone() else {
             return;
         };
@@ -4613,6 +4650,9 @@ impl App {
     }
 
     fn jump_compare_focused(&mut self, to_end: bool) {
+        if self.block_browse_while_busy(BrowseTarget::RatingWriteTarget) {
+            return;
+        }
         let Some(mut pair) = self.compare.pair.clone() else {
             return;
         };
@@ -5123,6 +5163,9 @@ impl App {
     }
 
     fn move_mosaic_page(&mut self, delta: isize) {
+        if self.block_browse_while_busy(BrowseTarget::RatingWriteTarget) {
+            return;
+        }
         let Some(current) = self.mosaic.page.as_ref() else {
             return;
         };
@@ -5136,6 +5179,9 @@ impl App {
     }
 
     fn step_mosaic_density(&mut self, denser: bool) {
+        if self.block_browse_while_busy(BrowseTarget::RatingWriteTarget) {
+            return;
+        }
         let Some(page) = self.mosaic.page.clone() else {
             return;
         };
@@ -5183,6 +5229,9 @@ impl App {
                 .and_then(|_| self.playlist.as_ref()?.files.get(index))
         });
         if ready.is_none() {
+            return;
+        }
+        if self.block_browse_while_busy(self.browse_target(index)) {
             return;
         }
         self.clear_full_image_mosaic();
@@ -6398,11 +6447,18 @@ impl App {
     fn swap_crop_ratio(&mut self) {
         let swapped = match self.transform.crop_ratio {
             CropRatio::Original => {
+                let quarter_turned = self.transform.rotation_steps.rem_euclid(2) != 0;
                 let Some((width, height)) = self
                     .renderer
                     .as_ref()
                     .and_then(Renderer::image_size)
-                    .and_then(|(width, height)| reduced_crop_ratio(height, width))
+                    .and_then(|(width, height)| {
+                        if quarter_turned {
+                            reduced_crop_ratio(width, height)
+                        } else {
+                            reduced_crop_ratio(height, width)
+                        }
+                    })
                 else {
                     return;
                 };
@@ -8545,6 +8601,9 @@ impl App {
     /// are quantized as whole multiples of their reduced integer components,
     /// so the exported pixel dimensions keep the ratio exactly.
     fn apply_crop_rect(&mut self) {
+        if !self.transform.is_cropping || self.transform.crop_rect.is_none() {
+            return;
+        }
         if let Some(message) = crop_recovery_blocker(
             self.language,
             self.crop_recovery_unsettled,
@@ -9229,10 +9288,29 @@ impl ApplicationHandler<UserEvent> for App {
             }
             egui_consumed = response.consumed;
             text_input_owns_event = crate::ui::path_input_has_focus(&renderer.egui_ctx);
+            let slider_owns_event = crate::ui::slider_has_focus(&renderer.egui_ctx);
             egui_popup_open = widget_popup_owns_event(
                 popup_was_open,
                 egui::Popup::is_any_open(&renderer.egui_ctx),
             );
+            if slider_owns_event
+                && let WindowEvent::KeyboardInput { event, .. } = &event
+                && matches!(
+                    &event.logical_key,
+                    winit::keyboard::Key::Named(
+                        winit::keyboard::NamedKey::ArrowLeft
+                            | winit::keyboard::NamedKey::ArrowRight
+                            | winit::keyboard::NamedKey::ArrowUp
+                            | winit::keyboard::NamedKey::ArrowDown
+                            | winit::keyboard::NamedKey::Home
+                            | winit::keyboard::NamedKey::End
+                            | winit::keyboard::NamedKey::PageUp
+                            | winit::keyboard::NamedKey::PageDown
+                    )
+                )
+            {
+                text_input_owns_event = true;
+            }
         }
         record_idle_event_attribution(
             self.performance_probe.as_mut(),
@@ -9257,6 +9335,11 @@ impl ApplicationHandler<UserEvent> for App {
                     button: winit::event::MouseButton::Left,
                     ..
                 } => true,
+                WindowEvent::MouseInput {
+                    state: winit::event::ElementState::Released,
+                    button: winit::event::MouseButton::Right,
+                    ..
+                } if self.mouse_right_down => true,
                 WindowEvent::CursorMoved { .. }
                     if self.heal.painting || self.transform.is_panning =>
                 {
@@ -9290,6 +9373,7 @@ impl ApplicationHandler<UserEvent> for App {
                                 event.repeat,
                             ),
                             text_input_owns_event,
+                            &event.logical_key,
                         )
                         || (!application_shortcuts_blocked([
                             self.show_about,
@@ -9355,6 +9439,8 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::Focused(true) => self.refresh_system_accessibility(),
             WindowEvent::Focused(false) => {
                 self.mouse_left_down = false;
+                self.mouse_right_down = false;
+                self.right_click_start = None;
                 self.space_held = false;
                 self.space_dragged = false;
                 self.transform.is_panning = false;
@@ -9369,6 +9455,8 @@ impl ApplicationHandler<UserEvent> for App {
                     self.finish_heal_stroke();
                 }
                 self.mouse_left_down = false;
+                self.mouse_right_down = false;
+                self.right_click_start = None;
                 self.transform.is_panning = false;
                 self.transform.crop_start = None;
                 self.compare.dragging_side = None;
@@ -9702,6 +9790,7 @@ impl ApplicationHandler<UserEvent> for App {
                     self.show_keyboard_shortcuts,
                     crate::keyboard_route::shortcut_key_is_a_new_press(pressed, repeat),
                     text_input_owns_event,
+                    &logical_key,
                 ) {
                     self.show_keyboard_shortcuts = false;
                     self.request_redraw();
@@ -9993,7 +10082,7 @@ impl ApplicationHandler<UserEvent> for App {
                     Key::Character(c) if single_key_shortcut_allowed(self.modifiers) => {
                         self.handle_single_key_shortcut(c.as_str());
                     }
-                    Key::Named(NamedKey::Enter) => {
+                    Key::Named(NamedKey::Enter) if self.transform.is_cropping => {
                         self.apply_crop_rect();
                     }
                     Key::Named(NamedKey::ArrowRight) if self.transform.is_cropping => {

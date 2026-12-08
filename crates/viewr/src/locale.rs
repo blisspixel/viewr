@@ -993,6 +993,12 @@ const MESSAGES: &[Message] = &[
         german: "Bildinformationen",
     },
     Message {
+        english: "Images",
+        spanish: "Imágenes",
+        french: "Images",
+        german: "Bilder",
+    },
+    Message {
         english: "IMAGE INFORMATION",
         spanish: "INFORMACIÓN DE LA IMAGEN",
         french: "INFORMATIONS SUR L’IMAGE",

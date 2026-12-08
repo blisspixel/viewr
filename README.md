@@ -113,7 +113,7 @@ uninstall, Linux identity migration, or source builds, see
 | Previous or next page or frame | `[` / `]` |
 | Pan | Drag the image; hold Space for temporary pan in Crop or Spot Heal |
 | Fit or actual size | Space tap fits; double-click toggles Fit/100%; `Ctrl/Cmd+0` / `Ctrl/Cmd+1` |
-| Fullscreen | `F` or `F11`; Escape leaves after crop and Spot Heal |
+| Fullscreen | `F` or `F11`; Escape leaves after crop, Spot Heal, compare, and collage |
 | Full-image collage | Up or `Shift+G` (4, 9, 12 photos); Down steps back or opens; Enter opens; Escape leaves |
 | Two-up compare | `Shift+C` or View > Two-Up Compare (linked zoom and pan; `Tab` switches side; `1`-`5` rates; Escape returns; on `main` after v0.8.0) |
 | Zoom | `+`, `-`, wheel or trackpad (anchored under the pointer) |

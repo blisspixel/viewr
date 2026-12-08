@@ -270,16 +270,39 @@ pub(crate) const fn shortcut_key_is_a_new_press(pressed: bool, repeat: bool) -> 
     pressed && !repeat
 }
 
-/// While the shortcut panel is open, a new key press closes it and must not
-/// also run that key's command. Pass [`shortcut_key_is_a_new_press`] as
-/// `pressed` so a key repeat stays with the panel.
+/// While the shortcut panel is open, a new non-navigation key press closes it
+/// and must not also run that key's command. Modifier keys, `Tab`, and scroll
+/// navigation keys stay with the modal so keyboard and assistive-technology
+/// users can scroll and focus its contents.
 #[must_use]
-pub(crate) const fn shortcuts_panel_takes_key(
+pub(crate) fn shortcuts_panel_takes_key(
     panel_open: bool,
     pressed: bool,
     text_input: bool,
+    key: &Key,
 ) -> bool {
-    panel_open && pressed && !text_input
+    panel_open
+        && pressed
+        && !text_input
+        && !matches!(
+            key,
+            Key::Named(
+                NamedKey::Shift
+                    | NamedKey::Control
+                    | NamedKey::Alt
+                    | NamedKey::AltGraph
+                    | NamedKey::Super
+                    | NamedKey::Meta
+                    | NamedKey::Hyper
+                    | NamedKey::Tab
+                    | NamedKey::ArrowUp
+                    | NamedKey::ArrowDown
+                    | NamedKey::PageUp
+                    | NamedKey::PageDown
+                    | NamedKey::Home
+                    | NamedKey::End
+            )
+        )
 }
 
 /// Keys collage must receive even when a photo button holds AccessKit focus.
@@ -551,19 +574,40 @@ mod tests {
         assert!(shortcut_key_is_a_new_press(true, false));
         assert!(!shortcut_key_is_a_new_press(true, true));
         assert!(!shortcut_key_is_a_new_press(false, false));
+        let escape = Key::Named(NamedKey::Escape);
         assert!(shortcuts_panel_takes_key(
             true,
             shortcut_key_is_a_new_press(true, false),
             false,
+            &escape,
         ));
         assert!(!shortcuts_panel_takes_key(
             true,
             shortcut_key_is_a_new_press(true, true),
             false,
+            &escape,
         ));
-        assert!(!shortcuts_panel_takes_key(true, true, true));
-        assert!(!shortcuts_panel_takes_key(false, true, false));
-        assert!(!shortcuts_panel_takes_key(true, false, false));
+        assert!(!shortcuts_panel_takes_key(true, true, true, &escape));
+        assert!(!shortcuts_panel_takes_key(false, true, false, &escape));
+        assert!(!shortcuts_panel_takes_key(true, false, false, &escape));
+        for retained in [
+            NamedKey::Shift,
+            NamedKey::Control,
+            NamedKey::Alt,
+            NamedKey::Super,
+            NamedKey::Tab,
+            NamedKey::ArrowUp,
+            NamedKey::ArrowDown,
+            NamedKey::PageUp,
+            NamedKey::PageDown,
+            NamedKey::Home,
+            NamedKey::End,
+        ] {
+            assert!(
+                !shortcuts_panel_takes_key(true, true, false, &Key::Named(retained)),
+                "{retained:?} must stay with the shortcuts modal for scrolling/focus"
+            );
+        }
     }
 
     #[test]

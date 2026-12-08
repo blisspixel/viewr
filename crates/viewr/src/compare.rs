@@ -233,19 +233,21 @@ impl ComparePair {
         if projection.len() < 2 {
             return false;
         }
+        let find_path = |path: &Path| {
+            files
+                .iter()
+                .position(|candidate| candidate.as_path() == path)
+                .or_else(|| {
+                    files
+                        .iter()
+                        .position(|candidate| crate::fs::catalog_paths_match(candidate, path))
+                })
+        };
         let remapped_left = previous_paths[0]
-            .and_then(|path| {
-                files
-                    .iter()
-                    .position(|candidate| candidate.as_path() == path)
-            })
+            .and_then(find_path)
             .filter(|index| projection.binary_search(index).is_ok());
         let remapped_right = previous_paths[1]
-            .and_then(|path| {
-                files
-                    .iter()
-                    .position(|candidate| candidate.as_path() == path)
-            })
+            .and_then(find_path)
             .filter(|index| projection.binary_search(index).is_ok());
         match (remapped_left, remapped_right) {
             (Some(left), Some(right)) if left != right => {

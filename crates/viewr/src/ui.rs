@@ -896,6 +896,9 @@ fn actions_owned_by_modal(mut actions: Vec<UiAction>, frame: &UiFrameOwned) -> V
 /// Render the UI overlays and return a list of actions triggered by the user.
 pub(crate) fn render(ui: &mut egui::Ui, frame: &UiFrameOwned) -> Vec<UiAction> {
     let mut actions = Vec::new();
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(egui::Id::unique(HEAL_SLIDER_FOCUSED_KEY), false);
+    });
     reserve_zoom_keys_for_the_image(ui.ctx());
     apply_chrome_theme(ui.ctx(), frame.theme_mode);
     let colors = chrome_colors(ui);
@@ -3333,10 +3336,11 @@ fn rating_filter_menu(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, chrome: Ch
 fn panels_menu(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, chrome: ChromeViewModel) {
     ui.set_min_width(224.0);
     for choice in chrome.dock.panel_toggles() {
+        let translated_label = chrome.language().text(choice.label);
         let response = ui
             .add_enabled(
                 choice.enabled,
-                egui::Button::new(choice.label)
+                egui::Button::new(translated_label)
                     .shortcut_text(choice.shortcut)
                     .selected(choice.selected)
                     .min_size(Vec2::new(ui.available_width(), 0.0)),
@@ -3346,7 +3350,7 @@ fn panels_menu(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, chrome: ChromeVie
                     .language()
                     .fill(
                         tr!("Toggle {panel} ({shortcut})"),
-                        &[("panel", choice.label), ("shortcut", choice.shortcut)],
+                        &[("panel", translated_label), ("shortcut", choice.shortcut)],
                     )
                     .into_string(),
             );
@@ -4780,16 +4784,32 @@ fn render_save_path_entry(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, frame:
     }
 }
 
+const HEAL_SLIDER_FOCUSED_KEY: &str = "heal_slider_focused";
+
 pub(crate) fn path_input_has_focus(ctx: &egui::Context) -> bool {
-    ctx.memory(|memory| {
-        [
-            "menu_path_input",
-            "empty_path_input",
-            "menu_save_path_input",
-        ]
-        .into_iter()
-        .any(|id| memory.focused() == Some(egui::Id::unique(id)))
-    })
+    let focused = ctx.memory(egui::Memory::focused);
+    let Some(focused_id) = focused else {
+        return false;
+    };
+    let is_named_path = [
+        "menu_path_input",
+        "empty_path_input",
+        "menu_save_path_input",
+    ]
+    .into_iter()
+    .any(|id| focused_id == egui::Id::unique(id));
+    is_named_path || egui::TextEdit::load_state(ctx, focused_id).is_some()
+}
+
+fn set_heal_slider_focused(ctx: &egui::Context, focused: bool) {
+    ctx.data_mut(|data| {
+        data.insert_temp(egui::Id::unique(HEAL_SLIDER_FOCUSED_KEY), focused);
+    });
+}
+
+pub(crate) fn slider_has_focus(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(egui::Id::unique(HEAL_SLIDER_FOCUSED_KEY)))
+        .unwrap_or(false)
 }
 
 fn paint_empty_image_icon(painter: &egui::Painter, rect: Rect, colors: ChromeColors) {
@@ -5800,15 +5820,15 @@ fn render_heal_controls(
     )
     .suffix(" px");
     let adjust_enabled = chrome.is_enabled(ChromeControl::HealAdjust);
-    let response = ui.add_enabled(adjust_enabled, slider);
-    response.widget_info(|| {
+    let radius_response = ui.add_enabled(adjust_enabled, slider);
+    radius_response.widget_info(|| {
         WidgetInfo::slider(
             ui.is_enabled() && adjust_enabled,
             f64::from(radius),
             frame.text(tr!("Brush radius")),
         )
     });
-    if response.changed() {
+    if radius_response.changed() {
         actions.push(UiAction::SetHealBrushRadius(radius));
     }
 
@@ -5821,19 +5841,23 @@ fn render_heal_controls(
     );
     let feather_slider =
         egui::Slider::new(&mut feather, 0..=crate::heal::MAX_FEATHER_PERCENT).suffix("%");
-    let response = ui
+    let feather_response = ui
         .add_enabled(adjust_enabled, feather_slider)
         .on_hover_text(frame.text(tr!("Softens the repair edge outward from the painted area")));
-    response.widget_info(|| {
+    feather_response.widget_info(|| {
         WidgetInfo::slider(
             ui.is_enabled() && adjust_enabled,
             f64::from(feather),
             frame.text(tr!("Feather")),
         )
     });
-    if response.changed() {
+    if feather_response.changed() {
         actions.push(UiAction::SetHealFeather(feather));
     }
+    set_heal_slider_focused(
+        ui.ctx(),
+        radius_response.has_focus() || feather_response.has_focus(),
+    );
 
     ui.add_space(12.0);
     let source_label = frame.heal_source.map_or_else(
@@ -8120,6 +8144,55 @@ mod tests {
             !pane_ids.contains(&modal_update.focus),
             "compare pane must not steal focus while a modal dialog is open"
         );
+    }
+
+    #[test]
+    fn panels_menu_translates_panel_names_across_languages() {
+        for (language, expected_labels) in [
+            (
+                Language::Spanish,
+                [
+                    "Herramientas",
+                    "Vistas previas de carpeta",
+                    "Información de la imagen",
+                ],
+            ),
+            (
+                Language::German,
+                ["Werkzeuge", "Ordnervorschau", "Bildinformationen"],
+            ),
+        ] {
+            let context = egui::Context::default();
+            context.enable_accesskit();
+            let mut frame = accessibility_test_frame();
+            frame.language = language;
+            let chrome = frame.chrome_view_model();
+            let mut actions = Vec::new();
+            let output = run_frame(&context, accessibility_input(), |ui| {
+                panels_menu(ui, &mut actions, chrome);
+            });
+            let update = output
+                .platform_output
+                .accesskit_update
+                .expect("panels_menu AccessKit update");
+            let labels: Vec<_> = update
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label())
+                .collect();
+            for expected in expected_labels {
+                assert!(
+                    labels.iter().any(|label| label.contains(expected)),
+                    "missing translated panel label '{expected}' for {language:?}; got {labels:?}"
+                );
+            }
+            for raw_english in ["Tools", "Folder Previews", "Image Information"] {
+                assert!(
+                    !labels.contains(&raw_english),
+                    "untranslated English '{raw_english}' appeared in {language:?} panels_menu"
+                );
+            }
+        }
     }
 
     #[test]

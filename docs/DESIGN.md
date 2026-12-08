@@ -188,8 +188,9 @@ disappears. This spec is the converged result of two rounds of design critique
   It is immersive: the top bar and docked panels hide, and
   the photo uses the whole window. Stored panel flags are unchanged, so exiting
   restores them. Spot Heal still docks its inspector while it is active. Escape
-  closes a context menu, then cancels crop, then leaves Spot Heal, then leaves the
-  full-image collage, then exits fullscreen. Chrome does not reappear on a timer
+  closes a context menu, then cancels crop, then leaves Spot Heal, then leaves
+  two-up compare, then leaves the full-image collage, then clears an empty
+  rating filter, then exits fullscreen. Chrome does not reappear on a timer
   or mouse move.
 
 ## Language
@@ -204,9 +205,10 @@ disappears. This spec is the converged result of two rounds of design critique
 - Every catalog is compiled into the application. Language selection performs no
   network access, background update, activity recording, or image inspection.
 - Unsupported system locales and uncataloged copy use the exact English source
-  string. Primary navigation and preference surfaces are cataloged now. Advanced
-  status, recovery, metadata, and editing explanations remain explicit English
-  fallback until the catalog and native accessibility matrix are complete.
+  string. The compiled English, Spanish, French, and German catalogs cover all
+  user-visible navigation, preference, dialog, status, recovery, metadata, and
+  editing copy including accessible names, enforced by a pseudo-language render
+  test. Native-speaker review of the catalogs remains open.
 - The platform-specific resolution and contribution contract are in
   [Localization](LOCALIZATION.md).
 
@@ -409,12 +411,13 @@ inertia, or reduced-motion behavior that has not been implemented and tested.
   frame stepping, and zoom. Dialogs, toggles, transforms, Escape, reload, delete,
   and undo or redo run once per physical key press. One held Escape therefore
   cannot dismiss several layers of the documented close order. A widget menu
-  consumes Escape before Crop, Spot Heal, the full-image collage, the rating
-  filter, or fullscreen.
+  consumes Escape before Crop, Spot Heal, two-up compare, the full-image
+  collage, an empty rating filter, or fullscreen.
 - A Save As confirmation, first-write rating disclosure, Update dialog, About
-  dialog, or Default Image Viewer guide owns the complete UI action batch as soon
-  as it opens. Only that modal's confirmation, cancellation, or close action may
-  run from the batch, and normal dispatch remains blocked until the modal closes.
+  dialog, Keyboard Shortcuts modal, Preferences dialog, or Default Image Viewer
+  guide owns the complete UI action batch as soon as it opens. Only that modal's
+  confirmation, cancellation, or close action may run from the batch, and normal
+  dispatch remains blocked until the modal closes.
 
 ### Ratings and folder filter
 
@@ -673,9 +676,9 @@ generative fill, and an unbounded Poisson solve are outside this focused tool.
   version and one prominent Get latest release action. It does not check a network,
   claim that the running build is latest, download, or install. The action opens
   the official stable release in an external browser only after the user activates
-  it. The CLI `viewr update` command is the user-run check in source after the
-  v0.7.11 tag. It is not in the published v0.7.11 archives. This modal does not
-  perform it. Terminal installation commands remain in the install guide and CLI.
+  it. The CLI `viewr update` command (shipped in v0.8.0) is the user-run release
+  check. This modal does not perform it. Terminal installation commands remain
+  in the install guide and CLI.
 
 ### Micro-interactions
 - Buttons use deterministic hover, active, selected, and focus colors. Custom

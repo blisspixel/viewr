@@ -7,7 +7,7 @@ repo=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$repo"
 
 candidate_dir="$repo/target/release-artifacts"
-candidate_archive="$candidate_dir/viewr-0.8.0-x86_64-unknown-linux-gnu.zip"
+candidate_archive="$candidate_dir/viewr-0.8.1-x86_64-unknown-linux-gnu.zip"
 candidate_binary="$repo/target/release/viewr"
 [ -f "$candidate_archive" ] || {
   echo "missing candidate archive: $candidate_archive" >&2
@@ -116,20 +116,20 @@ new_icon="$XDG_DATA_HOME/icons/hicolor/scalable/apps/io.github.blisspixel.viewr.
 [ ! -e "$new_desktop" ] || { echo "published install wrote $new_desktop" >&2; exit 1; }
 [ ! -e "$new_icon" ] || { echo "published install wrote $new_icon" >&2; exit 1; }
 
-VIEWR_VERSION=0.8.0 VIEWR_LOCAL_RELEASE="$candidate_dir" sh "$repo/install.sh"
+VIEWR_VERSION=0.8.1 VIEWR_LOCAL_RELEASE="$candidate_dir" sh "$repo/install.sh"
 
 [ -f "$new_desktop" ] || { echo "candidate install did not write $new_desktop" >&2; exit 1; }
 [ -f "$new_icon" ] || { echo "candidate install did not write $new_icon" >&2; exit 1; }
 [ ! -e "$old_desktop" ] || { echo "candidate install left $old_desktop" >&2; exit 1; }
 [ ! -e "$old_icon" ] || { echo "candidate install left $old_icon" >&2; exit 1; }
 
-installed_version=$("$VIEWR_INSTALL_ROOT/releases/v0.8.0/viewr" --version)
-[ "$installed_version" = "viewr 0.8.0" ]
-[ "$(readlink "$VIEWR_BIN_DIR/viewr")" = "$VIEWR_INSTALL_ROOT/releases/v0.8.0/viewr" ]
+installed_version=$("$VIEWR_INSTALL_ROOT/releases/v0.8.1/viewr" --version)
+[ "$installed_version" = "viewr 0.8.1" ]
+[ "$(readlink "$VIEWR_BIN_DIR/viewr")" = "$VIEWR_INSTALL_ROOT/releases/v0.8.1/viewr" ]
 retained_version=$("$published_release" --version)
 [ "$retained_version" = "viewr 0.7.4" ]
 
-installed_hash=$(sha256sum "$VIEWR_INSTALL_ROOT/releases/v0.8.0/viewr" | awk '{print $1}')
+installed_hash=$(sha256sum "$VIEWR_INSTALL_ROOT/releases/v0.8.1/viewr" | awk '{print $1}')
 candidate_hash=$(sha256sum "$candidate_binary" | awk '{print $1}')
 if [ "$installed_hash" != "$candidate_hash" ]; then
   printf 'installed binary %s does not match candidate %s\n' "$installed_hash" "$candidate_hash" >&2
@@ -152,8 +152,8 @@ fi
 "$VIEWR_BIN_DIR/viewr" doctor >/dev/null
 
 # Same-version reinstall stays idempotent and keeps launcher identity intact.
-VIEWR_VERSION=0.8.0 VIEWR_LOCAL_RELEASE="$candidate_dir" sh "$repo/install.sh"
-[ "$(readlink "$VIEWR_BIN_DIR/viewr")" = "$VIEWR_INSTALL_ROOT/releases/v0.8.0/viewr" ]
+VIEWR_VERSION=0.8.1 VIEWR_LOCAL_RELEASE="$candidate_dir" sh "$repo/install.sh"
+[ "$(readlink "$VIEWR_BIN_DIR/viewr")" = "$VIEWR_INSTALL_ROOT/releases/v0.8.1/viewr" ]
 [ -f "$new_desktop" ] && [ -f "$new_icon" ]
 [ ! -e "$old_desktop" ] && [ ! -e "$old_icon" ]
 
@@ -167,8 +167,8 @@ mime_after_rollback=$(mime_query)
 [ "$mime_before" = "$mime_after_rollback" ]
 
 # Re-updating returns cleanly to the workspace candidate and its desktop identity.
-VIEWR_VERSION=0.8.0 VIEWR_LOCAL_RELEASE="$candidate_dir" sh "$repo/install.sh"
-[ "$(readlink "$VIEWR_BIN_DIR/viewr")" = "$VIEWR_INSTALL_ROOT/releases/v0.8.0/viewr" ]
+VIEWR_VERSION=0.8.1 VIEWR_LOCAL_RELEASE="$candidate_dir" sh "$repo/install.sh"
+[ "$(readlink "$VIEWR_BIN_DIR/viewr")" = "$VIEWR_INSTALL_ROOT/releases/v0.8.1/viewr" ]
 [ -f "$new_desktop" ] && [ -f "$new_icon" ]
 [ ! -e "$old_desktop" ] && [ ! -e "$old_icon" ]
 grep -Fqx "Icon=io.github.blisspixel.viewr" "$new_desktop"

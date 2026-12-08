@@ -29,7 +29,6 @@ pollster = "1"
 log = "0.4"
 env_logger = "0.11"
 thiserror = "2"
-anyhow = "1"
 rfd = { version = "0.18.0", features = ["common-controls-v6"] }
 jxl-oxide = { version = "0.12.6", features = ["image"] }
 # Direct use verifies that the locally patched decoder and viewr enforce one
@@ -161,5 +160,6 @@ workspace = true
 winres = "0.1.12"
 
 [dev-dependencies]
+anyhow = "1"
 png = "0.18.1"
 roxmltree = "0.21.1"

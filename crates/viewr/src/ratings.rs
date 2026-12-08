@@ -1754,7 +1754,7 @@ fn unix_backup_path(path: &Path, parent: &Path) -> io::Result<std::path::PathBuf
         let backup = vacant_transaction_path(parent, ".viewr-rating-backup-")?;
         match std::fs::hard_link(path, &backup) {
             Ok(()) => return Ok(backup),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
         }
     }
@@ -1783,9 +1783,8 @@ fn rollback_unix_rating(
                 return RatingWriteError::RecoveryFailed;
             }
         }
-        Ok(_) => return RatingWriteError::RecoveryFailed,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(_) => return RatingWriteError::RecoveryFailed,
+        Ok(_) | Err(_) => return RatingWriteError::RecoveryFailed,
     }
     if std::fs::rename(backup, path).is_err() {
         return RatingWriteError::RecoveryFailed;

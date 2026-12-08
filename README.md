@@ -16,6 +16,10 @@ tool to check the official release page.
 
 ![viewr displaying an alpine lake in Dark appearance with File, Edit, View, Tools, and Help menus](docs/screenshots/viewr-dark-example.png)
 
+*Programmatic application-only capture of a repository-safe synthetic scene. For
+docked panels, appearance presets, collage, and Two-Up Compare, see
+[Design](docs/DESIGN.md).*
+
 ## Why viewr
 
 - **Fast and responsive.** Decoding starts while the window initializes,
@@ -34,12 +38,6 @@ tool to check the official release page.
   and Linux with native dialogs, keyboard-first controls, AccessKit semantics,
   four chrome appearances (System, Light, Dark, Console), and offline English,
   Spanish, French, and German catalogs.
-
-![viewr displaying the Quick Tools and Image Information panels beside a photo](docs/screenshots/viewr-tools-example.png)
-
-Both captures are programmatic application-only renders of repository-safe
-synthetic scenes. For layout, appearance, and panel behavior see
-[Design](docs/DESIGN.md).
 
 ## Install
 

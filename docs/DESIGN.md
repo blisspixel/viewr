@@ -98,6 +98,8 @@ disappears. This spec is the converged result of two rounds of design critique
   The vector chevron collapses the panel to a 44px rail.
   View > Panel Position docks it on either the left or right. Save and destructive
   actions remain in File so the tool surface stays calm.
+
+![viewr displaying the Quick Tools and Image Information panels beside a photo](screenshots/viewr-tools-example.png)
 - Folder Previews: hidden by default. When a folder contains multiple images,
   View > Panels or `G` shows a 112px docked thumbnail strip with the current item
   identified. Its chevron collapses it to a 44px bottom rail.

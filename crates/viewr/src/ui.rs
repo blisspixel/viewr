@@ -3969,7 +3969,7 @@ fn render_preferences(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, frame: &Ui
         )
         .show(ui.ctx(), |ui| {
             ui.set_max_width(500.0);
-            let body_height = (ui.ctx().content_rect().height() - 120.0).clamp(180.0, 560.0);
+            let body_height = (ui.ctx().content_rect().height() - 104.0).clamp(160.0, 620.0);
             ScrollArea::vertical()
                 .id_salt("preferences_body")
                 .max_height(body_height)
@@ -4086,21 +4086,23 @@ fn render_language_preferences(
         .color(colors.muted),
     );
     ui.add_space(6.0);
-    for preference in crate::locale::Preference::ALL {
-        let label = if matches!(preference, crate::locale::Preference::System) {
-            frame.text(tr!("System"))
-        } else {
-            preference.native_name()
-        };
-        let selected = frame.language_preference == preference;
-        let response = ui.radio(selected, label);
-        response.widget_info(|| {
-            WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), selected, label)
-        });
-        if response.clicked() {
-            actions.push(UiAction::SetLanguage(preference));
+    ui.horizontal_wrapped(|ui| {
+        for preference in crate::locale::Preference::ALL {
+            let label = if matches!(preference, crate::locale::Preference::System) {
+                frame.text(tr!("System"))
+            } else {
+                preference.native_name()
+            };
+            let selected = frame.language_preference == preference;
+            let response = ui.radio(selected, label);
+            response.widget_info(|| {
+                WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), selected, label)
+            });
+            if response.clicked() {
+                actions.push(UiAction::SetLanguage(preference));
+            }
         }
-    }
+    });
 }
 
 fn render_file_associations(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, frame: &UiFrameOwned) {

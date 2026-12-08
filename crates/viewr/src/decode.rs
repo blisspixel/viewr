@@ -1061,11 +1061,7 @@ impl DecodedImage {
             reader = image::ImageReader::with_format(inner, image::ImageFormat::Jpeg);
         }
 
-        let mut limits = image::Limits::default();
-        limits.max_image_width = Some(MAX_DECODE_DIMENSION);
-        limits.max_image_height = Some(MAX_DECODE_DIMENSION);
-        limits.max_alloc = Some(viewr_protocol::MAX_RGBA_BYTES);
-        reader.limits(limits);
+        reader.limits(decode_limits());
 
         let mut decoder = reader
             .into_decoder()
@@ -1092,6 +1088,8 @@ impl DecodedImage {
     fn decode_jxl(reader: impl Read, generation: DecodeGeneration<'_>) -> Result<Self, Error> {
         let mut jxl = jxl_oxide::integration::JxlDecoder::new(reader)
             .map_err(|e| Error::Decode(format!("failed to init JXL decoder: {e}")))?;
+        image::ImageDecoder::set_limits(&mut jxl, decode_limits())
+            .map_err(|e| Error::Decode(format!("JXL image exceeds safety limits: {e}")))?;
         validate_decoder_allocation(&jxl)?;
         let color_normalizer = ColorNormalizer::from_decoder(&mut jxl);
         let decoded = image::DynamicImage::from_decoder(jxl)
@@ -1715,6 +1713,14 @@ fn validate_compressed_png_icc(payload: &[u8]) -> Result<(), Error> {
 fn validate_dimensions(width: u32, height: u32) -> Result<usize, Error> {
     viewr_protocol::checked_rgba_len(width, height)
         .map_err(|error| Error::Decode(error.to_string()))
+}
+
+fn decode_limits() -> image::Limits {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_DECODE_DIMENSION);
+    limits.max_image_height = Some(MAX_DECODE_DIMENSION);
+    limits.max_alloc = Some(viewr_protocol::MAX_RGBA_BYTES);
+    limits
 }
 
 fn validate_decoder_allocation(decoder: &impl image::ImageDecoder) -> Result<(), Error> {
@@ -2884,6 +2890,32 @@ mod tests {
             let error = DecodedImage::load_from_memory(bytes).err().unwrap();
             assert!(error.to_string().contains("JXL decoder"));
         }
+    }
+
+    #[test]
+    fn decode_jxl_enforces_alloc_tracker_limits_on_hostile_frame_grid() {
+        // Fuzz artifact from decode_memory: a 115-byte JXL codestream whose
+        // header passes dimension checks while a frame grid requests ~4 GiB
+        // unless JxlDecoder::set_limits bounds its AllocTracker.
+        const HOSTILE_JXL: &[u8] = &[
+            255, 10, 8, 31, 16, 9, 194, 255, 255, 255, 255, 255, 255, 255, 116, 0, 0, 0, 71, 14,
+            255, 74, 14, 14, 14, 14, 14, 14, 108, 102, 111, 114, 14, 14, 14, 40, 14, 14, 14, 41,
+            14, 14, 16, 14, 56, 178, 16, 9, 14, 57, 0, 0, 0, 0, 71, 14, 14, 14, 30, 14, 14, 14, 14,
+            31, 0, 117, 246, 9, 254, 6, 255, 246, 255, 255, 255, 0, 255, 0, 7, 0, 16, 16, 16, 16,
+            16, 16, 16, 252, 255, 255, 255, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+            16, 16, 16, 16, 24, 16, 16, 0, 147, 248,
+        ];
+        let error = DecodedImage::load_from_memory_with_extension(HOSTILE_JXL, "jxl")
+            .err()
+            .expect("hostile JXL frame grid must be rejected by decoder limits");
+        assert!(
+            error.to_string().contains("failed to decode JXL"),
+            "unexpected error: {error}"
+        );
+        assert!(
+            DecodedImage::load_from_memory(HOSTILE_JXL).is_err(),
+            "magic-byte JXL decode must also reject the hostile grid"
+        );
     }
 
     #[test]

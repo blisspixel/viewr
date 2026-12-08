@@ -168,6 +168,30 @@ if len(sys.argv) == 3 and sys.argv[1] == "-Z1":
     with zipfile.ZipFile(sys.argv[2]) as archive:
         for name in archive.namelist():
             print(name)
+elif len(sys.argv) == 3 and sys.argv[1] == "-Zl":
+    import stat
+
+    with zipfile.ZipFile(sys.argv[2]) as archive:
+        infos = archive.infolist()
+        archive_size = pathlib.Path(sys.argv[2]).stat().st_size
+        print(f"Archive:  {sys.argv[2]}")
+        print(f"Zip file size: {archive_size} bytes, number of entries: {len(infos)}")
+        total_uncomp = 0
+        total_comp = 0
+        for info in infos:
+            mode_bits = (info.external_attr >> 16) or 0o100644
+            mode = stat.filemode(mode_bits)
+            total_uncomp += info.file_size
+            total_comp += info.compress_size
+            print(
+                f"{mode}  2.0 unx {info.file_size:8d} b- {info.compress_size:8d} "
+                f"stor 26-Dec-07 00:00 {info.filename}"
+            )
+        noun = "file" if len(infos) == 1 else "files"
+        print(
+            f"{len(infos)} {noun}, {total_uncomp} bytes uncompressed, "
+            f"{total_comp} bytes compressed:  0.0%"
+        )
 elif len(sys.argv) == 5 and sys.argv[1] == "-q" and sys.argv[3] == "-d":
     destination = pathlib.Path(sys.argv[4])
     with zipfile.ZipFile(sys.argv[2]) as archive:

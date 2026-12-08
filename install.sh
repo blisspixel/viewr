@@ -414,13 +414,13 @@ if ! awk -v expected="$expected_entry_count" -v max_bytes="268435456" '
     /^Archive:/ || /^Zip file size:/ { next }
     /^[0-9]+ files?,/ { next }
     {
-        if ($1 !~ /^-[rwx-]{9}$/) { exit 1 }
-        if ($4 !~ /^[0-9]+$/) { exit 1 }
+        if (length($1) != 10 || $1 !~ /^-[rwx-]+$/) { failed = 1; exit 1 }
+        if ($4 !~ /^[0-9]+$/) { failed = 1; exit 1 }
         total += $4 + 0
-        if (total > max_bytes) { exit 1 }
+        if (total > max_bytes) { failed = 1; exit 1 }
         count += 1
     }
-    END { if (count != expected) { exit 1 } }
+    END { if (failed || count != expected) { exit 1 } }
 ' "$zip_meta"; then
     fail "release archive contains a non-regular entry or exceeds size limits"
 fi

@@ -182,8 +182,9 @@ is not a claim attached retroactively to the immutable published releases.
 
 ### Next steps to v0.9.0
 
-1. Collect the Windows 50,000-file rating evidence and three-OS lifecycle checks
-   already shipped in v0.8.0: six optimized Windows 50,000-file runs on
+1. Retain and carry forward the Windows 50,000-file rating evidence and three-OS
+   lifecycle checks already shipped in v0.8.0: six optimized Windows 50,000-file
+   runs on
    2026-12-07 passed with 18.38 to 23.74 second worker wall times, zero settled
    idle redraws, and zero late wakes; CI verifies clean install, reinstall,
    update from published v0.7.4, explicit rollback, uninstall, Linux identity

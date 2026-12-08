@@ -1549,19 +1549,15 @@ fn file_identity_probe(file: &std::fs::File) -> io::Result<(FileIdentity, bool)>
     if succeeded != 0 {
         // SAFETY: A successful call initialized the complete FILE_ID_INFO buffer.
         let info = unsafe { info.assume_init() };
-        if info.FileId.Identifier == [0u8; 16] {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "filesystem returned zero file id",
+        if info.FileId.Identifier != [0u8; 16] {
+            return Ok((
+                FileIdentity {
+                    volume: info.VolumeSerialNumber,
+                    file_id: info.FileId.Identifier,
+                },
+                true,
             ));
         }
-        return Ok((
-            FileIdentity {
-                volume: info.VolumeSerialNumber,
-                file_id: info.FileId.Identifier,
-            },
-            true,
-        ));
     }
 
     // Fallback for SMB shares, NAS volumes (Samba, TrueNAS, Synology, QNAP), and non-NTFS

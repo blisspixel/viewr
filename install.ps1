@@ -284,16 +284,18 @@ if ($usingLocalRelease) {
     $checksumName = "$archiveName.sha256"
 }
 else {
+    $requestedTag = $null
+    if ($Version -ne "latest") {
+        $requestedTag = if ($Version.StartsWith("v")) { $Version } else { "v$Version" }
+        if ($requestedTag -notmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)([-+][0-9A-Za-z.-]+)?$') {
+            Stop-Install "requested release tag is not a supported semantic version"
+        }
+    }
     try {
         if ($Version -eq "latest") {
-            $requestedTag = $null
             $release = Invoke-RestMethod -UseBasicParsing -Headers $headers -Uri "$apiBase/releases/latest"
         }
         else {
-            $requestedTag = if ($Version.StartsWith("v")) { $Version } else { "v$Version" }
-            if ($requestedTag -notmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)([-+][0-9A-Za-z.-]+)?$') {
-                Stop-Install "requested release tag is not a supported semantic version"
-            }
             $release = Invoke-RestMethod -UseBasicParsing -Headers $headers -Uri "$apiBase/releases/tags/$requestedTag"
         }
     }

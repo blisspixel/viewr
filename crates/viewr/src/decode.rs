@@ -1909,6 +1909,42 @@ fn extract_jxl_codestream_from_container(data: &[u8]) -> Result<Vec<u8>, Error> 
     Ok(codestream)
 }
 
+fn validate_jxl_output_layout(
+    is_grayscale: bool,
+    use_float: bool,
+    need_16bit: bool,
+    channels: usize,
+    sample_count: usize,
+) -> Result<(), Error> {
+    let supported = if use_float || !is_grayscale {
+        matches!(channels, 3 | 4)
+    } else {
+        matches!(channels, 1 | 2)
+    };
+    if !supported {
+        return Err(Error::Decode(
+            "failed to decode JXL: unsupported rendered pixel format".into(),
+        ));
+    }
+    let bytes_per_sample = if use_float {
+        std::mem::size_of::<f32>()
+    } else if need_16bit {
+        std::mem::size_of::<u16>()
+    } else {
+        std::mem::size_of::<u8>()
+    };
+    let total_bytes = sample_count
+        .checked_mul(bytes_per_sample)
+        .and_then(|bytes| u64::try_from(bytes).ok())
+        .ok_or_else(|| Error::Decode("failed to decode JXL: pixel buffer overflow".into()))?;
+    if total_bytes > viewr_protocol::MAX_RGBA_BYTES {
+        return Err(Error::Decode(
+            "decoder output allocation exceeds safety limit".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn jxl_render_to_dynamic(
     image: &jxl_oxide::JxlImage,
     render: &jxl_oxide::Render,
@@ -1924,7 +1960,7 @@ fn jxl_render_to_dynamic(
         .and_then(|w| usize::try_from(height).ok().and_then(|h| w.checked_mul(h)))
         .and_then(|px| px.checked_mul(channels))
         .ok_or_else(|| Error::Decode("failed to decode JXL: pixel buffer overflow".into()))?;
-    let pixel_format = image.pixel_format();
+    let is_grayscale = image.pixel_format().is_grayscale();
     let bit_depth = &image.image_header().metadata.bit_depth;
     let is_float = matches!(
         bit_depth,
@@ -1933,10 +1969,12 @@ fn jxl_render_to_dynamic(
                 bits_per_sample: 17..,
             }
     );
+    let use_float = is_float && !is_grayscale;
     let need_16bit = bit_depth.bits_per_sample() > 8;
+    validate_jxl_output_layout(is_grayscale, use_float, need_16bit, channels, sample_count)?;
 
     let dynamic =
-        if is_float && !pixel_format.is_grayscale() {
+        if use_float {
             let mut buf = Vec::new();
             buf.try_reserve_exact(sample_count)
                 .map_err(|_| Error::Decode("failed to decode JXL: out of memory".into()))?;
@@ -1955,7 +1993,7 @@ fn jxl_render_to_dynamic(
                 .map_err(|_| Error::Decode("failed to decode JXL: out of memory".into()))?;
             buf.resize(sample_count, 0u16);
             stream.write_to_buffer(&mut buf);
-            match (pixel_format.is_grayscale(), channels) {
+            match (is_grayscale, channels) {
                 (true, 1) => {
                     image::ImageBuffer::<image::Luma<u16>, Vec<u16>>::from_raw(width, height, buf)
                         .map(image::DynamicImage::ImageLuma16)
@@ -1980,7 +2018,7 @@ fn jxl_render_to_dynamic(
                 .map_err(|_| Error::Decode("failed to decode JXL: out of memory".into()))?;
             buf.resize(sample_count, 0u8);
             stream.write_to_buffer(&mut buf);
-            match (pixel_format.is_grayscale(), channels) {
+            match (is_grayscale, channels) {
                 (true, 1) => image::GrayImage::from_raw(width, height, buf)
                     .map(image::DynamicImage::ImageLuma8),
                 (true, 2) => image::GrayAlphaImage::from_raw(width, height, buf)

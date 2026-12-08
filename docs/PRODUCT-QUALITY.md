@@ -1,17 +1,16 @@
 # Product quality
 
-**Status:** open, and still open for v0.8.1. This matrix is the
+**Status:** open, and still open after the v0.8.1 tag. This matrix is the
 executable contract for first-time, power-user, admin, failure-recovery, and
 visual-polish paths. It does not close v0.6.
 Representative Windows, macOS, and Linux hardware still have to pass the same rows
 using the checksummed archives and synthetic fixture artifact from one retained
 candidate workflow run.
 
-v0.6.0 through v0.8.0 were published before any of those rows were recorded,
-and v0.8.1 carries the same open hardware rows. The
+v0.6.0 through v0.8.1 were published before any of those rows were recorded. The
 released archives therefore carry no representative-hardware evidence, the
 release notes state that limit, and this matrix is carried forward as open work
-that remains unverified unless its candidate-bound
+that remains unverified after the v0.8.1 preview unless its candidate-bound
 records are completed. The missing rows are disclosed in release notes and do
 not halt the explicitly limited preview.
 

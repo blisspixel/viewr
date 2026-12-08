@@ -126,19 +126,22 @@ workflow results, and release assets remain the source of truth:
   The immutable [v0.8.0 release](https://github.com/blisspixel/viewr/releases/tag/v0.8.0)
   discloses the same open hardware, assistive-technology, original-M1, and
   unsigned-preview limits.
+- [x] Publish and verify annotated tag `v0.8.1`, the security, two-up compare,
+  and quality patch. The immutable
+  [v0.8.1 release](https://github.com/blisspixel/viewr/releases/tag/v0.8.1)
+  discloses the same open hardware, assistive-technology, original-M1, and
+  unsigned-preview limits.
 
 ## Version state policy
 
 Four version states must not be conflated:
 
 1. **Public version:** the newest immutable published tag and its assets. It is
-   currently v0.8.0.
+   currently v0.8.1.
 2. **Workspace version:** the semantic version compiled into `viewr`, used in
    archive names, and recorded in `Cargo.toml` and `Cargo.lock`. It is currently
-   `0.8.1`, verified candidate and tag-ready for the security, two-up compare,
-   and quality patch. The changelog dates `0.8.1` on `2026-12-08`, and
-   `README.md` and `docs/INSTALL.md` point to the intended immutable `v0.8.1`
-   URLs. Those assets do not exist until the tag is published.
+   `0.8.1`, the published security, two-up compare, and quality patch. The
+   changelog records that work under 0.8.1.
 3. **Candidate identity:** the full commit SHA plus one non-publishing
    `Release artifacts` workflow run. A candidate is not a public release, even
    when its workspace version matches the public version. Never identify it by
@@ -1183,6 +1186,40 @@ interactive Windows and macOS file-association acceptance, an original-M1
 receipt, and native catalog review remain open. Unsigned archives remain
 unsigned. This candidate is not yet a public release.
 
+[Tag-ready main CI run 48130180996](https://github.com/blisspixel/viewr/actions/runs/48130180996),
+[fuzz run 48130191500](https://github.com/blisspixel/viewr/actions/runs/48130191500),
+and [CodeQL run 48130180334](https://github.com/blisspixel/viewr/actions/runs/48130180334)
+passed on tag commit `20dec71c7537426e84ad201d83c4b28ce736c516`.
+The fuzz workflow was dispatched for that commit because a docs-and-scripts push
+does not start it.
+[Tag release run 48134207940](https://github.com/blisspixel/viewr/actions/runs/48134207940)
+on annotated tag `v0.8.1` then repeated the complete quality and fuzz gates,
+built all four release targets, verified the twelve release assets, attested
+them, published the immutable
+[v0.8.1 release](https://github.com/blisspixel/viewr/releases/tag/v0.8.1),
+and passed `Verify the published release`. Local
+`python -B scripts/release_artifact.py verify-published --tag v0.8.1 --repo blisspixel/viewr`
+also passed after publication, checking all twelve public assets, sidecars,
+archive manifests, Linux GLIBC floor 2.39, `gh release verify`,
+`gh release verify-asset`, and exact-tag `gh attestation verify` against
+`release.yml@refs/tags/v0.8.1` with `--deny-self-hosted-runners`. The
+published archives were rebuilt from the tag commit, so their digests differ
+from the candidate table above.
+
+| Published target | Archive SHA-256 |
+| --- | --- |
+| Windows x64 | `2fcbbfa19c71df124108ed80cc7b3e7a084419c76fadc31665d641b752a2ec84` |
+| macOS Intel | `c4f981db0735cc4f35ae9312b3f3e69e5da75024ff5d2aae689dcb636cc957ad` |
+| macOS Apple Silicon | `4f4551f55529ae1a7598aa9b023c2a1ad9383f2d89927bc0a7b845e877a30387` |
+| Linux x64 | `ad18060723670c3ece4b22b95bb6688000528e926d19738a793bd8baaf2864a5` |
+
+The extracted published Windows archive reports `viewr 0.8.1`, and its doctor
+report passed every critical check without opening a window (64x48 PNG decode
+self-test in 0.25 ms, in memory, no network; worker IPC probe passed). The
+archive was not installed. Representative-hardware, native screen-reader,
+macOS bundle, Windows/macOS interactive file-association, original-M1, and
+native catalog review rows remain open.
+
 ## Required before a broadly recommended 1.0
 
 The [version path in the roadmap](ROADMAP.md#order-of-operations-to-10)
@@ -1207,9 +1244,9 @@ fidelity, coherence, and release-candidate gates.
 
 ## Current limits
 
-- v0.8.0 is public, immutable, checksummed, and attested, and v0.7.11, v0.7.10, v0.7.9, v0.7.8, v0.7.7, v0.7.6, v0.7.5, v0.7.4, v0.7.3, v0.7.2, v0.7.1, v0.7.0, v0.6.5, v0.6.4, v0.6.3, v0.6.2, v0.6.1, v0.6.0, v0.5.0, v0.4.0, v0.3.0, v0.2.0, v0.1.5, v0.1.4,
+- v0.8.1 is public, immutable, checksummed, and attested, and v0.8.0, v0.7.11, v0.7.10, v0.7.9, v0.7.8, v0.7.7, v0.7.6, v0.7.5, v0.7.4, v0.7.3, v0.7.2, v0.7.1, v0.7.0, v0.6.5, v0.6.4, v0.6.3, v0.6.2, v0.6.1, v0.6.0, v0.5.0, v0.4.0, v0.3.0, v0.2.0, v0.1.5, v0.1.4,
   v0.1.3, v0.1.2, v0.1.1, and v0.1.0 remain published, the first preview with a
-  known-issues note. v0.8.0, v0.7.11, v0.7.10, v0.7.9, v0.7.8, v0.7.7, v0.7.6, v0.7.5, v0.7.4, v0.7.3, v0.7.2, v0.7.1, v0.7.0, and v0.6.5 through v0.6.0 carry no representative-hardware
+  known-issues note. v0.8.1, v0.8.0, v0.7.11, v0.7.10, v0.7.9, v0.7.8, v0.7.7, v0.7.6, v0.7.5, v0.7.4, v0.7.3, v0.7.2, v0.7.1, v0.7.0, and v0.6.5 through v0.6.0 carry no representative-hardware
   acceptance evidence, which their release notes state. Their executable archives
   are not Authenticode-signed or Apple-notarized, so each release remains an
   explicitly unsigned pre-1.0 preview.

@@ -11,6 +11,7 @@ pub mod app;
 mod chrome;
 pub mod cli;
 pub mod color;
+mod compare;
 pub mod crop;
 mod crop_state;
 pub mod curate;

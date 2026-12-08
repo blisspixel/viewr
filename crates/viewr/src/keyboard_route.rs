@@ -62,18 +62,20 @@ pub(crate) struct EscapeContext {
     pub context_menu_open: bool,
     pub is_cropping: bool,
     pub is_healing: bool,
+    pub is_compare: bool,
     pub is_mosaic: bool,
     pub empty_rating_filter: bool,
     pub is_fullscreen: bool,
 }
 
-/// What Escape should do, in product order: overlay, edit, mosaic, filter, fullscreen.
+/// What Escape should do, in product order: overlay, edit, compare, mosaic, filter, fullscreen.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum EscapeAction {
     None,
     CloseContextMenu,
     CancelCrop,
     LeaveHeal,
+    LeaveCompare,
     LeaveMosaic,
     ClearRatingFilter,
     LeaveFullscreen,
@@ -87,6 +89,8 @@ pub(crate) const fn escape_action(context: EscapeContext) -> EscapeAction {
         EscapeAction::CancelCrop
     } else if context.is_healing {
         EscapeAction::LeaveHeal
+    } else if context.is_compare {
+        EscapeAction::LeaveCompare
     } else if context.is_mosaic {
         EscapeAction::LeaveMosaic
     } else if context.empty_rating_filter {
@@ -173,6 +177,7 @@ pub(crate) fn route_consumed_keyboard_key(
             context_menu_open: false,
             is_cropping,
             is_healing,
+            is_compare: false,
             is_mosaic: false,
             empty_rating_filter: false,
             is_fullscreen,
@@ -206,8 +211,9 @@ pub(crate) fn route_consumed_keyboard_key_in_context(key: &Key, context: EscapeC
             | NamedKey::ArrowUp,
         ) => true,
         Key::Named(NamedKey::ArrowDown) => context.is_cropping || context.is_mosaic,
+        Key::Named(NamedKey::Tab) => context.is_compare,
         Key::Named(NamedKey::Escape) => escape_action(context) != EscapeAction::None,
-        key if is_trash_shortcut_key(key) => context.is_mosaic,
+        key if is_trash_shortcut_key(key) => context.is_mosaic || context.is_compare,
         _ => false,
     }
 }
@@ -293,7 +299,34 @@ pub(crate) fn mosaic_key_reaches_app(key: &Key) -> bool {
                 | NamedKey::PageDown
         )
     ) || is_trash_shortcut_key(key)
-        || matches!(key, Key::Character(character) if character.eq_ignore_ascii_case("u"))
+        || matches!(key, Key::Character(character) if character.eq_ignore_ascii_case("u") || character.eq_ignore_ascii_case("c"))
+}
+
+/// Keys two-up compare must receive even when a pane holds AccessKit focus.
+#[must_use]
+pub(crate) fn compare_key_reaches_app(key: &Key) -> bool {
+    matches!(
+        key,
+        Key::Named(
+            NamedKey::Tab
+                | NamedKey::Enter
+                | NamedKey::ArrowLeft
+                | NamedKey::ArrowRight
+                | NamedKey::Home
+                | NamedKey::End
+                | NamedKey::Space
+        )
+    ) || is_trash_shortcut_key(key)
+        || is_space_key(key)
+        || matches!(
+            key,
+            Key::Character(character)
+                if matches!(
+                    character.as_str(),
+                    "+" | "=" | "-" | "_" | "0" | "1" | "2" | "3" | "4" | "5"
+                ) || character.eq_ignore_ascii_case("u")
+                    || character.eq_ignore_ascii_case("c")
+        )
 }
 
 #[cfg(test)]
@@ -545,6 +578,7 @@ mod tests {
             context_menu_open: false,
             is_cropping: false,
             is_healing: false,
+            is_compare: false,
             is_mosaic: true,
             empty_rating_filter: false,
             is_fullscreen: false,
@@ -561,6 +595,23 @@ mod tests {
             &Key::Named(NamedKey::Delete),
             collage,
         ));
+        let compare = EscapeContext {
+            context_menu_open: false,
+            is_cropping: false,
+            is_healing: false,
+            is_compare: true,
+            is_mosaic: false,
+            empty_rating_filter: false,
+            is_fullscreen: false,
+        };
+        assert!(route_consumed_keyboard_key_in_context(
+            &Key::Named(NamedKey::Tab),
+            compare,
+        ));
+        assert!(route_consumed_keyboard_key_in_context(
+            &Key::Named(NamedKey::Delete),
+            compare,
+        ));
         assert!(!route_consumed_keyboard_key(
             &Key::Named(NamedKey::Delete),
             false,
@@ -572,7 +623,30 @@ mod tests {
         assert!(mosaic_key_reaches_app(&Key::Named(NamedKey::Delete)));
         assert!(mosaic_key_reaches_app(&Key::Named(NamedKey::Enter)));
         assert!(mosaic_key_reaches_app(&Key::Character("u".into())));
+        assert!(mosaic_key_reaches_app(&Key::Character("C".into())));
         assert!(!mosaic_key_reaches_app(&Key::Character("r".into())));
+        assert!(compare_key_reaches_app(&Key::Named(NamedKey::Tab)));
+        assert!(compare_key_reaches_app(&Key::Named(NamedKey::Enter)));
+        assert!(compare_key_reaches_app(&Key::Character("1".into())));
+        assert!(compare_key_reaches_app(&Key::Character("+".into())));
+        assert!(compare_key_reaches_app(&Key::Character("C".into())));
+        assert!(!compare_key_reaches_app(&Key::Character("r".into())));
+    }
+
+    #[test]
+    fn escape_leaves_compare_before_collage_and_fullscreen() {
+        assert_eq!(
+            escape_action(EscapeContext {
+                context_menu_open: false,
+                is_cropping: false,
+                is_healing: false,
+                is_compare: true,
+                is_mosaic: true,
+                empty_rating_filter: true,
+                is_fullscreen: true,
+            }),
+            EscapeAction::LeaveCompare
+        );
     }
 
     #[test]
@@ -585,6 +659,7 @@ mod tests {
                 context_menu_open: true,
                 is_cropping: true,
                 is_healing: true,
+                is_compare: true,
                 is_mosaic: true,
                 empty_rating_filter: true,
                 is_fullscreen: true,
@@ -596,6 +671,7 @@ mod tests {
                 context_menu_open: false,
                 is_cropping: true,
                 is_healing: true,
+                is_compare: true,
                 is_mosaic: true,
                 empty_rating_filter: true,
                 is_fullscreen: true,
@@ -607,6 +683,7 @@ mod tests {
                 context_menu_open: false,
                 is_cropping: false,
                 is_healing: true,
+                is_compare: true,
                 is_mosaic: true,
                 empty_rating_filter: true,
                 is_fullscreen: true,
@@ -618,6 +695,7 @@ mod tests {
                 context_menu_open: false,
                 is_cropping: false,
                 is_healing: false,
+                is_compare: false,
                 is_mosaic: true,
                 empty_rating_filter: true,
                 is_fullscreen: true,
@@ -629,6 +707,7 @@ mod tests {
                 context_menu_open: false,
                 is_cropping: false,
                 is_healing: false,
+                is_compare: false,
                 is_mosaic: false,
                 empty_rating_filter: true,
                 is_fullscreen: true,
@@ -640,6 +719,7 @@ mod tests {
                 context_menu_open: false,
                 is_cropping: false,
                 is_healing: false,
+                is_compare: false,
                 is_mosaic: false,
                 empty_rating_filter: false,
                 is_fullscreen: true,
@@ -651,6 +731,7 @@ mod tests {
                 context_menu_open: false,
                 is_cropping: false,
                 is_healing: false,
+                is_compare: false,
                 is_mosaic: false,
                 empty_rating_filter: false,
                 is_fullscreen: false,

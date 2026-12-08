@@ -228,7 +228,8 @@ probe. It creates four small disposable images and twelve compressed 6000 by
   the default GIMP 3 Python when present. The result reports checked or skipped.
 
 In-process semantic regressions separately cover full-image collage position-only
-photo buttons and selected identity, settled Undo Trash ownership, its path-free
+photo buttons and selected identity, two-up compare dual-pane AccessKit naming
+and focus tracking (with polite alignment/loading announcements), settled Undo Trash ownership, its path-free
 other-folder guidance, menu bounds, and generic copy while restore ownership is
 active or uncertain. The Windows smoke covers these collage keyboard paths; complete
 collage interactions, native dynamic-state behavior on all platforms, and

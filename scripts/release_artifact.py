@@ -1116,12 +1116,11 @@ def verify_release_set(
 ) -> dict[str, dict[str, object]]:
     """Verify the exact supported-target asset set for one release tag."""
     version = _validate_release_tag(expected_tag)
-    try:
-        directory = directory.resolve(strict=True)
-    except FileNotFoundError as error:
-        raise ReleaseError(f"missing release set directory: {directory}") from error
+    if not directory.exists():
+        raise ReleaseError(f"missing release set directory: {directory}")
     if _is_reparse_point(directory) or not directory.is_dir():
         raise ReleaseError("release set path must be a regular non-link directory")
+    directory = directory.resolve(strict=True)
 
     expected_names = {
         name

@@ -1444,18 +1444,31 @@ fn rewrite_start(
     inserted: &mut bool,
 ) -> Result<BytesStart<'static>, MetadataError> {
     let mut retained = Vec::<(String, String)>::new();
+    let mut reusable_xmp_prefix: Option<String> = None;
     for attribute in element.attributes().with_checks(true) {
         let attribute = attribute.map_err(|_| MetadataError::Unsupported)?;
         let (namespace, local) = reader.resolver().resolve_attribute(attribute.key);
         if namespace_is(&namespace, XMP_NAMESPACE) && local.as_ref() == "Rating" {
             continue;
         }
-        // Keep the raw escaped value. `Attribute::from((&str, &str))` would
-        // escape it again.
-        retained.push((
-            attribute.key.as_ref().to_owned(),
-            attribute.value.as_ref().to_owned(),
-        ));
+        let key = attribute.key.as_ref();
+        let value = attribute.value.as_ref();
+        if let Some(prefix) = key.strip_prefix("xmlns:")
+            && value == XMP_NAMESPACE
+        {
+            if prefix.starts_with("viewrRating") {
+                // Prune prior synthetic viewrRating* bindings so repeated edits
+                // never accumulate declarations toward MAX_XML_NAMESPACE_DECLARATIONS.
+                continue;
+            }
+            if reusable_xmp_prefix.is_none() {
+                reusable_xmp_prefix = Some(prefix.to_owned());
+            }
+        }
+        // Keep the raw escaped value (avoiding double-escaping `&`), while
+        // escaping literal `"` bytes because `BytesStart::push_attribute`
+        // always serializes double-quoted attributes.
+        retained.push((key.to_owned(), escape_double_quotes(value)));
     }
     let mut rewritten = element.into_owned();
     rewritten.clear_attributes();
@@ -1467,19 +1480,32 @@ fn rewrite_start(
     }
     if is_description && !*inserted {
         if let RatingAssignment::Set(rating) = assignment {
-            let prefix = unique_rating_prefix(&retained);
-            let declaration = format!("xmlns:{prefix}");
-            let key = format!("{prefix}:Rating");
             let value = rating.get().to_string();
-            rewritten.push_attribute((declaration.as_str(), XMP_NAMESPACE));
-            rewritten.push_attribute((key.as_str(), value.as_str()));
+            if let Some(prefix) = reusable_xmp_prefix {
+                let key = format!("{prefix}:Rating");
+                rewritten.push_attribute((key.as_str(), value.as_str()));
+            } else {
+                let prefix = unique_rating_prefix(&retained)?;
+                let declaration = format!("xmlns:{prefix}");
+                let key = format!("{prefix}:Rating");
+                rewritten.push_attribute((declaration.as_str(), XMP_NAMESPACE));
+                rewritten.push_attribute((key.as_str(), value.as_str()));
+            }
         }
         *inserted = true;
     }
     Ok(rewritten)
 }
 
-fn unique_rating_prefix(attributes: &[(String, String)]) -> String {
+fn escape_double_quotes(raw_value: &str) -> String {
+    if raw_value.contains('"') {
+        raw_value.replace('"', "&quot;")
+    } else {
+        raw_value.to_owned()
+    }
+}
+
+fn unique_rating_prefix(attributes: &[(String, String)]) -> Result<String, MetadataError> {
     for suffix in 0_u8..=64 {
         let candidate = if suffix == 0 {
             "viewrRating".to_owned()
@@ -1488,10 +1514,19 @@ fn unique_rating_prefix(attributes: &[(String, String)]) -> String {
         };
         let declaration = format!("xmlns:{candidate}");
         if attributes.iter().all(|(key, _)| key != &declaration) {
-            return candidate;
+            return Ok(candidate);
         }
     }
-    "viewrRatingSafe".to_owned()
+    Err(MetadataError::Unsupported)
+}
+
+fn rating_parent_dir(path: &Path) -> Result<&Path, RatingWriteError> {
+    let parent = path.parent().ok_or(RatingWriteError::WriteFailed)?;
+    if parent.as_os_str().is_empty() {
+        Ok(Path::new("."))
+    } else {
+        Ok(parent)
+    }
 }
 
 fn map_metadata_write_error(error: MetadataError) -> RatingWriteError {
@@ -1545,13 +1580,16 @@ fn write_rating_unix(
     if source.extra_hard_links() {
         return Err(RatingWriteError::SourceChanged);
     }
-    let parent = path.parent().ok_or(RatingWriteError::WriteFailed)?;
+    let parent = rating_parent_dir(path)?;
     let source_file = source
         .clone_for_decode()
         .map_err(|error| map_io_error(&error))?;
     let source_metadata = source_file
         .metadata()
         .map_err(|error| map_io_error(&error))?;
+    if source_metadata.permissions().readonly() {
+        return Err(RatingWriteError::PermissionDenied);
+    }
     if source_metadata.len() > MAX_JPEG_BYTES {
         return Err(RatingWriteError::UnsupportedMetadata);
     }
@@ -1640,9 +1678,13 @@ fn write_rating_unix(
         return Err(RatingWriteError::WriteFailed);
     }
 
-    let rollback = || rollback_unix_rating(path, &backup);
-    let verified = ImageSource::open(path).map_err(|_| rollback())?;
-    let verified_file = verified.clone_for_decode().map_err(|_| rollback())?;
+    let rollback = |replacement: Option<&ImageSource>| {
+        rollback_unix_rating(path, &backup, source, pristine.as_file(), replacement)
+    };
+    let verified = ImageSource::open_regular(path).map_err(|_| rollback(None))?;
+    let verified_file = verified
+        .clone_for_decode()
+        .map_err(|_| rollback(Some(&verified)))?;
     let candidate_is_valid = verify_candidate(
         &verified_file,
         pristine.as_file(),
@@ -1657,21 +1699,23 @@ fn write_rating_unix(
         || !source.same_object_at_path(&backup)
         || !accepted_matches_snapshot(source, pristine.as_file()).unwrap_or(false)
     {
-        return Err(rollback());
+        return Err(rollback(Some(&verified)));
     }
     verified
         .restore_modified_time(path, original_modified)
-        .map_err(|_| rollback())?;
+        .map_err(|_| rollback(Some(&verified)))?;
     if !modification_time_was_restored(&verified, original_modified) {
-        return Err(rollback());
+        return Err(rollback(Some(&verified)));
     }
-    let restored = ImageSource::open(path).map_err(|_| rollback())?;
+    let restored = ImageSource::open_regular(path).map_err(|_| rollback(Some(&verified)))?;
     drop(verified);
     let verified = restored;
     if !modification_time_was_restored(&verified, original_modified) {
-        return Err(rollback());
+        return Err(rollback(Some(&verified)));
     }
-    let verified_file = verified.clone_for_decode().map_err(|_| rollback())?;
+    let verified_file = verified
+        .clone_for_decode()
+        .map_err(|_| rollback(Some(&verified)))?;
     let restored_is_valid = verify_candidate(
         &verified_file,
         pristine.as_file(),
@@ -1686,10 +1730,12 @@ fn write_rating_unix(
         || !source.same_object_at_path(&backup)
         || !accepted_matches_snapshot(source, pristine.as_file()).unwrap_or(false)
     {
-        return Err(rollback());
+        return Err(rollback(Some(&verified)));
     }
-    if std::fs::remove_file(&backup).is_err() {
-        return Err(rollback());
+    match std::fs::remove_file(&backup) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => return Err(RatingWriteError::RecoveryFailed),
     }
     Ok(VerifiedRatingWrite {
         source: verified,
@@ -1704,19 +1750,52 @@ fn unix_named_temp(parent: &Path, prefix: &str) -> io::Result<tempfile::NamedTem
 
 #[cfg(not(target_os = "windows"))]
 fn unix_backup_path(path: &Path, parent: &Path) -> io::Result<std::path::PathBuf> {
-    let backup = vacant_transaction_path(parent, ".viewr-rating-backup-")?;
-    if let Err(error) = std::fs::hard_link(path, &backup) {
-        let _ = std::fs::remove_file(&backup);
-        return Err(error);
+    for _ in 0..16 {
+        let backup = vacant_transaction_path(parent, ".viewr-rating-backup-")?;
+        match std::fs::hard_link(path, &backup) {
+            Ok(()) => return Ok(backup),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
     }
-    Ok(backup)
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not allocate a unique rating backup link",
+    ))
 }
 
 #[cfg(not(target_os = "windows"))]
-fn rollback_unix_rating(path: &Path, backup: &Path) -> RatingWriteError {
-    match std::fs::rename(backup, path) {
-        Ok(()) => RatingWriteError::VerificationRestored,
-        Err(_) => RatingWriteError::RecoveryFailed,
+fn rollback_unix_rating(
+    path: &Path,
+    backup: &Path,
+    source: &ImageSource,
+    pristine: &File,
+    replacement: Option<&ImageSource>,
+) -> RatingWriteError {
+    if !source.same_object_at_path(backup)
+        || !accepted_matches_snapshot(source, pristine).unwrap_or(false)
+    {
+        return RatingWriteError::RecoveryFailed;
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_file() => {
+            if !replacement.is_some_and(|candidate| candidate.same_object_at_path(path)) {
+                return RatingWriteError::RecoveryFailed;
+            }
+        }
+        Ok(_) => return RatingWriteError::RecoveryFailed,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => return RatingWriteError::RecoveryFailed,
+    }
+    if std::fs::rename(backup, path).is_err() {
+        return RatingWriteError::RecoveryFailed;
+    }
+    if source.same_object_at_path(path)
+        && accepted_matches_snapshot(source, pristine).unwrap_or(false)
+    {
+        RatingWriteError::VerificationRestored
+    } else {
+        RatingWriteError::RecoveryFailed
     }
 }
 
@@ -1733,13 +1812,16 @@ fn write_rating_windows(
     if source.matches_path(path) != ImageSourceMatch::Same {
         return Err(RatingWriteError::SourceChanged);
     }
-    let parent = path.parent().ok_or(RatingWriteError::WriteFailed)?;
+    let parent = rating_parent_dir(path)?;
     let source_file = source
         .clone_for_decode()
         .map_err(|error| map_io_error(&error))?;
     let source_metadata = source_file
         .metadata()
         .map_err(|error| map_io_error(&error))?;
+    if source_metadata.permissions().readonly() {
+        return Err(RatingWriteError::PermissionDenied);
+    }
     if source_metadata.len() > MAX_JPEG_BYTES {
         return Err(RatingWriteError::UnsupportedMetadata);
     }
@@ -1847,7 +1929,7 @@ fn write_rating_windows(
         ));
     }
 
-    let verified = ImageSource::open(path).map_err(|_| {
+    let verified = ImageSource::open_regular(path).map_err(|_| {
         rollback_after_verification_failure(path, &backup_path, source, &pristine, None)
     })?;
     let verified_file = verified.clone_for_decode().map_err(|_| {
@@ -1896,7 +1978,7 @@ fn write_rating_windows(
             Some(&verified),
         ));
     }
-    let restored = ImageSource::open(path).map_err(|_| {
+    let restored = ImageSource::open_regular(path).map_err(|_| {
         rollback_after_verification_failure(path, &backup_path, source, &pristine, Some(&verified))
     })?;
     drop(verified);
@@ -2044,13 +2126,26 @@ fn accepted_matches_snapshot(source: &ImageSource, snapshot: &File) -> io::Resul
     files_equal(&mut current, &mut pristine, MAX_JPEG_BYTES)
 }
 
+fn read_full_chunk(reader: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
+    let mut filled = 0_usize;
+    while filled < buffer.len() {
+        match reader.read(&mut buffer[filled..]) {
+            Ok(0) => break,
+            Ok(read) => filled += read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(filled)
+}
+
 fn files_equal(left: &mut impl Read, right: &mut impl Read, limit: u64) -> io::Result<bool> {
     let mut compared = 0_u64;
     let mut left_buffer = vec![0_u8; COPY_BUFFER_BYTES];
     let mut right_buffer = vec![0_u8; COPY_BUFFER_BYTES];
     loop {
-        let left_read = left.read(&mut left_buffer)?;
-        let right_read = right.read(&mut right_buffer)?;
+        let left_read = read_full_chunk(left, &mut left_buffer)?;
+        let right_read = read_full_chunk(right, &mut right_buffer)?;
         if left_read != right_read || left_buffer[..left_read] != right_buffer[..right_read] {
             return Ok(false);
         }
@@ -2352,7 +2447,7 @@ fn restore_retained_source(
             if !replacement.same_object_at_path(target) {
                 return RestoreSourceOutcome::IdentityMismatch;
             }
-            let Some(parent) = target.parent() else {
+            let Ok(parent) = rating_parent_dir(target) else {
                 return RestoreSourceOutcome::OperationFailed(None);
             };
             let displaced = match vacant_transaction_path(parent, ".viewr-rating-displaced-") {
@@ -3303,5 +3398,117 @@ mod tests {
             RatingWriteError::SourceChanged
         );
         assert_eq!(fs::read(&path).unwrap(), candidate);
+    }
+
+    #[test]
+    fn repeated_rating_edits_reuse_xmp_namespace_and_escape_single_quoted_double_quotes() {
+        let workspace = TempWorkspace::new("rating_repeated_and_quotes").unwrap();
+        let path = workspace.path().join("photo.jpg");
+        let xmp = concat!(
+            "http://ns.adobe.com/xap/1.0/\0",
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">",
+            "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">",
+            "<rdf:Description rdf:about=\"\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" ",
+            "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" ",
+            "dc:title='Say \"Hello\"' xmp:Rating=\"1\"/>",
+            "</rdf:RDF></x:xmpmeta>"
+        );
+        fs::write(&path, jpeg(&[segment(0xe1, xmp.as_bytes())])).unwrap();
+
+        let mut source = ImageSource::open(&path).unwrap();
+        for step in 0..40_u8 {
+            let value = Rating::new((step % 5) + 1).unwrap();
+            let written = write_rating(&path, &source, RatingAssignment::Set(value))
+                .expect("repeated rating edit must not leak xmlns declarations");
+            assert_eq!(written.state, RatingState::Rated(value));
+            source = written.source;
+        }
+        let final_bytes = fs::read(&path).unwrap();
+        let final_text = String::from_utf8_lossy(&final_bytes);
+        assert!(final_text.contains("dc:title=\"Say &quot;Hello&quot;\""));
+        assert!(!final_text.contains("viewrRating"));
+
+        // Also verify repeated edits on an XMP packet without a pre-existing xmp prefix
+        // prune prior synthetic viewrRating* bindings instead of accumulating them.
+        let path_no_prefix = workspace.path().join("no_prefix.jpg");
+        let xmp_no_prefix = concat!(
+            "http://ns.adobe.com/xap/1.0/\0",
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">",
+            "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">",
+            "<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" dc:title=\"Test\"/>",
+            "</rdf:RDF></x:xmpmeta>"
+        );
+        fs::write(
+            &path_no_prefix,
+            jpeg(&[segment(0xe1, xmp_no_prefix.as_bytes())]),
+        )
+        .unwrap();
+        let mut source2 = ImageSource::open(&path_no_prefix).unwrap();
+        for step in 0..40_u8 {
+            let value = Rating::new((step % 5) + 1).unwrap();
+            let written = write_rating(&path_no_prefix, &source2, RatingAssignment::Set(value))
+                .expect("repeated rating edit without xmp prefix must prune synthetic bindings");
+            assert_eq!(written.state, RatingState::Rated(value));
+            source2 = written.source;
+        }
+        let final_no_prefix =
+            String::from_utf8_lossy(&fs::read(&path_no_prefix).unwrap()).into_owned();
+        assert!(final_no_prefix.contains("xmlns:viewrRating=\"http://ns.adobe.com/xap/1.0/\""));
+        assert!(!final_no_prefix.contains("viewrRating1"));
+    }
+
+    #[test]
+    fn files_equal_handles_short_chunked_reads() {
+        struct ChunkedReader<'a> {
+            data: &'a [u8],
+            step: usize,
+        }
+        impl Read for ChunkedReader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let n = self.data.len().min(buf.len()).min(self.step);
+                buf[..n].copy_from_slice(&self.data[..n]);
+                self.data = &self.data[n..];
+                Ok(n)
+            }
+        }
+        let payload = b"short-read-contract-verification-payload-1234567890";
+        let mut left = ChunkedReader {
+            data: payload,
+            step: 3,
+        };
+        let mut right = ChunkedReader {
+            data: payload,
+            step: 7,
+        };
+        assert!(files_equal(&mut left, &mut right, 1024).unwrap());
+    }
+
+    #[test]
+    fn readonly_jpeg_is_rejected_without_leaking_temp_files() {
+        let workspace = TempWorkspace::new("rating_readonly").unwrap();
+        let path = workspace.path().join("readonly.jpg");
+        let original = jpeg(&[segment(0xe1, &xmp_with_rating("2"))]);
+        fs::write(&path, &original).unwrap();
+        let original_perms = fs::metadata(&path).unwrap().permissions();
+        let mut readonly_perms = original_perms.clone();
+        readonly_perms.set_readonly(true);
+        fs::set_permissions(&path, readonly_perms).unwrap();
+
+        let source = ImageSource::open(&path).unwrap();
+        let result = write_rating(
+            &path,
+            &source,
+            RatingAssignment::Set(Rating::new(5).unwrap()),
+        );
+        // Restore original permissions so TempWorkspace cleanup succeeds on Windows.
+        let _ = fs::set_permissions(&path, original_perms);
+
+        assert_eq!(result.unwrap_err(), RatingWriteError::PermissionDenied);
+        assert_eq!(fs::read(&path).unwrap(), original);
+        let entries: Vec<_> = fs::read_dir(workspace.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        assert_eq!(entries.len(), 1, "no temporary rating files may be leaked");
     }
 }

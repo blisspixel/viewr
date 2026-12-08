@@ -215,6 +215,10 @@ if ($Uninstall) {
         }
         $shortcutPath = Join-Path $programs "viewr.lnk"
         if (Test-Path -LiteralPath $shortcutPath -PathType Leaf) {
+            $shortcutItem = Get-Item -LiteralPath $shortcutPath
+            if ($shortcutItem.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                Stop-Install "refusing to inspect a reparse-point Start menu shortcut"
+            }
             $shell = New-Object -ComObject WScript.Shell
             $shortcut = $shell.CreateShortcut($shortcutPath)
             $expected = [IO.Path]::GetFullPath((Join-Path $InstallDir "viewr.exe"))
@@ -237,8 +241,11 @@ if ($Uninstall) {
     return
 }
 
-[Net.ServicePointManager]::SecurityProtocol =
-    [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+$tlsProtocols = [Net.SecurityProtocolType]::Tls12
+if ([Enum]::GetNames([Net.SecurityProtocolType]) -contains "Tls13") {
+    $tlsProtocols = $tlsProtocols -bor [Net.SecurityProtocolType]::Tls13
+}
+[Net.ServicePointManager]::SecurityProtocol = $tlsProtocols
 $headers = @{
     Accept = "application/vnd.github+json"
     "User-Agent" = "viewr-installer"
@@ -284,6 +291,9 @@ else {
         }
         else {
             $requestedTag = if ($Version.StartsWith("v")) { $Version } else { "v$Version" }
+            if ($requestedTag -notmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)([-+][0-9A-Za-z.-]+)?$') {
+                Stop-Install "requested release tag is not a supported semantic version"
+            }
             $release = Invoke-RestMethod -UseBasicParsing -Headers $headers -Uri "$apiBase/releases/tags/$requestedTag"
         }
     }
@@ -485,7 +495,12 @@ try {
             catch {
                 Stop-Install "existing installer ownership marker is invalid"
             }
-            if ($ownership.repository -cne $repository) {
+            $ownerRepo = if ($null -ne $ownership -and $ownership.PSObject.Properties["repository"]) {
+                [string]$ownership.repository
+            } else {
+                ""
+            }
+            if ($ownerRepo -cne $repository) {
                 Stop-Install "refusing to replace an installation with a foreign ownership marker"
             }
             $allowedNames = @(

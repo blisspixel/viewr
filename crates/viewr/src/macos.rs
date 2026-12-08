@@ -109,16 +109,13 @@ pub(crate) fn restore_from_trash(
     original_path: &Path,
 ) -> Result<(), crate::curate::TrashRestoreError> {
     objc2::rc::autoreleasepool(|_| {
-        if original_path
-            .try_exists()
-            .map_err(|error| match error.kind() {
-                std::io::ErrorKind::PermissionDenied => {
-                    crate::curate::TrashRestoreError::AccessDenied
-                }
-                _ => crate::curate::TrashRestoreError::OperationFailed,
-            })?
-        {
-            return Err(crate::curate::TrashRestoreError::DestinationOccupied);
+        match std::fs::symlink_metadata(original_path) {
+            Ok(_) => return Err(crate::curate::TrashRestoreError::DestinationOccupied),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(crate::curate::TrashRestoreError::AccessDenied);
+            }
+            Err(_) => return Err(crate::curate::TrashRestoreError::OperationFailed),
         }
 
         let source =

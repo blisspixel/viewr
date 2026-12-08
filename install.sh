@@ -112,15 +112,37 @@ release_is_owned() {
 
 release_entries_are_owned() {
     release_dir=$1
+    set +f
     for entry in "$release_dir"/* "$release_dir"/.[!.]* "$release_dir"/..?*; do
         [ -e "$entry" ] || [ -L "$entry" ] || continue
         case "${entry##*/}" in
             .viewr-install|viewr|viewr-decode|LICENSE|NOTICE|README.md|THIRD_PARTY_LICENSES.txt|release-manifest.json)
-                [ -f "$entry" ] && [ ! -L "$entry" ] || return 1
+                if [ ! -f "$entry" ] || [ -L "$entry" ]; then
+                    set -f
+                    return 1
+                fi
                 ;;
-            *) return 1 ;;
+            *)
+                set -f
+                return 1
+                ;;
         esac
     done
+    set -f
+    return 0
+}
+
+is_single_release_subdir() {
+    base_dir=$1
+    candidate_dir=$2
+    case "$candidate_dir" in
+        "$base_dir/"*) ;;
+        *) return 1 ;;
+    esac
+    rel=${candidate_dir#"$base_dir/"}
+    case "$rel" in
+        ""|"."|".."|*/*) return 1 ;;
+    esac
     return 0
 }
 
@@ -145,11 +167,10 @@ uninstall_viewr() {
         [ -L "$command_link" ] ||
             fail "refusing to remove a non-symlink command: $command_link"
         link_target=$(readlink "$command_link" || true)
-        case "$link_target" in
-            "$releases_dir/"*/viewr) ;;
-            *) fail "refusing to remove a symlink not owned by the viewr installer: $command_link" ;;
-        esac
         link_release=${link_target%/viewr}
+        [ "$link_release" != "$link_target" ] &&
+            is_single_release_subdir "$releases_dir" "$link_release" ||
+            fail "refusing to remove a symlink not owned by the viewr installer: $command_link"
         release_is_owned "$link_release" ||
             fail "refusing to remove a symlink without a valid viewr ownership marker: $command_link"
         release_entries_are_owned "$link_release" ||
@@ -266,10 +287,17 @@ if [ -n "$local_release" ]; then
         *) tag="v$tag" ;;
     esac
 elif [ "$REQUESTED_VERSION" = "latest" ]; then
-    latest_url=$(curl --proto '=https' --tlsv1.2 -fsSL \
+    latest_url=$(curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL \
+        --connect-timeout 15 --max-time 60 --max-redirs 5 \
         -o /dev/null -w '%{url_effective}' "$RELEASES_URL/latest") ||
         fail "could not resolve the latest official GitHub release"
-    tag=${latest_url##*/}
+    case "$latest_url" in
+        "$RELEASES_URL/tag/"*) ;;
+        *) fail "latest release redirect left the official repository: $latest_url" ;;
+    esac
+    tag=${latest_url#"$RELEASES_URL/tag/"}
+    printf '%s\n' "$tag" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' ||
+        fail "latest release tag is not a stable semantic version: $tag"
 else
     tag=$REQUESTED_VERSION
     case "$tag" in
@@ -323,10 +351,12 @@ if [ -n "$local_release" ]; then
         fail "could not read the local release checksum"
 else
     printf 'Downloading viewr %s for %s...\n' "$version" "$target"
-    curl --proto '=https' --tlsv1.2 -fL --connect-timeout 15 --retry 3 \
+    curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fL \
+        --connect-timeout 15 --max-time 60 --max-redirs 5 --retry 3 \
         -o "$archive_path" "$download_base/$archive" ||
         fail "release archive download failed"
-    curl --proto '=https' --tlsv1.2 -fL --connect-timeout 15 --retry 3 \
+    curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fL \
+        --connect-timeout 15 --max-time 60 --max-redirs 5 --retry 3 \
         -o "$checksum_path" "$download_base/$archive.sha256" ||
         fail "release checksum download failed"
 fi
@@ -363,7 +393,9 @@ unzip -Z1 "$archive_path" > "$entries" || fail "could not inspect the release ar
 if awk 'seen[$0]++ { duplicate = 1 } END { exit !duplicate }' "$entries"; then
     fail "release archive contains a duplicate path"
 fi
+expected_entry_count=0
 while IFS= read -r entry; do
+    expected_entry_count=$((expected_entry_count + 1))
     case "$entry" in
         "$prefix/"*) ;;
         *) fail "release archive contains an unexpected top-level path" ;;
@@ -374,6 +406,24 @@ while IFS= read -r entry; do
             ;;
     esac
 done < "$entries"
+# Reject symlinks, directories, special entries, and oversized uncompressed
+# payloads before unzip touches the filesystem.
+zip_meta="$temporary/entries-meta.txt"
+unzip -Zl "$archive_path" > "$zip_meta" || fail "could not inspect release archive metadata"
+if ! awk -v expected="$expected_entry_count" -v max_bytes="268435456" '
+    /^Archive:/ || /^Zip file size:/ { next }
+    /^[0-9]+ files?,/ { next }
+    {
+        if ($1 !~ /^-[rwx-]{9}$/) { exit 1 }
+        if ($4 !~ /^[0-9]+$/) { exit 1 }
+        total += $4 + 0
+        if (total > max_bytes) { exit 1 }
+        count += 1
+    }
+    END { if (count != expected) { exit 1 } }
+' "$zip_meta"; then
+    fail "release archive contains a non-regular entry or exceeds size limits"
+fi
 
 extract_root="$temporary/extract"
 mkdir -p "$extract_root"
@@ -561,13 +611,11 @@ command_link="$BIN_DIR/viewr"
 if [ -e "$command_link" ] || [ -L "$command_link" ]; then
     [ -L "$command_link" ] || fail "refusing to replace a non-symlink command: $command_link"
     existing_target=$(readlink "$command_link" || true)
-    case "$existing_target" in
-        "$releases_dir/"*) ;;
-        *) fail "refusing to replace a symlink not owned by the viewr installer: $command_link" ;;
-    esac
     existing_release=${existing_target%/viewr}
     [ "$existing_release" != "$existing_target" ] &&
-        [ -f "$existing_release/.viewr-install" ] &&
+        is_single_release_subdir "$releases_dir" "$existing_release" ||
+        fail "refusing to replace a symlink not owned by the viewr installer: $command_link"
+    [ -f "$existing_release/.viewr-install" ] &&
         [ ! -L "$existing_release/.viewr-install" ] &&
         grep -Fqx "repository=$REPOSITORY" "$existing_release/.viewr-install" ||
         fail "refusing to replace a symlink without a valid viewr ownership marker"

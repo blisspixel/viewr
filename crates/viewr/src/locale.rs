@@ -501,6 +501,7 @@ fn preference_path() -> Option<PathBuf> {
         if let Some(path) = std::env::var_os("XDG_CONFIG_HOME")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
         {
             return Some(path.join("viewr").join("language"));
         }

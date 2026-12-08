@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 7.0
 
 [CmdletBinding()]
 param(
@@ -1972,6 +1972,72 @@ try {
         [System.Windows.Automation.ControlType]::Text
     ) | Out-Null
 
+    # Two-up compare: View menu entry and Shift+C shortcut label, pixel-aligned
+    # same-size pair, Tab focus switch, End jump to the smaller thirteenth photo
+    # (relative alignment), Enter open, folder-end re-entry, and Escape return.
+    Activate-Element -Element (Wait-ForElement -Name "View")
+    $twoUpCompare = Wait-ForElement -Name "Two-Up Compare" -Prefix
+    if ($twoUpCompare.Current.Name -notlike "*Shift+C") {
+        throw "Two-Up Compare did not expose its Shift+C keyboard shortcut"
+    }
+    Activate-Element -Element $twoUpCompare
+    Wait-ForSelectionState `
+        -Name "Left compare pane, photo 2 of 13" `
+        -Selected $true `
+        -ControlType ([System.Windows.Automation.ControlType]::ListItem) | Out-Null
+    Wait-ForSelectionState `
+        -Name "Right compare pane, photo 3 of 13" `
+        -Selected $false `
+        -ControlType ([System.Windows.Automation.ControlType]::ListItem) | Out-Null
+    Wait-ForResult -Description "two-up compare pixel-aligned status" -Probe {
+        $status = Get-Element -Name "Two-up compare" -Prefix
+        if ($null -ne $status -and $status.Current.Name -like "*Pixel-aligned*") {
+            return $status
+        }
+        return $null
+    } | Out-Null
+    Send-ApplicationKey -VirtualKey 0x09
+    Wait-ForSelectionState `
+        -Name "Right compare pane, photo 3 of 13" `
+        -Selected $true `
+        -ControlType ([System.Windows.Automation.ControlType]::ListItem) | Out-Null
+    Wait-ForSelectionState `
+        -Name "Left compare pane, photo 2 of 13" `
+        -Selected $false `
+        -ControlType ([System.Windows.Automation.ControlType]::ListItem) | Out-Null
+    Send-ApplicationKey -VirtualKey 0x23
+    Wait-ForSelectionState `
+        -Name "Right compare pane, photo 13 of 13" `
+        -Selected $true `
+        -ControlType ([System.Windows.Automation.ControlType]::ListItem) | Out-Null
+    Wait-ForResult -Description "two-up compare relative alignment status" -Probe {
+        $status = Get-Element -Name "Two-up compare" -Prefix
+        if ($null -ne $status -and $status.Current.Name -like "*Relative alignment*") {
+            return $status
+        }
+        return $null
+    } | Out-Null
+    Send-ApplicationKey -VirtualKey 0x0D
+    Wait-ForElementAbsent -Name "Two-up compare" -Prefix | Out-Null
+    Wait-ForElement -Name "13 / 13" -ControlType (
+        [System.Windows.Automation.ControlType]::Text
+    ) | Out-Null
+    Activate-Element -Element (Wait-ForElement -Name "View")
+    Activate-Element -Element (Wait-ForElement -Name "Two-Up Compare" -Prefix)
+    Wait-ForSelectionState `
+        -Name "Left compare pane, photo 12 of 13" `
+        -Selected $false `
+        -ControlType ([System.Windows.Automation.ControlType]::ListItem) | Out-Null
+    Wait-ForSelectionState `
+        -Name "Right compare pane, photo 13 of 13" `
+        -Selected $true `
+        -ControlType ([System.Windows.Automation.ControlType]::ListItem) | Out-Null
+    Send-ApplicationKey -VirtualKey 0x1B
+    Wait-ForElementAbsent -Name "Two-up compare" -Prefix | Out-Null
+    Wait-ForElement -Name "13 / 13" -ControlType (
+        [System.Windows.Automation.ControlType]::Text
+    ) | Out-Null
+
     Stop-TestApplication
     Add-Type -AssemblyName System.Drawing
     [IO.Directory]::CreateDirectory($navigationDirectory) | Out-Null
@@ -2078,6 +2144,7 @@ try {
         "numeric rating keys, threshold filtering, no-match recovery, restart persistence, " +
         "external file replacement with unsaved edits, last-good-frame after delete, " +
         "stepped four, nine, and twelve large-photo collage load, group paging, Escape, Enter, and Down navigation, " +
+        "two-up compare View menu and Shift+C shortcut label, pane focus, pixel-aligned and relative alignment, Enter, and Escape, " +
         "direct-file navigation across 319 images, distinct Windows pan cursors, menu Exit and Ctrl+Q, " +
         "and Windows Shell Property System interoperability verified; GExiv2 $gexiv2Status"
     )

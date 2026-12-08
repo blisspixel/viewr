@@ -41,17 +41,17 @@ docked panels, appearance presets, collage, and Two-Up Compare, see
 
 ## Install
 
-v0.8.0 is the preview described here. Its portable archives are checksummed and
+v0.8.1 is the preview described here. Its portable archives are checksummed and
 attested, but they are not Authenticode-signed on Windows or notarized on macOS.
 Normal operating-system trust warnings may appear; do not disable platform
 security controls to launch viewr. The representative-hardware and
 assistive-technology matrices remain open and are recorded in the
-[v0.8.0 release notes](docs/releases/v0.8.0.md).
+[v0.8.1 release notes](docs/releases/v0.8.1.md).
 
 ### Windows 10 or 11, x64
 
 ```powershell
-irm https://github.com/blisspixel/viewr/releases/download/v0.8.0/install.ps1 | iex
+irm https://github.com/blisspixel/viewr/releases/download/v0.8.1/install.ps1 | iex
 ```
 
 Installs for the current user under `%LOCALAPPDATA%\Programs\viewr`, adds it to
@@ -61,16 +61,16 @@ background updater.
 ### macOS or Linux
 
 ```sh
-curl -fsSL https://github.com/blisspixel/viewr/releases/download/v0.8.0/install.sh | sh
+curl -fsSL https://github.com/blisspixel/viewr/releases/download/v0.8.1/install.sh | sh
 ```
 
 Installs under `~/.local` on Apple Silicon macOS, Intel macOS, and x86-64 glibc
 Linux (built on Ubuntu 24.04; measured GLIBC floor is 2.39, using desktop ID
 `io.github.blisspixel.viewr`).
 
-Both commands fetch the immutable v0.8.0 installer script, which verifies the
+Both commands fetch the immutable v0.8.1 installer script, which verifies the
 SHA-256 sidecar and internal per-file manifest before installing the newest
-stable release (pin with `VIEWR_VERSION=0.8.0` or `-Version 0.8.0`). For
+stable release (pin with `VIEWR_VERSION=0.8.1` or `-Version 0.8.1`). For
 review-first install, manual verification, `viewr update`, file associations,
 uninstall, Linux identity migration, or source builds, see
 [Installing viewr](docs/INSTALL.md).
@@ -113,7 +113,7 @@ uninstall, Linux identity migration, or source builds, see
 | Fit or actual size | Space tap fits; double-click toggles Fit/100%; `Ctrl/Cmd+0` / `Ctrl/Cmd+1` |
 | Fullscreen | `F` or `F11`; Escape leaves after crop, Spot Heal, compare, and collage |
 | Full-image collage | Up or `Shift+G` (4, 9, 12 photos); Down steps back or opens; Enter opens; Escape leaves |
-| Two-up compare | `Shift+C` or View > Two-Up Compare (linked zoom and pan; `Tab` switches side; `1`-`5`/`0` rates; Escape returns; on `main` after v0.8.0) |
+| Two-up compare | `Shift+C` or View > Two-Up Compare (linked zoom and pan; `Tab` switches side; `1`-`5`/`0` rates; Escape returns) |
 | Zoom | `+`, `-`, wheel or trackpad (anchored under the pointer) |
 | Browse with the mouse | Back/Forward side buttons |
 | Tools, folder previews, image information | `T`, `G`, `I` |
@@ -145,10 +145,10 @@ only when you run them):
 
 ## Project status and development
 
-v0.8.0 is the release-readiness beta on the path in
-[Roadmap](docs/ROADMAP.md#order-of-operations-to-10): v0.8 release readiness,
-v0.9 publisher authentication (Authenticode and Apple notarization), then v1.0.
-Open acceptance gaps (representative hardware, screen readers, original-M1
+v0.8.1 is the current security, two-up compare, and quality patch on the v0.8
+line in [Roadmap](docs/ROADMAP.md#order-of-operations-to-10): v0.8 release
+readiness, v0.9 publisher authentication (Authenticode and Apple notarization),
+then v1.0. Open acceptance gaps (representative hardware, screen readers, original-M1
 receipt, and native catalog review) are tracked in
 [Roadmap](docs/ROADMAP.md), [Product quality](docs/PRODUCT-QUALITY.md), and
 [Publishing](docs/PUBLISHING.md).

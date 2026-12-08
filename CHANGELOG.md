@@ -5,6 +5,8 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+## 0.8.1 - 2026-12-08
+
 - Two-up compare at linked zoom (`Shift+C` or View > Two-Up Compare, from
   single-photo view or collage) places two photos side by side inside the
   existing 640 MiB cache budget with zero on-disk state. Linked zoom and pan
@@ -17,8 +19,7 @@ and organized by user-visible concern.
   deletes, and undoes, double-click toggles Fit/100%, `Enter` opens the focused
   photo, and `Escape` returns to the previous view (single photo or collage).
   Both panes expose localized AccessKit list-item names (including rating
-  descriptions) and polite status announcements. This is not in the published
-  v0.8.0 archives.
+  descriptions) and polite status announcements.
 - Hardened local preference persistence (no-follow reads, `DirectorySource`
   validation before writes, and absolute `APPDATA`/`HOME`/`XDG_CONFIG_HOME`),
   Linux `x86_64` x32 compat seccomp rules for the six 512+ network syscalls,

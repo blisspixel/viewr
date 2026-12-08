@@ -102,18 +102,31 @@ uninstall, Linux identity migration, or source builds, see
 
 | Action | Control |
 | --- | --- |
-| Open file or folder | `O` / `Ctrl/Cmd+O`, `Ctrl/Cmd+Shift+O`, drop, paste path (`Ctrl/Cmd+V`), or File > Open Path |
-| Browse folder | Left/Right, Home/End, Page Up/Page Down, mouse Back/Forward |
-| Pages or animation frames | `[` / `]` |
-| Pan and zoom | Drag to pan; `+`, `-`, wheel or trackpad; Space tap fits; double-click toggles Fit/100%; `Ctrl/Cmd+0` / `Ctrl/Cmd+1` |
-| Full-image collage | Up or `Shift+G` (steps 4, 9, 12 photos); Down steps back or opens; Enter opens; Escape leaves |
-| Fullscreen | `F` or `F11`; Escape leaves |
-| Panels (Tools, Previews, Info) | `T`, `G`, `I` |
-| Rate or clear JPEG rating | `1` through `5`, `0` |
-| Copy, Crop, Spot Heal, Save As | `Ctrl/Cmd+C`, `C`, `J`, `Ctrl/Cmd+Shift+S` (or File > Save Path) |
-| Reload after external edit | `F5` |
-| Trash and Undo | Delete, `U` |
-| Shortcuts and Exit | `?` or `F1`; `Ctrl/Cmd+Q` |
+| Open file | `O`, `Ctrl/Cmd+O`, or drop a file |
+| Open folder | `Ctrl/Cmd+Shift+O`, or drop a folder |
+| Open typed path | Empty-card path field, or File > Open Path; Enter opens |
+| Paste path | `Ctrl/Cmd+V` |
+| Copy image | Right-click, Edit > Copy, or `Ctrl/Cmd+C` |
+| Previous or next image | Left/Right, Home/End, Page Up/Page Down |
+| Folder order | File > Preferences or View > Folder Sort (Latest First by default) |
+| Interface language | File > Preferences (System by default) |
+| Previous or next page or frame | `[` / `]` |
+| Pan | Drag the image; hold Space for temporary pan in Crop or Spot Heal |
+| Fit or actual size | Space tap fits; double-click toggles Fit/100%; `Ctrl/Cmd+0` / `Ctrl/Cmd+1` |
+| Fullscreen | `F` or `F11`; Escape leaves after crop and Spot Heal |
+| Full-image collage | Up or `Shift+G` (4, 9, 12 photos); Down steps back or opens; Enter opens; Escape leaves |
+| Zoom | `+`, `-`, wheel or trackpad (anchored under the pointer) |
+| Browse with the mouse | Back/Forward side buttons |
+| Tools, folder previews, image information | `T`, `G`, `I` |
+| Rate or clear rating | `1` through `5`, `0` |
+| Show unrated photos | View > Rating Filter > Unrated |
+| Crop or Spot Heal | `C`, `J` |
+| Reload after an external edit | `F5` |
+| Save As | `Ctrl/Cmd+Shift+S`, or File > Save Path |
+| Exit | File > Exit or Quit viewr; `Ctrl/Cmd+Q` |
+| Move current image to Trash | Delete |
+| Undo the latest recoverable Trash action | `U` |
+| Keyboard shortcuts | `?` or `F1`, or Help > Keyboard Shortcuts |
 
 Every action is also reachable from the top menus, with no bare-letter delete
 shortcut or hidden catalog. See [Design](docs/DESIGN.md) for full behavior.

@@ -18,12 +18,12 @@ Two rules hold across every phase:
 
 | Item | State |
 | --- | --- |
-| Published install target | Immutable [v0.7.11](https://github.com/blisspixel/viewr/releases/tag/v0.7.11), the failed-open patch, with its uncollected acceptance rows disclosed |
-| Workspace version | `0.8.0`, verified candidate (`47944252973`) and tag-ready for the release-readiness beta |
-| Source after that tag | Tag-ready status, README, and immutable link updates over verified candidate commit `d23e97f7e6f923fee8ab7aa0e752778b6b366eb1` |
-| Active milestone | **v0.8.0** release readiness: repeatable install, update, rollback, association, and provenance checks on an exact candidate |
-| Next version update | Workspace is prepared at `0.8.0`; collect one exact-commit non-publishing candidate before the tag-ready change |
-| Next tag allowed | **v0.8.0** after its release-readiness work and complete automated gate. Uncollected hardware or screen-reader rows stay open |
+| Published install target | Immutable [v0.8.0](https://github.com/blisspixel/viewr/releases/tag/v0.8.0), the release-readiness beta, with its uncollected acceptance rows disclosed |
+| Workspace version | `0.8.0`, the published release-readiness beta |
+| Source after that tag | Status-only publication record for v0.8.0 |
+| Active milestone | **v0.9.0** publisher authentication (Windows Authenticode, macOS Developer ID signing and notarization, verified Linux package) plus remaining representative-hardware and assistive-technology acceptance rows |
+| Next version update | Advance to v0.9.0 only in a reviewed release-preparation change after signing credentials and acceptance gates are ready |
+| Next tag allowed | **v0.9.0** after publisher authentication and remaining acceptance gates close (narrow patch tags or post-v0.8 feature work stay on `main` first) |
 | Later tags | Blocked until every earlier minor gate is closed |
 
 Phases 0 through 5 and Phase 7 are complete for their local repository scope.
@@ -33,7 +33,7 @@ sensor data is explicitly deferred from 1.0. A DNG or Sony ARW embedded
 baseline JPEG is a labelled preview.
 Phase 8 has local install paths, accessibility automation, native AccessKit,
 performance budgets, hosted multi-OS CI, and the current checksummed and attested
-but publisher-unsigned v0.7.11 archives. The v0.7.10, v0.7.9, v0.7.8, v0.7.7, v0.7.6, v0.7.5, v0.7.4, v0.7.3, v0.7.2, v0.7.1, v0.7.0, v0.6.5, v0.6.4, v0.6.3, v0.6.2, v0.6.1, v0.6.0, v0.5.0, v0.4.0, v0.3.0,
+but publisher-unsigned v0.8.0 archives. The v0.7.11, v0.7.10, v0.7.9, v0.7.8, v0.7.7, v0.7.6, v0.7.5, v0.7.4, v0.7.3, v0.7.2, v0.7.1, v0.7.0, v0.6.5, v0.6.4, v0.6.3, v0.6.2, v0.6.1, v0.6.0, v0.5.0, v0.4.0, v0.3.0,
 v0.2.0, and v0.1.x archives remain published history. Human assistive-technology evidence,
 platform signing and notarization, representative-hardware acceptance, and
 display fidelity remain open.
@@ -145,10 +145,10 @@ v0.7.10 Composed-language patch           [released, acceptance rows open]
 v0.7.11 Failed-open patch                 [released, acceptance rows open]
    |
    v
-v0.8.0  Release-readiness beta            [next]
+v0.8.0  Release-readiness beta            [released, acceptance rows open]
    |
    v
-v0.9.0  Publisher-authenticated RC
+v0.9.0  Publisher-authenticated RC        [next]
    |
    v
 v1.0.0  Broadly recommended release
@@ -281,7 +281,7 @@ or accessibility evidence gates.
 | JPEG XL LF channel lengths | Shipped v0.7.9 | Adaptive low-frequency smoothing rejects channel buffers that do not share one grid instead of asserting. A release build no longer aborts on that malformed stream. |
 | Composed interface language | Shipped v0.7.10 | Spanish, French, and German own the status sentences that join a name, a count, or a measurement to the rest of the line. English wording stays the same. Native review of the whole catalog remains open. |
 | Failed open beside a preview | Shipped v0.7.11 | A kept RAW preview beside a file that cannot open keeps its filename. The failed-open status stays a reading gap away from the notice. The preview does not gain an Unrated or Reading chip. A rating key names the failed file and says to move to a photo. |
-| Failed-open filename slice | On main, not in v0.7.11 | A failed open in the default 1000 by 700 window keeps the 120px filename slice in German, French, Spanish, and English. The rating notice uses the shorter move-to-a-photo sentence when the full sentence does not fit in two lines beside that slice. When the shorter sentence also does not fit, it truncates and the open status yields until the notice clears. The full sentence stays the tooltip and the accessible value. A wider window keeps the full sentence. The published v0.7.11 archives do not include this layout. |
+| Failed-open filename slice | Shipped v0.8.0 | A failed open in the default 1000 by 700 window keeps the 120px filename slice in German, French, Spanish, and English. The rating notice uses the shorter move-to-a-photo sentence when the full sentence does not fit in two lines beside that slice. When the shorter sentence also does not fit, it truncates and the open status yields until the notice clears. The full sentence stays the tooltip and the accessible value. A wider window keeps the full sentence. |
 
 Clipboard image open, touch gestures, and slideshow remain separately tracked
 candidates. Copying the on-screen image, the doctor report, plain-language
@@ -315,7 +315,7 @@ catalog, or activity history.
 
 | State | Version shown by builds | Durable identity | What changes next |
 | --- | --- | --- | --- |
-| Public release | `0.7.11` | Immutable tag and release assets | Never rewritten; a shipped correction uses a new patch tag |
+| Public release | `0.8.0` | Immutable tag and release assets | Never rewritten; a shipped correction uses a new patch tag |
 | Focused patch released | `0.7.3` | Candidate commit `4ecac81ba39a01ea905a2c2d30f21363df009cfe`, [candidate run 37109729410](https://github.com/blisspixel/viewr/actions/runs/37109729410), and tag commit `10002a0f8e13de160b41bf95978ab96df2e404a9` | [Release run 37112869774](https://github.com/blisspixel/viewr/actions/runs/37112869774) passed and published twelve immutable assets. Public archives, checksums, manifests, and provenance verified; v0.8 remains open |
 | Linux entry patch released | `0.7.4` | Candidate commit `884f2d60f241455ca2c7d28d68bee0928b122a8a`, [candidate run 37149506754](https://github.com/blisspixel/viewr/actions/runs/37149506754), and tag commit `e9c12c336da0a8a6cb4284ae94c2739ddcf7cafc` | [Release run 37152808216](https://github.com/blisspixel/viewr/actions/runs/37152808216) passed and published twelve immutable assets. Public archives, checksums, manifests, and provenance verified; installed Windows binaries match. v0.8 remains open |
 | Copy and recovery patch released | `0.7.5` | Candidate commit `933e6aa44d961e961b53292306f54c54518d3530`, [candidate run 39552315440](https://github.com/blisspixel/viewr/actions/runs/39552315440), and tag commit `653b0a7f5606b1cafb02cf37ad93f1939a946688` | [Release run 39557759631](https://github.com/blisspixel/viewr/actions/runs/39557759631) passed and published twelve immutable assets. Public archives, checksums, manifests, and provenance verified; installed Windows binaries match. v0.8 remains open |
@@ -326,7 +326,7 @@ catalog, or activity history.
 | Composed-language patch released | `0.7.10` | Candidate commit `344049641d95aa14030466d904c6a7dbcd2821c1`, [candidate run 46725139903](https://github.com/blisspixel/viewr/actions/runs/46725139903), and tag commit `ea04ff3a02ffc12ce441e32ccdbf43d65444873a` | [Release run 46746513189](https://github.com/blisspixel/viewr/actions/runs/46746513189) passed and published twelve immutable assets. Public archives, checksums, manifests, and provenance verified; extracted Linux doctor passed and the measured GLIBC floor is 2.39. Hardware, screen-reader, original-M1, and file-association rows stay open. This is not v0.8.0 |
 | Failed-open patch released | `0.7.11` | Candidate commit `7bb90ee1ba92289d4916ed6ac8e5af7acc2fafe4`, [candidate run 46966947074](https://github.com/blisspixel/viewr/actions/runs/46966947074), and tag commit `ceadb7efbfa2c8244999b1c86f8736a1bf29a227`. Earlier candidate run 46908863197 was invalidated by the pin-project-lite 0.2.19 refresh | [Release run 46988606610](https://github.com/blisspixel/viewr/actions/runs/46988606610) passed and published twelve immutable assets. Public archives, checksums, manifests, and provenance verified; extracted Linux doctor passed and the measured GLIBC floor is 2.39. Hardware, screen-reader, original-M1, and file-association rows stay open. This is not v0.8.0 |
 | Carried acceptance work | `0.8.0` after its version update | Full commit SHA plus one non-publishing candidate run | Collect open hardware and assistive-technology rows on a new candidate; never backfill a published tag |
-| v0.8 release line | `0.8.0` | Candidate commit `d23e97f7e6f923fee8ab7aa0e752778b6b366eb1` and [candidate run 47944252973](https://github.com/blisspixel/viewr/actions/runs/47944252973) verified; tag-ready | Require green CI, Fuzz, and CodeQL on the tag-ready commit, then tag `v0.8.0` |
+| v0.8 release line | `0.8.0` | Candidate commit `d23e97f7e6f923fee8ab7aa0e752778b6b366eb1`, [candidate run 47944252973](https://github.com/blisspixel/viewr/actions/runs/47944252973), and tag commit `17947495b074da9dc41388289951e84f3d268dbf` | [Release run 47957603442](https://github.com/blisspixel/viewr/actions/runs/47957603442) passed and published twelve immutable assets. Local `verify-published` and extracted Windows `viewr doctor` passed; Linux GLIBC floor is 2.39. Hardware, screen-reader, macOS bundle, Windows/macOS interactive association, original-M1, and native catalog rows remain open |
 
 The semantic version is not changed on every development commit. Before a
 milestone evidence cycle starts, it is advanced once to the intended tag so the

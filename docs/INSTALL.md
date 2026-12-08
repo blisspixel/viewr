@@ -156,7 +156,7 @@ cd viewr
 cargo build --release --workspace --locked
 ```
 
-The v0.8.0 tag is the tag-ready preview; the published assets exist once the tag workflow publishes them. Behavior added after that tag is
+The v0.8.0 tag is the published preview. Behavior added after that tag is
 Unreleased and is not in the v0.8.0 archives.
 
 The binaries are written to `target/release`. Keep the main executable and worker

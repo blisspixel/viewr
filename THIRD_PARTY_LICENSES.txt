@@ -6,7 +6,7 @@ LICENSE.
 
 ## License summary
 
-- Apache-2.0 (Apache License 2.0): 279 packages
+- Apache-2.0 (Apache License 2.0): 278 packages
 - MIT (MIT License): 87 packages
 - Unicode-3.0 (Unicode License v3): 20 packages
 - BSD-3-Clause (BSD 3-Clause "New" or "Revised" License): 9 packages
@@ -6637,7 +6637,6 @@ used_by:
   accesskit_windows 0.35.2
   accesskit_winit 0.34.2
   allocator-api2 0.2.22
-  anyhow 1.0.105
   arboard 3.7.0
   async-trait 0.1.92
   color 0.3.3

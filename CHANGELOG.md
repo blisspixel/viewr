@@ -17,6 +17,10 @@ and organized by user-visible concern.
   the previous view (single photo or collage). Both panes expose localized
   AccessKit list-item names and polite status announcements. This is not in the
   published v0.8.0 archives.
+- JPEG XL decoding now applies the shared `image::Limits` (`MAX_DECODE_DIMENSION`
+  and `MAX_RGBA_BYTES`) to `jxl-oxide`'s `AllocTracker` before frame decoding,
+  preventing crafted codestreams with small image headers and oversized frame
+  grids from requesting multi-gigabyte allocations.
 
 ## 0.8.0 - 2026-12-07
 

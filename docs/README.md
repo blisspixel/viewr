@@ -4,7 +4,7 @@ Start with the document that matches the task.
 
 ## Using viewr
 
-- [Install and update](INSTALL.md): source builds, immutable v0.7.11
+- [Install and update](INSTALL.md): source builds, immutable v0.8.0
   installer scripts, manual downloads, default-app setup, platform
   integration, and uninstall.
 - [Design](DESIGN.md): controls, folder order, full-image collage, editing,
@@ -19,7 +19,7 @@ Start with the document that matches the task.
 - [Product quality](PRODUCT-QUALITY.md): first-time, power-user, admin,
   failure-recovery, and visual-polish matrix plus the candidate-artifact and
   evidence-validation contract for v0.6. Representative hardware evidence is
-  still open; the v0.7.11 preview discloses this evidence gap.
+  still open; the v0.8.0 preview discloses this evidence gap.
 - [Performance](PERFORMANCE.md): measured budgets and current evidence.
 
 ## Understanding and contributing
@@ -37,9 +37,9 @@ Start with the document that matches the task.
 
 - [Roadmap](ROADMAP.md): the current release dashboard, version update points,
   ordered next steps, completed phases, and explicit non-goals.
-- [v0.8.0 release notes](releases/v0.8.0.md): the prepared release-readiness
+- [v0.8.0 release notes](releases/v0.8.0.md): the release-readiness
   beta notes and explicit preview limits.
-- [v0.7.11 release notes](releases/v0.7.11.md): the failed-open
+- [v0.7.11 release notes](releases/v0.7.11.md): the previous failed-open
   patch and its explicit evidence limits.
 - [v0.7.10 release notes](releases/v0.7.10.md): the previous composed-language
   patch, the disclosure and decode corrections, and its explicit evidence limits.

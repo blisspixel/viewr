@@ -125,6 +125,19 @@ disappears. This spec is the converged result of two rounds of design critique
   loads its full-resolution source. The current full decode and collage
   display images share a 640 MiB transient cache budget. If admission still
   fails, the status says how many fit safely.
+- Two-up compare (`Shift+C` or View > Two-Up Compare): a transient side-by-side
+  focus check for near-duplicate photos, enterable from single-photo view or
+  collage when at least two matching photos exist. Both panes share linked zoom
+  and pan inside the existing 640 MiB transient cache budget with no new disk
+  storage. Identical dimensions stay pixel-aligned at 100% and all zoom levels;
+  different dimensions align by relative normalized position and state that in
+  the bottom status bar. `Tab` switches focus between left and right panes,
+  `Left`/`Right`/`Home`/`End` step the focused side, `1`-`5`/`0` rate the
+  focused side through the fail-closed XMP write path, `Delete`/`U` trash and
+  undo, `Space` or `Ctrl/Cmd+0` fits, `Ctrl/Cmd+1` shows 100%, `+`/`-`/wheel
+  and drag zoom and pan both panes together, `Enter` opens the focused photo,
+  and `Escape` returns to the previous view (single photo or collage). Edit
+  tools (Crop and Spot Heal) are refused while compare is active.
 - Image Information: an optional 304px panel contains file facts and the explicit
   export-privacy checkbox. Its Source Privacy section reports bounded EXIF tag and
   risk-category presence without displaying raw sensitive values, and states that

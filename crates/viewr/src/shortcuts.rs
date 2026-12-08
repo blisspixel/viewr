@@ -191,8 +191,12 @@ pub(crate) const ABOUT_SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 action: "Full-image collage",
             },
             ShortcutSpec {
+                keys: "Shift+C",
+                action: "Two-up compare",
+            },
+            ShortcutSpec {
                 keys: "Esc",
-                action: "Leave tool, collage, or fullscreen",
+                action: "Leave tool, compare, collage, or fullscreen",
             },
             ShortcutSpec {
                 keys: "T G I",
@@ -527,7 +531,7 @@ mod tests {
             "Page Up / Page Down Previous / next image or collage group",
             "F / F11 Fullscreen",
             "Up / Shift+G Full-image collage",
-            "Esc Leave tool, collage, or fullscreen",
+            "Esc Leave tool, compare, collage, or fullscreen",
             "Ctrl+Shift+S Save As",
             "Ctrl+C Copy image",
             "Delete Move to Trash",

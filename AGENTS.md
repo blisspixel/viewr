@@ -30,6 +30,7 @@ not in `app.rs`. Coverage excludes `app.rs`, `gpu.rs`, `sandbox.rs`,
 | Crop, heal, presentation, decode | `crop_state`, `edit_state`, `presentation`, `decode`, `color` |
 | Neighbor decode | `prefetch` |
 | Full-image collage | `mosaic` |
+| Two-up compare | `compare` |
 | Keyboard routing | `keyboard_route` |
 | Generation and stale-work currency | `work_currency` |
 | Visible copy and language catalogs | `locale` |
@@ -122,7 +123,7 @@ These gates narrow the working agreements for this repository.
     skrifa 0.49, not 0.50. Dependabot stays patch-only because these 0.x
     minors are breaking.
   - `vendor/jxl-color` and `vendor/jxl-render` stay the reviewed patches.
-- #232 waits until after v0.8. #185 needs a license decision before any sensor
+- #185 needs a license decision before any sensor
   RAW decoder. #202 still needs an original-M1 runtime receipt. Do not
   backfill evidence rows this host did not collect.
 - Open an issue before a large behavior, dependency, format, or architecture

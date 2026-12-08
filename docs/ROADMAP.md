@@ -20,7 +20,7 @@ Two rules hold across every phase:
 | --- | --- |
 | Published install target | Immutable [v0.8.0](https://github.com/blisspixel/viewr/releases/tag/v0.8.0), the release-readiness beta, with its uncollected acceptance rows disclosed |
 | Workspace version | `0.8.0`, the published release-readiness beta |
-| Source after that tag | Status-only publication record for v0.8.0 |
+| Source after that tag | Two-up compare at linked zoom (`Shift+C` / View > Two-Up Compare, #232) on `main` after v0.8.0 |
 | Active milestone | **v0.9.0** publisher authentication (Windows Authenticode, macOS Developer ID signing and notarization, verified Linux package) plus remaining representative-hardware and assistive-technology acceptance rows |
 | Next version update | Advance to v0.9.0 only in a reviewed release-preparation change after signing credentials and acceptance gates are ready |
 | Next tag allowed | **v0.9.0** after publisher authentication and remaining acceptance gates close (narrow patch tags or post-v0.8 feature work stay on `main` first) |

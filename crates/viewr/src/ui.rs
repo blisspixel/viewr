@@ -248,6 +248,10 @@ pub(crate) enum UiAction {
     ToggleMosaic,
     /// Open one fully loaded mosaic photo by canonical playlist index.
     OpenMosaicPhoto(usize),
+    /// Enter or leave the transient two-up linked-zoom compare view.
+    ToggleCompare,
+    /// Move focus to one side of the two-up compare view.
+    FocusCompareSide(crate::compare::CompareSide),
     /// Reset the image to fit inside the available viewport.
     FitToView,
     /// Display one image pixel per physical screen pixel.
@@ -463,6 +467,8 @@ pub(crate) struct UiFrameOwned {
     pub toast: Option<ToastView>,
     /// Transient full-image mosaic geometry and status.
     pub mosaic: Option<MosaicUiState>,
+    /// Transient two-up compare geometry, status, and accessibility state.
+    pub compare: Option<CompareUiState>,
     /// Neighbor filmstrip entries.
     pub filmstrip: Vec<FilmstripItem>,
     /// Crop rectangle in screen pixels `[x0, y0, x1, y1]` when previewing.
@@ -510,6 +516,28 @@ pub(crate) enum MosaicLoadState {
     MemoryLimited,
     DisplayLimited,
     Incomplete,
+}
+
+/// One pane in the transient two-up compare view.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ComparePaneUi {
+    pub(crate) side: crate::compare::CompareSide,
+    pub(crate) projection_position: usize,
+    pub(crate) projection_total: usize,
+    pub(crate) rect: [f32; 4],
+    pub(crate) selected: bool,
+    pub(crate) rating: crate::ratings::RatingState,
+}
+
+/// Accessible overlay state for the transient two-up compare view.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CompareUiState {
+    pub(crate) panes: Vec<ComparePaneUi>,
+    pub(crate) ready: usize,
+    pub(crate) zoom_percent: u32,
+    pub(crate) alignment: crate::compare::AlignmentMode,
+    pub(crate) state: crate::compare::CompareLoadState,
+    pub(crate) is_panning: bool,
 }
 
 /// Immutable rating and folder-filter state for one rendered frame.
@@ -921,6 +949,13 @@ fn render_background(
     chrome: ChromeViewModel,
     colors: ChromeColors,
 ) {
+    if let Some(compare) = frame.compare.as_ref() {
+        render_compare_overlay(ui, actions, compare, colors, frame.language);
+        if let Some(toast) = &frame.toast {
+            render_toast(ui, toast, frame);
+        }
+        return;
+    }
     if let Some(mosaic) = frame.mosaic.as_ref() {
         render_mosaic_overlay(ui, actions, mosaic, colors, frame.language);
         if let Some(toast) = &frame.toast {
@@ -1020,7 +1055,7 @@ fn render_mosaic_overlay(
         // Left and Right move the collage selection, so keyboard focus follows
         // it. Otherwise egui's own arrow focus could leave a screen reader on
         // one photo while Delete acts on another.
-        if cell.selected && !response.has_focus() {
+        if ui.is_enabled() && cell.selected && !response.has_focus() {
             response.request_focus();
         }
         if response.clicked() {
@@ -1110,6 +1145,232 @@ fn mosaic_status(language: Language, mosaic: &MosaicUiState) -> (String, String)
     let accessible = if mosaic.state == MosaicLoadState::Loading {
         language
             .text(tr!("Full-image collage loading complete photos"))
+            .to_owned()
+    } else {
+        status.clone()
+    };
+    (status, accessible)
+}
+
+fn render_compare_overlay(
+    ui: &mut egui::Ui,
+    actions: &mut Vec<UiAction>,
+    compare: &CompareUiState,
+    colors: ChromeColors,
+    language: Language,
+) {
+    let painter = ui.painter();
+    let is_console = colors == chrome_colors_for(crate::theme::Mode::Console);
+    for pane in &compare.panes {
+        let rect = egui::Rect::from_min_max(
+            egui::pos2(pane.rect[0], pane.rect[1]),
+            egui::pos2(pane.rect[2], pane.rect[3]),
+        );
+        let response = ui.interact(
+            rect,
+            egui::Id::unique(("two_up_compare_pane", pane.side.slot())),
+            egui::Sense::click(),
+        );
+        let label_template = match pane.side {
+            crate::compare::CompareSide::Left => {
+                tr!("Left compare pane, photo {position} of {total}")
+            }
+            crate::compare::CompareSide::Right => {
+                tr!("Right compare pane, photo {position} of {total}")
+            }
+        };
+        let label = language
+            .fill(
+                label_template,
+                &[
+                    ("position", &pane.projection_position.to_string()),
+                    ("total", &pane.projection_total.to_string()),
+                ],
+            )
+            .into_string();
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label.clone()));
+        mark_as_list_item(&response, pane.selected);
+        if ui.is_enabled() && pane.selected && !response.has_focus() {
+            response.request_focus();
+        }
+        if response.clicked() {
+            actions.push(UiAction::FocusCompareSide(pane.side));
+        }
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(if compare.is_panning {
+                egui::CursorIcon::Grabbing
+            } else {
+                egui::CursorIcon::Grab
+            });
+        }
+
+        let stroke = if pane.selected {
+            egui::Stroke::new(if is_console { 1.5 } else { 3.0 }, colors.accent)
+        } else if response.hovered() {
+            egui::Stroke::new(1.5, colors.text)
+        } else {
+            egui::Stroke::new(1.0, colors.border)
+        };
+        if pane.selected && is_console {
+            painter.rect_stroke(
+                rect,
+                2.0,
+                Stroke::new(3.0, colors.panel),
+                egui::StrokeKind::Inside,
+            );
+        }
+        painter.rect_stroke(rect, 2.0, stroke, egui::StrokeKind::Inside);
+        render_compare_pane_badge(ui, pane, rect, colors, language);
+    }
+
+    let (status, accessible_status) = compare_status(language, compare);
+    egui::Area::new(egui::Id::unique("two_up_compare_status"))
+        .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -14.0])
+        .order(egui::Order::Foreground)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::new()
+                .fill(colors.panel)
+                .stroke(egui::Stroke::new(1.0, colors.border))
+                .corner_radius(6.0)
+                .inner_margin(egui::Margin::symmetric(12, 7))
+                .show(ui, |ui| {
+                    let response = ui.label(
+                        RichText::new(
+                            language
+                                .fill(
+                                    tr!("{status}  |  Tab switches side  |  1-5 rates  |  Left/Right steps  |  Enter opens  |  Esc returns"),
+                                    &[("status", &status)],
+                                )
+                                .into_string(),
+                        )
+                        .size(12.5)
+                        .color(colors.text),
+                    );
+                    response.ctx.accesskit_node_builder(response.id, |node| {
+                        node.set_value(accessible_status);
+                        node.set_live(egui::accesskit::Live::Polite);
+                    });
+                });
+        });
+}
+
+fn render_compare_pane_badge(
+    ui: &egui::Ui,
+    pane: &ComparePaneUi,
+    rect: egui::Rect,
+    colors: ChromeColors,
+    language: Language,
+) {
+    let side_name = match pane.side {
+        crate::compare::CompareSide::Left => language.text(tr!("Left")),
+        crate::compare::CompareSide::Right => language.text(tr!("Right")),
+    };
+    let rating_badge = match pane.rating {
+        crate::ratings::RatingState::Rated(rating) => Some(
+            language
+                .fill(
+                    tr!("{rating} of 5"),
+                    &[("rating", &rating.get().to_string())],
+                )
+                .into_string(),
+        ),
+        crate::ratings::RatingState::Unrated => Some(language.text(tr!("Unrated")).to_owned()),
+        _ => None,
+    };
+    let badge = match rating_badge {
+        Some(rating) => language
+            .fill(
+                tr!("{side} · {position} / {total} · {rating}"),
+                &[
+                    ("side", side_name),
+                    ("position", &pane.projection_position.to_string()),
+                    ("total", &pane.projection_total.to_string()),
+                    ("rating", &rating),
+                ],
+            )
+            .into_string(),
+        None => language
+            .fill(
+                tr!("{side} · {position} / {total}"),
+                &[
+                    ("side", side_name),
+                    ("position", &pane.projection_position.to_string()),
+                    ("total", &pane.projection_total.to_string()),
+                ],
+            )
+            .into_string(),
+    };
+    let badge_pos = egui::pos2(rect.left() + 10.0, rect.top() + 10.0);
+    egui::Area::new(egui::Id::unique(("two_up_compare_badge", pane.side.slot())))
+        .fixed_pos(badge_pos)
+        .interactable(false)
+        .order(egui::Order::Foreground)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::new()
+                .fill(colors.panel)
+                .stroke(egui::Stroke::new(
+                    1.0,
+                    if pane.selected {
+                        colors.accent
+                    } else {
+                        colors.border
+                    },
+                ))
+                .corner_radius(5.0)
+                .inner_margin(egui::Margin::symmetric(8, 4))
+                .show(ui, |ui| {
+                    ui.label(RichText::new(badge).size(12.0).color(colors.text));
+                });
+        });
+}
+
+fn compare_status(language: Language, compare: &CompareUiState) -> (String, String) {
+    let status = match compare.state {
+        crate::compare::CompareLoadState::Loading => language
+            .fill(
+                tr!("Two-up compare  {ready} of 2 photos ready"),
+                &[("ready", &compare.ready.to_string())],
+            )
+            .into_string(),
+        crate::compare::CompareLoadState::MemoryLimited => language
+            .fill(
+                tr!("Two-up compare  {ready} of 2 photos fit the 640 MiB memory limit"),
+                &[("ready", &compare.ready.to_string())],
+            )
+            .into_string(),
+        crate::compare::CompareLoadState::DisplayLimited => language
+            .fill(
+                tr!("Two-up compare  {ready} of 2 photos meet display limits"),
+                &[("ready", &compare.ready.to_string())],
+            )
+            .into_string(),
+        crate::compare::CompareLoadState::Incomplete => language
+            .fill(
+                tr!("Two-up compare  {ready} of 2 photos available"),
+                &[("ready", &compare.ready.to_string())],
+            )
+            .into_string(),
+        crate::compare::CompareLoadState::Ready => {
+            let alignment = match compare.alignment {
+                crate::compare::AlignmentMode::PixelAligned => language.text(tr!("Pixel-aligned")),
+                crate::compare::AlignmentMode::Relative => {
+                    language.text(tr!("Relative alignment (different sizes)"))
+                }
+            };
+            language
+                .fill(
+                    tr!("Two-up compare  {zoom}%  |  {alignment}"),
+                    &[
+                        ("zoom", &compare.zoom_percent.to_string()),
+                        ("alignment", alignment),
+                    ],
+                )
+                .into_string()
+        }
+    };
+    let accessible = if compare.state == crate::compare::CompareLoadState::Loading {
+        language
+            .text(tr!("Two-up compare loading photos"))
             .to_owned()
     } else {
         status.clone()
@@ -2807,6 +3068,17 @@ fn view_menu(
                 .clicked()
             {
                 actions.push(UiAction::ToggleMosaic);
+                ui.close();
+            }
+            if ui
+                .add_enabled(
+                    frame.rating.match_count > 1 && frame.img_size.is_some(),
+                    egui::Button::new(frame.text(tr!("Two-Up Compare")))
+                        .shortcut_text("Shift+C"),
+                )
+                .clicked()
+            {
+                actions.push(UiAction::ToggleCompare);
                 ui.close();
             }
             ui.separator();
@@ -6592,14 +6864,15 @@ mod tests {
 
     use super::Language;
     use super::{
-        APPEARANCE_SCOPE_HELP, COPY_IMAGE_HELP, CROP_RECOVERY_STATUS, ChromeControl, DockInput,
-        DockSide, FilmstripItem, LOCAL_PRIVACY_SUMMARY, MosaicCell, MosaicLoadState, MosaicUiState,
-        OPEN_WITH_HELP, PREVIEW_RECOVERY_STATUS, PageUiInfo, SAVE_RECOVERY_STATUS, TOP_BAR_HEIGHT,
-        TOP_STATUS_COMPACT_MAX_WIDTH, TOP_STATUS_MAX_WIDTH, UiAction, UiFrameOwned,
-        actions_owned_by_modal, add_top_status_with_external_edit, appearance_menu,
-        chrome_colors_for, context_tool_button, crop_pixel_bounds, folder_sort_menu,
-        image_open_status, menu_tool_button, mosaic_status, panels_menu, rating_filter_menu,
-        rating_menu, render, retry_open_label, top_toast_max_width, undo_trash_menu_item,
+        APPEARANCE_SCOPE_HELP, COPY_IMAGE_HELP, CROP_RECOVERY_STATUS, ChromeControl, ComparePaneUi,
+        CompareUiState, DockInput, DockSide, FilmstripItem, LOCAL_PRIVACY_SUMMARY, MosaicCell,
+        MosaicLoadState, MosaicUiState, OPEN_WITH_HELP, PREVIEW_RECOVERY_STATUS, PageUiInfo,
+        SAVE_RECOVERY_STATUS, TOP_BAR_HEIGHT, TOP_STATUS_COMPACT_MAX_WIDTH, TOP_STATUS_MAX_WIDTH,
+        UiAction, UiFrameOwned, actions_owned_by_modal, add_top_status_with_external_edit,
+        appearance_menu, chrome_colors_for, compare_status, context_tool_button, crop_pixel_bounds,
+        folder_sort_menu, image_open_status, menu_tool_button, mosaic_status, panels_menu,
+        rating_filter_menu, rating_menu, render, retry_open_label, top_toast_max_width,
+        undo_trash_menu_item,
     };
     use super::{TOP_PAGE_NEXT_GLYPH, TOP_PAGE_PREVIOUS_GLYPH, ToastAnnouncement, ToastView};
     use super::{path_input_has_focus, render_path_entry, render_save_path_entry};
@@ -6743,6 +7016,7 @@ mod tests {
             pixel_scale: 1.0,
             toast: None,
             mosaic: None,
+            compare: None,
             filmstrip: vec![
                 FilmstripItem {
                     index: 0,
@@ -7481,6 +7755,8 @@ mod tests {
         let _ = UiAction::ToggleFilmstripPanelExpansion;
         let _ = UiAction::ToggleMosaic;
         let _ = UiAction::OpenMosaicPhoto(0);
+        let _ = UiAction::ToggleCompare;
+        let _ = UiAction::FocusCompareSide(crate::compare::CompareSide::Left);
         let _ = UiAction::SetToolsPanelSide(DockSide::Right);
         let _ = UiAction::SetImageInfoSide(DockSide::Left);
         let _ = UiAction::FitToView;
@@ -7714,6 +7990,136 @@ mod tests {
             node.value() == Some("Full-image collage loading complete photos")
                 && node.live() == Some(egui::accesskit::Live::Polite)
         }));
+    }
+
+    fn compare_accessibility_frame() -> UiFrameOwned {
+        let mut frame = accessibility_test_frame();
+        frame.dock.immersive = true;
+        frame.compare = Some(CompareUiState {
+            panes: vec![
+                ComparePaneUi {
+                    side: crate::compare::CompareSide::Left,
+                    projection_position: 3,
+                    projection_total: 12,
+                    rect: [10.0, 10.0, 490.0, 650.0],
+                    selected: true,
+                    rating: crate::ratings::RatingState::Rated(
+                        crate::ratings::Rating::new(4).expect("rating"),
+                    ),
+                },
+                ComparePaneUi {
+                    side: crate::compare::CompareSide::Right,
+                    projection_position: 4,
+                    projection_total: 12,
+                    rect: [500.0, 10.0, 980.0, 650.0],
+                    selected: false,
+                    rating: crate::ratings::RatingState::Unrated,
+                },
+            ],
+            ready: 2,
+            zoom_percent: 100,
+            alignment: crate::compare::AlignmentMode::Relative,
+            state: crate::compare::CompareLoadState::Ready,
+            is_panning: false,
+        });
+        frame
+    }
+
+    #[test]
+    fn two_up_compare_names_both_panes_tracks_focus_and_announces_alignment() {
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        let frame = compare_accessibility_frame();
+        let mut update = None;
+        for _ in 0..2 {
+            let output = run_frame(&context, accessibility_input(), |ui| {
+                let _ = render(ui, &frame);
+            });
+            update = output.platform_output.accesskit_update;
+        }
+        let update = update.expect("AccessKit update should be generated");
+        let left_node = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Left compare pane, photo 3 of 12"))
+            .expect("left compare pane node");
+        let right_node = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Right compare pane, photo 4 of 12"))
+            .expect("right compare pane node");
+        assert_eq!(left_node.1.role(), egui::accesskit::Role::ListItem);
+        assert_eq!(left_node.1.is_selected(), Some(true));
+        assert_eq!(right_node.1.role(), egui::accesskit::Role::ListItem);
+        assert_eq!(right_node.1.is_selected(), Some(false));
+        assert_eq!(update.focus, left_node.0);
+        assert!(update.nodes.iter().any(|(_, node)| {
+            node.value() == Some("Two-up compare  100%  |  Relative alignment (different sizes)")
+                && node.live() == Some(egui::accesskit::Live::Polite)
+        }));
+
+        // Verify loading, memory-limited, display-limited, incomplete, and pixel-aligned statuses.
+        let mut state = frame.compare.clone().expect("compare state");
+        state.alignment = crate::compare::AlignmentMode::PixelAligned;
+        let (pixel_visible, pixel_accessible) = compare_status(Language::English, &state);
+        assert_eq!(pixel_visible, "Two-up compare  100%  |  Pixel-aligned");
+        assert_eq!(pixel_accessible, pixel_visible);
+
+        state.state = crate::compare::CompareLoadState::Loading;
+        state.ready = 1;
+        let (loading_visible, loading_accessible) = compare_status(Language::English, &state);
+        assert_eq!(loading_visible, "Two-up compare  1 of 2 photos ready");
+        assert_eq!(loading_accessible, "Two-up compare loading photos");
+
+        state.state = crate::compare::CompareLoadState::MemoryLimited;
+        assert!(
+            compare_status(Language::English, &state)
+                .0
+                .contains("640 MiB")
+        );
+        state.state = crate::compare::CompareLoadState::DisplayLimited;
+        assert!(
+            compare_status(Language::English, &state)
+                .0
+                .contains("display limits")
+        );
+        state.state = crate::compare::CompareLoadState::Incomplete;
+        assert!(
+            compare_status(Language::English, &state)
+                .0
+                .contains("available")
+        );
+    }
+
+    #[test]
+    fn two_up_compare_does_not_steal_focus_from_open_modal() {
+        let modal_context = egui::Context::default();
+        modal_context.enable_accesskit();
+        let mut frame = compare_accessibility_frame();
+        frame.rating.pending_disclosure = Some(crate::ratings::RatingAssignment::Set(
+            crate::ratings::Rating::ALL[3],
+        ));
+        let mut modal_update = None;
+        for _ in 0..3 {
+            let output = run_frame(&modal_context, accessibility_input(), |ui| {
+                let _ = render(ui, &frame);
+            });
+            modal_update = output.platform_output.accesskit_update;
+        }
+        let modal_update = modal_update.expect("AccessKit update with modal");
+        let pane_ids: Vec<_> = modal_update
+            .nodes
+            .iter()
+            .filter(|(_, node)| {
+                node.label()
+                    .is_some_and(|label| label.contains("compare pane"))
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        assert!(
+            !pane_ids.contains(&modal_update.focus),
+            "compare pane must not steal focus while a modal dialog is open"
+        );
     }
 
     #[test]

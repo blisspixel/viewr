@@ -70,9 +70,9 @@ use crate::job::{JobPoll, OneShotJob};
 #[cfg(test)]
 use crate::keyboard_route::route_consumed_keyboard_key;
 use crate::keyboard_route::{
-    DeletionShortcut, EscapeAction, EscapeContext, deletion_shortcut, escape_action,
-    escape_press_reaches_app, is_fullscreen_toggle_key, is_space_key, is_trash_shortcut_key,
-    mosaic_key_reaches_app, rating_assignment_for_key, rating_keys_apply,
+    DeletionShortcut, EscapeAction, EscapeContext, compare_key_reaches_app, deletion_shortcut,
+    escape_action, escape_press_reaches_app, is_fullscreen_toggle_key, is_space_key,
+    is_trash_shortcut_key, mosaic_key_reaches_app, rating_assignment_for_key, rating_keys_apply,
     repeated_viewer_action_allowed, route_consumed_keyboard_key_in_context,
     single_key_shortcut_allowed, space_press_starts_hold, space_release_must_unwind,
     space_tap_fits, widget_popup_owns_event,
@@ -237,6 +237,7 @@ fn run_internal(
         cap_fit_at_actual_size: false,
         advance_after_rating: false,
         mosaic: MosaicView::default(),
+        compare: CompareView::default(),
         last_trashed: Vec::new(),
         last_trashed_scope: None,
         current_image: None,
@@ -500,6 +501,29 @@ struct MosaicView {
 impl MosaicView {
     fn is_active(&self) -> bool {
         self.page.is_some()
+    }
+}
+
+#[derive(Default)]
+struct CompareView {
+    pair: Option<crate::compare::ComparePair>,
+    pane_paths: [Option<PathBuf>; 2],
+    camera: crate::compare::CompareCamera,
+    uploaded_paths: [Option<PathBuf>; 2],
+    unavailable_paths: HashSet<PathBuf>,
+    memory_limited: bool,
+    display_limited: bool,
+    dragging_side: Option<crate::compare::CompareSide>,
+}
+
+impl CompareView {
+    fn is_active(&self) -> bool {
+        self.pair.is_some()
+    }
+
+    fn focused_uploaded_path(&self) -> Option<&Path> {
+        let pair = self.pair.as_ref()?;
+        self.uploaded_paths[pair.focused.slot()].as_deref()
     }
 }
 
@@ -1154,6 +1178,7 @@ struct App {
     advance_after_rating: bool,
     /// Transient, memory-bounded full-image mosaic. Never persisted.
     mosaic: MosaicView,
+    compare: CompareView,
     last_trashed: Vec<TrashedFile>,
     last_trashed_scope: Option<Arc<PlaylistScope>>,
     current_image: Option<Arc<DecodedImage>>,
@@ -1673,6 +1698,7 @@ impl App {
 
     fn reset_prefetch_for_playlist_change(&mut self) {
         self.mosaic = MosaicView::default();
+        self.compare = CompareView::default();
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.clear_mosaic_images();
         }
@@ -1928,6 +1954,9 @@ impl App {
         }
         if self.mosaic.is_active() {
             self.refresh_mosaic_after_membership_change();
+        }
+        if self.compare.is_active() {
+            self.sync_compare_after_catalog_change();
         }
         if self
             .playlist
@@ -2222,6 +2251,7 @@ impl App {
             ) => {
                 let entries = self.filter_committed_scan_entries(entries);
                 if entries.is_empty() {
+                    self.reset_prefetch_for_playlist_change();
                     self.playlist = None;
                     self.playlist_scope = None;
                     self.cancel_pending_image_load();
@@ -2553,6 +2583,18 @@ impl App {
             }
         }
         self.start_coherence_watch();
+        if self.compare.is_active() {
+            let current_bytes = self.current_image.as_ref().map_or(0, |img| img.rgba.len());
+            self.remove_prefetched_image(path);
+            let neighbor_budget = crate::compare::compare_neighbor_budget(current_bytes);
+            self.prefetch.set_limits(2, neighbor_budget);
+            let prefetch = &self.prefetch;
+            self.prefetch_sources
+                .retain(|candidate, _| prefetch.contains(candidate));
+            self.compare.memory_limited = current_bytes >= crate::mosaic::MAX_CACHE_BYTES;
+            self.compare.uploaded_paths = [None, None];
+            self.sync_compare_gpu();
+        }
         if !full_resolution {
             self.show_toast(self.language.localize(tr!(
                 "Full image shown as a GPU-limited preview; export remains full resolution"
@@ -3014,30 +3056,64 @@ impl App {
             self.show_status_toast(self.language.localize(message));
             return;
         }
-        let Some(path) = self.session.presented_path.clone() else {
-            self.show_status_toast(
-                self.language
-                    .localize(tr!("Open an image before assigning a rating")),
-            );
-            return;
+        let (path, current_rating, capability) = if self.compare.is_active() {
+            let Some(path) = self
+                .compare
+                .pair
+                .as_ref()
+                .and_then(|pair| {
+                    self.playlist.as_ref().and_then(|playlist| {
+                        crate::compare::focused_catalog_path(pair, &playlist.files)
+                    })
+                })
+                .map(Path::to_path_buf)
+            else {
+                self.show_status_toast(
+                    self.language
+                        .localize(tr!("Open an image before assigning a rating")),
+                );
+                return;
+            };
+            let Some(source) = self.compare_focused_source(&path) else {
+                self.show_status_toast(
+                    self.language
+                        .localize(tr!("Wait for the selected image to finish loading")),
+                );
+                return;
+            };
+            if self.session.presented_path.as_ref() == Some(&path) {
+                (path, self.presented_rating, self.current_rating_capability)
+            } else {
+                let observation = crate::ratings::observe_source_while(&source, &path, || true);
+                (path, observation.state, observation.capability)
+            }
+        } else {
+            let Some(path) = self.session.presented_path.clone() else {
+                self.show_status_toast(
+                    self.language
+                        .localize(tr!("Open an image before assigning a rating")),
+                );
+                return;
+            };
+            if let Some(refusal) = rating_key_refusal(
+                self.session.selected_path.as_ref() == Some(&path),
+                self.current_source.is_some(),
+                self.session.load_error.is_some(),
+            ) {
+                let name = self
+                    .session
+                    .selected_path
+                    .as_deref()
+                    .map_or_default(crate::prefetch::privacy_safe_file_name);
+                self.show_status_toast(rating_key_refusal_message(self.language, refusal, &name));
+                return;
+            }
+            (path, self.presented_rating, self.current_rating_capability)
         };
-        if let Some(refusal) = rating_key_refusal(
-            self.session.selected_path.as_ref() == Some(&path),
-            self.current_source.is_some(),
-            self.session.load_error.is_some(),
-        ) {
-            let name = self
-                .session
-                .selected_path
-                .as_deref()
-                .map_or_default(crate::prefetch::privacy_safe_file_name);
-            self.show_status_toast(rating_key_refusal_message(self.language, refusal, &name));
+        if assignment.expected_state() == current_rating {
             return;
         }
-        if assignment.expected_state() == self.presented_rating {
-            return;
-        }
-        match self.current_rating_capability {
+        match capability {
             RatingWriteCapability::WritableJpeg => {}
             RatingWriteCapability::ReadOnlyFormat => {
                 self.show_status_toast(self.language.localize(tr!(
@@ -3093,16 +3169,26 @@ impl App {
             self.show_status_toast(self.language.localize(message));
             return false;
         }
+        let target_presented = if self.compare.is_active() {
+            self.compare.focused_uploaded_path() == Some(pending.path.as_path())
+        } else {
+            self.session.presented_path.as_ref() == Some(&pending.path)
+        };
         if !rating_write_target_is_current(
             self.session.selected_path.as_ref() == Some(&pending.path),
-            self.session.presented_path.as_ref() == Some(&pending.path),
+            target_presented,
         ) {
             self.show_status_toast(self.language.localize(tr!(
                 "The selected image changed before the rating could be saved"
             )));
             return false;
         }
-        let Some(source) = self.current_source.clone() else {
+        let source = if self.compare.is_active() {
+            self.compare_focused_source(&pending.path)
+        } else {
+            self.current_source.clone()
+        };
+        let Some(source) = source else {
             self.show_status_toast(
                 self.language
                     .localize(tr!("Wait for the selected image to finish loading")),
@@ -3144,7 +3230,7 @@ impl App {
         next_index_after_accepted_rating(
             self.advance_after_rating,
             self.session.selected_path.as_deref() == Some(written),
-            self.mosaic.is_active(),
+            self.mosaic.is_active() || self.compare.is_active(),
             playlist.visible_projection(),
             playlist.catalog_index(),
         )
@@ -3181,35 +3267,13 @@ impl App {
         );
         match result {
             Ok(verified) => {
-                self.remove_prefetched_image(&worker.path);
-                if let Some(playlist) = self.playlist.as_mut() {
-                    playlist.set_rating(&worker.path, verified.state);
-                    if let Some(provenance) = verified.source.scan_provenance() {
-                        playlist.set_scan_provenance(&worker.path, Some(provenance));
-                    }
-                }
-                if presented_is_written {
-                    self.presented_rating = next_presented_rating(
-                        self.presented_rating,
-                        PresentedRatingTransition::Replace(verified.state),
-                    );
-                    self.current_source = Some(Arc::new(verified.source));
-                    self.current_rating_capability = RatingWriteCapability::WritableJpeg;
-                }
-                match view {
-                    SettledWriteView::AdoptPresented => {
-                        self.start_coherence_watch();
-                        self.start_auxiliary_load(&worker.path);
-                    }
-                    // The incoming image starts its own watch and details.
-                    SettledWriteView::AdoptBehindIncoming => self.stop_coherence_watch(),
-                    SettledWriteView::ReloadSelected | SettledWriteView::FolderOnly => {}
-                }
-                let advance_to = self.next_rating_advance(&worker.path);
-                self.announce_settled_rating(view, worker.assignment);
-                if let Some(next) = advance_to {
-                    self.go_to_index(next);
-                }
+                self.adopt_verified_rating_write(
+                    &worker.path,
+                    worker.assignment,
+                    verified,
+                    presented_is_written,
+                    view,
+                );
             }
             Err(error) => {
                 log::warn!("rating write failed: {error}");
@@ -3925,7 +3989,15 @@ impl App {
     }
 
     fn removal_candidate(&self) -> Option<(PathBuf, Arc<crate::fs::ImageSource>)> {
-        if self.mosaic.is_active() {
+        if self.compare.is_active() {
+            let path = crate::compare::focused_catalog_path(
+                self.compare.pair.as_ref()?,
+                self.playlist.as_ref()?.files.as_slice(),
+            )?
+            .to_owned();
+            let source = self.compare_focused_source(&path)?;
+            Some((path, source))
+        } else if self.mosaic.is_active() {
             let path = crate::mosaic::focused_catalog_path(
                 self.mosaic.page.as_ref()?,
                 self.playlist.as_ref()?.files.as_slice(),
@@ -3976,7 +4048,7 @@ impl App {
             show_image_info: self.show_image_info,
             image_info_side: self.image_info_side,
             heal_active: self.heal.active,
-            immersive: self.is_fullscreen || self.mosaic.is_active(),
+            immersive: self.is_fullscreen || self.mosaic.is_active() || self.compare.is_active(),
         }
     }
 
@@ -4193,6 +4265,9 @@ impl App {
         if self.block_browse_while_busy(BrowseTarget::RatingWriteTarget) {
             return;
         }
+        if self.compare.is_active() {
+            self.clear_two_up_compare();
+        }
         let Some(playlist) = self.playlist.as_ref() else {
             self.show_toast(
                 self.language
@@ -4269,6 +4344,9 @@ impl App {
     }
 
     fn sync_collage_after_catalog_change(&mut self) {
+        if self.compare.is_active() {
+            self.sync_compare_after_catalog_change();
+        }
         if !self.mosaic.is_active() {
             return;
         }
@@ -4280,6 +4358,616 @@ impl App {
             self.refresh_mosaic_after_membership_change();
         } else {
             self.leave_full_image_mosaic();
+        }
+    }
+
+    fn compare_focused_source(&self, path: &Path) -> Option<Arc<crate::fs::ImageSource>> {
+        crate::compare::compare_verified_source(
+            Some(path),
+            self.compare.focused_uploaded_path(),
+            self.session.presented_path.as_deref(),
+            self.current_source.as_ref(),
+            self.prefetch_sources.get(path),
+        )
+        .map(Arc::clone)
+    }
+
+    fn toggle_two_up_compare(&mut self) {
+        if self.compare.is_active() {
+            self.leave_two_up_compare();
+            return;
+        }
+        if self.block_browse_while_busy(BrowseTarget::RatingWriteTarget) {
+            return;
+        }
+        if self.transform.is_cropping {
+            self.cancel_crop();
+        }
+        if self.heal.active {
+            self.toggle_heal_mode();
+        }
+        let Some(playlist) = self.playlist.as_ref() else {
+            self.show_toast(
+                self.language
+                    .localize(tr!("Two-up compare needs an open folder")),
+            );
+            return;
+        };
+        if playlist.visible_len() < 2 {
+            self.show_toast(
+                self.language
+                    .localize(tr!("Two-up compare needs at least two matching photos")),
+            );
+            return;
+        }
+        let (anchor, return_to) = if let Some(page) = self.mosaic.page.clone() {
+            let Some(anchor) = page.indices.get(page.focused).copied() else {
+                self.show_toast(
+                    self.language
+                        .localize(tr!("Two-up compare needs a selected photo")),
+                );
+                return;
+            };
+            (anchor, crate::compare::CompareReturn::Collage(page))
+        } else {
+            let Some(current_index) = playlist.catalog_index() else {
+                self.show_toast(
+                    self.language
+                        .localize(tr!("Two-up compare needs a selected photo")),
+                );
+                return;
+            };
+            (current_index, crate::compare::CompareReturn::SinglePhoto)
+        };
+        let Some(pair) = crate::compare::ComparePair::enter_from(
+            playlist.visible_projection(),
+            anchor,
+            return_to,
+        ) else {
+            return;
+        };
+        if self.mosaic.is_active() {
+            self.clear_full_image_mosaic();
+        }
+        self.install_compare_pair(pair, true);
+    }
+
+    fn install_compare_pair(&mut self, pair: crate::compare::ComparePair, reset_camera: bool) {
+        let Some((left_path, right_path)) = self.playlist.as_ref().and_then(|playlist| {
+            Some((
+                playlist.files.get(pair.left)?.clone(),
+                playlist.files.get(pair.right)?.clone(),
+            ))
+        }) else {
+            return;
+        };
+        let focused_path = match pair.focused {
+            crate::compare::CompareSide::Left => left_path.clone(),
+            crate::compare::CompareSide::Right => right_path.clone(),
+        };
+        if let Some(playlist) = self.playlist.as_mut() {
+            playlist.index = pair.focused_index();
+        }
+        self.context_menu_pos = None;
+        self.cancel_rating_disclosure_for_source_change();
+        self.session.selected_path = Some(focused_path);
+
+        let current_bytes = self
+            .current_image
+            .as_ref()
+            .map_or(0, |image| image.rgba.len());
+        let neighbor_budget = crate::compare::compare_neighbor_budget(current_bytes);
+        let keep_paths = HashSet::from([left_path.clone(), right_path.clone()]);
+        self.prefetch_schedule.reset();
+        self.prefetch.retain(|path| keep_paths.contains(path));
+        self.prefetch.set_limits(2, neighbor_budget);
+        let prefetch = &self.prefetch;
+        self.prefetch_sources
+            .retain(|path, _| prefetch.contains(path));
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.set_mosaic_slot_count(2);
+        }
+        let camera = if reset_camera {
+            crate::compare::CompareCamera::default()
+        } else {
+            self.compare.camera
+        };
+        self.compare = CompareView {
+            pair: Some(pair),
+            pane_paths: [Some(left_path), Some(right_path)],
+            camera,
+            uploaded_paths: [None, None],
+            unavailable_paths: HashSet::new(),
+            memory_limited: current_bytes >= crate::mosaic::MAX_CACHE_BYTES,
+            display_limited: false,
+            dragging_side: None,
+        };
+        self.sync_compare_gpu();
+        self.kick_prefetch();
+        self.request_redraw();
+    }
+
+    fn leave_two_up_compare(&mut self) {
+        let Some(pair) = self.compare.pair.clone() else {
+            return;
+        };
+        if self.block_browse_while_busy(BrowseTarget::RatingWriteTarget) {
+            return;
+        }
+        let focused_index = pair.focused_index();
+        self.clear_two_up_compare();
+        match pair.return_to {
+            crate::compare::CompareReturn::Collage(previous_page) => {
+                if let Some(playlist) = self.playlist.as_ref()
+                    && let Some(page) = crate::mosaic::MosaicPage::around(
+                        playlist.visible_projection(),
+                        focused_index,
+                        previous_page.page_size,
+                    )
+                {
+                    self.install_mosaic_page(page);
+                    return;
+                }
+            }
+            crate::compare::CompareReturn::SinglePhoto => {}
+        }
+        let selected = self.session.selected_path.clone();
+        let needs_load = selected
+            .as_deref()
+            .is_some_and(|path| self.session.presented_path.as_deref() != Some(path));
+        if needs_load && let Some(path) = selected {
+            self.spawn_image_load(path);
+        }
+        self.kick_prefetch();
+    }
+
+    fn clear_two_up_compare(&mut self) {
+        self.prefetch_schedule.reset();
+        self.prefetch.clear();
+        self.prefetch_sources.clear();
+        self.prefetch
+            .set_limits(prefetch::DEFAULT_CAPACITY, prefetch::DEFAULT_MAX_BYTES);
+        self.compare = CompareView::default();
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.clear_mosaic_images();
+        }
+        self.request_redraw();
+    }
+
+    fn sync_compare_after_catalog_change(&mut self) {
+        let Some(mut pair) = self.compare.pair.clone() else {
+            return;
+        };
+        let previous = [
+            self.compare.pane_paths[0].as_deref(),
+            self.compare.pane_paths[1].as_deref(),
+        ];
+        let reconciled = self.playlist.as_ref().is_some_and(|playlist| {
+            pair.reconcile_paths(previous, &playlist.files, playlist.visible_projection())
+        });
+        if !reconciled {
+            self.clear_two_up_compare();
+            let selected = self.session.selected_path.clone();
+            let needs_load = selected
+                .as_deref()
+                .is_some_and(|path| self.session.presented_path.as_deref() != Some(path));
+            if needs_load && let Some(path) = selected {
+                self.spawn_image_load(path);
+            }
+            self.kick_prefetch();
+            return;
+        }
+        let resolved_paths = self.playlist.as_ref().map(|playlist| {
+            [
+                playlist.files.get(pair.left).cloned(),
+                playlist.files.get(pair.right).cloned(),
+            ]
+        });
+        let focused_path = resolved_paths
+            .as_ref()
+            .and_then(|paths| paths[pair.focused.slot()].as_deref());
+        let needs_reinstall = self.compare.pair.as_ref() != Some(&pair)
+            || resolved_paths.as_ref() != Some(&self.compare.pane_paths)
+            || self.session.selected_path.as_deref() != focused_path;
+        if needs_reinstall {
+            self.install_compare_pair(pair, false);
+        }
+    }
+
+    fn focus_compare_side(&mut self, side: crate::compare::CompareSide) {
+        let Some(pair) = self.compare.pair.as_mut() else {
+            return;
+        };
+        if !pair.set_focus(side) {
+            return;
+        }
+        let focused_index = pair.focused_index();
+        if let Some(playlist) = self.playlist.as_mut() {
+            playlist.index = focused_index;
+            if let Some(path) = playlist.files.get(focused_index).cloned() {
+                self.cancel_rating_disclosure_for_source_change();
+                self.session.selected_path = Some(path);
+            }
+        }
+        self.request_redraw();
+    }
+
+    fn toggle_compare_focus(&mut self) {
+        let Some(next) = self.compare.pair.as_ref().map(|pair| pair.focused.other()) else {
+            return;
+        };
+        self.focus_compare_side(next);
+    }
+
+    fn step_compare_focused(&mut self, delta: isize) {
+        let Some(mut pair) = self.compare.pair.clone() else {
+            return;
+        };
+        let moved = self
+            .playlist
+            .as_ref()
+            .is_some_and(|playlist| pair.step_focused(playlist.visible_projection(), delta));
+        if moved {
+            self.install_compare_pair(pair, false);
+        }
+    }
+
+    fn jump_compare_focused(&mut self, to_end: bool) {
+        let Some(mut pair) = self.compare.pair.clone() else {
+            return;
+        };
+        let moved = self
+            .playlist
+            .as_ref()
+            .is_some_and(|playlist| pair.jump_focused(playlist.visible_projection(), to_end));
+        if moved {
+            self.install_compare_pair(pair, false);
+        }
+    }
+
+    fn open_focused_compare_photo(&mut self) {
+        let Some(pair) = self.compare.pair.as_ref() else {
+            return;
+        };
+        if self.compare.focused_uploaded_path().is_none() {
+            return;
+        }
+        let index = pair.focused_index();
+        if self.block_browse_while_busy(self.browse_target(index)) {
+            return;
+        }
+        self.clear_two_up_compare();
+        self.go_to_index(index);
+    }
+
+    fn sync_compare_gpu(&mut self) {
+        let Some(pair) = self.compare.pair.as_ref() else {
+            return;
+        };
+        let Some(playlist) = self.playlist.as_ref() else {
+            return;
+        };
+        let indices = pair.indices();
+        let candidates: Vec<(usize, PathBuf, Option<Arc<DecodedImage>>, bool)> = indices
+            .into_iter()
+            .enumerate()
+            .filter_map(|(slot, index)| {
+                let path = playlist.files.get(index)?.clone();
+                let is_current = self.session.presented_path.as_deref() == Some(path.as_path());
+                let image = if is_current {
+                    self.current_image.clone()
+                } else {
+                    self.prefetch.get_shared(&path)
+                };
+                Some((slot, path, image, is_current))
+            })
+            .collect();
+        let mut failed = Vec::new();
+        let Some(renderer) = self.renderer.as_mut() else {
+            return;
+        };
+        for (slot, path, image, is_current) in candidates {
+            if self.compare.uploaded_paths[slot].as_deref() == Some(path.as_path()) {
+                continue;
+            }
+            let Some(image) = image else {
+                renderer.clear_mosaic_image(slot);
+                self.compare.uploaded_paths[slot] = None;
+                continue;
+            };
+            if is_current {
+                match renderer.use_current_image_in_mosaic(slot) {
+                    Ok(()) => self.compare.uploaded_paths[slot] = Some(path),
+                    Err(error) => {
+                        log::warn!("two-up compare could not reuse current image: {error}");
+                        failed.push(path);
+                    }
+                }
+                continue;
+            }
+            match renderer.set_mosaic_image(slot, &image, None) {
+                Ok(_) => self.compare.uploaded_paths[slot] = Some(path),
+                Err(error) => {
+                    log::warn!(
+                        "two-up compare omitted {}: {error}",
+                        prefetch::privacy_safe_file_name(&path)
+                    );
+                    renderer.clear_mosaic_image(slot);
+                    self.compare.uploaded_paths[slot] = None;
+                    failed.push(path);
+                }
+            }
+        }
+        for path in failed {
+            self.compare.display_limited = true;
+            self.compare.unavailable_paths.insert(path.clone());
+            self.remove_prefetched_image(&path);
+        }
+    }
+
+    fn compare_panes(&self) -> Option<[crate::view::PhysicalViewport; 2]> {
+        let renderer = self.renderer.as_ref()?;
+        let size = renderer.window_size();
+        let scale = renderer.ui_scale_factor();
+        let viewport = crate::view::safe_viewport_rect(
+            (size.width, size.height),
+            crate::view::ViewportInsets::default(),
+        )?;
+        let gap = LogicalSize::new(3_u32, 3_u32)
+            .to_physical::<u32>(scale)
+            .width
+            .clamp(2, 12);
+        crate::compare::split_panes(viewport, gap)
+    }
+
+    fn compare_fit_limit(&self) -> crate::view::FitLimit {
+        crate::view::FitLimit::for_view(self.is_fullscreen, self.cap_fit_at_actual_size)
+    }
+
+    fn compare_reference_fit_scale(&self) -> f32 {
+        let Some(pair) = self.compare.pair.as_ref() else {
+            return 1.0;
+        };
+        let Some(panes) = self.compare_panes() else {
+            return 1.0;
+        };
+        let Some(renderer) = self.renderer.as_ref() else {
+            return 1.0;
+        };
+        let focused_slot = pair.focused.slot();
+        let other_slot = pair.focused.other().slot();
+        let (slot, image_size) = match renderer.mosaic_image_size(focused_slot) {
+            Some(size) => (focused_slot, size),
+            None => match renderer.mosaic_image_size(other_slot) {
+                Some(size) => (other_slot, size),
+                None => return 1.0,
+            },
+        };
+        let fit = crate::compare::pane_fit_scale(panes[slot], image_size, self.compare_fit_limit());
+        if fit > 0.0 { fit } else { 1.0 }
+    }
+
+    fn compare_fit(&mut self) {
+        self.compare.camera.reset_fit();
+        self.request_redraw();
+    }
+
+    fn compare_actual_size(&mut self) {
+        let fit = self.compare_reference_fit_scale();
+        self.compare.camera.set_actual_size(fit);
+        self.request_redraw();
+    }
+
+    fn compare_toggle_fit_actual(&mut self) {
+        let fit = self.compare_reference_fit_scale();
+        self.compare.camera.toggle_fit_or_actual(fit);
+        self.request_redraw();
+    }
+
+    fn compare_step_zoom(&mut self, factor: f32) {
+        let fit = self.compare_reference_fit_scale();
+        self.compare.camera.step_zoom(factor, fit);
+        self.request_redraw();
+    }
+
+    fn compare_zoom_at_cursor(&mut self, factor: f32) {
+        let Some(panes) = self.compare_panes() else {
+            return;
+        };
+        let pointer = (self.cursor_pos.0 as f32, self.cursor_pos.1 as f32);
+        let hovered = crate::compare::hit_test_pane(panes, pointer)
+            .or_else(|| self.compare.pair.as_ref().map(|pair| pair.focused))
+            .unwrap_or(crate::compare::CompareSide::Left);
+        let image_size = self.renderer.as_ref().and_then(|renderer| {
+            renderer
+                .mosaic_image_size(hovered.slot())
+                .or_else(|| renderer.mosaic_image_size(hovered.other().slot()))
+        });
+        let Some(image_size) = image_size else {
+            self.compare_step_zoom(factor);
+            return;
+        };
+        self.compare.camera.zoom_at_pane_point(
+            factor,
+            panes[hovered.slot()],
+            image_size,
+            self.compare_fit_limit(),
+            pointer,
+        );
+        self.request_redraw();
+    }
+
+    fn compare_frame_geometry(
+        &mut self,
+        scale_factor: f64,
+    ) -> (
+        Vec<crate::gpu::MosaicDraw>,
+        Option<crate::ui::CompareUiState>,
+    ) {
+        let Some(pair) = self.compare.pair.clone() else {
+            return (Vec::new(), None);
+        };
+        let Some(renderer) = self.renderer.as_ref() else {
+            return (Vec::new(), None);
+        };
+        let size = renderer.window_size();
+        let Some(panes) = self.compare_panes() else {
+            return (Vec::new(), None);
+        };
+        let fit_limit = self.compare_fit_limit();
+        let left_size = self.compare.uploaded_paths[0]
+            .as_ref()
+            .and_then(|_| renderer.mosaic_image_size(0));
+        let right_size = self.compare.uploaded_paths[1]
+            .as_ref()
+            .and_then(|_| renderer.mosaic_image_size(1));
+        let sizes = [left_size, right_size];
+        let mut draws = Vec::with_capacity(2);
+        let mut ui_panes = Vec::with_capacity(2);
+        let projection = self
+            .playlist
+            .as_ref()
+            .map_or_default(|playlist| playlist.visible_projection().to_vec());
+        let projection_total = projection.len();
+
+        for side in crate::compare::CompareSide::BOTH {
+            let slot = side.slot();
+            let catalog_index = pair.index_for(side);
+            let pane_vp = panes[slot];
+            if let Some(image_size) = sizes[slot] {
+                let placement = crate::compare::pane_placement(
+                    (size.width, size.height),
+                    pane_vp,
+                    image_size,
+                    self.compare.camera,
+                    fit_limit,
+                );
+                draws.push(crate::gpu::MosaicDraw {
+                    slot,
+                    placement,
+                    viewport: pane_vp,
+                });
+            }
+            if let Some(rect) = pane_vp.logical_bounds(scale_factor) {
+                let projection_position = projection
+                    .binary_search(&catalog_index)
+                    .map_or(1, |pos| pos.saturating_add(1));
+                let rating = self
+                    .playlist
+                    .as_ref()
+                    .and_then(|playlist| playlist.files.get(catalog_index))
+                    .map_or(RatingState::Loading, |path| {
+                        self.playlist
+                            .as_ref()
+                            .map_or(RatingState::Loading, |pl| pl.rating_for_path(path))
+                    });
+                ui_panes.push(crate::ui::ComparePaneUi {
+                    side,
+                    projection_position,
+                    projection_total,
+                    rect,
+                    selected: pair.focused == side,
+                    rating,
+                });
+            }
+        }
+        let ready = draws.len();
+        let upload_ready = self.playlist.as_ref().is_some_and(|playlist| {
+            pair.indices().into_iter().enumerate().any(|(slot, index)| {
+                self.compare.uploaded_paths[slot].is_none()
+                    && playlist.files.get(index).is_some_and(|path| {
+                        self.session.presented_path.as_deref() == Some(path.as_path())
+                            || self.prefetch.contains(path)
+                    })
+            })
+        });
+        let loading = self.prefetch_schedule.in_flight_len() > 0 || upload_ready;
+        let state = self.compare_load_state(ready, loading);
+        let zoom_percent = self
+            .compare
+            .camera
+            .zoom_percent(self.compare_reference_fit_scale());
+        let alignment = crate::compare::alignment_mode(left_size, right_size);
+        (
+            draws,
+            Some(crate::ui::CompareUiState {
+                panes: ui_panes,
+                ready,
+                zoom_percent,
+                alignment,
+                state,
+                is_panning: self.compare.dragging_side.is_some(),
+            }),
+        )
+    }
+
+    fn compare_load_state(&self, ready: usize, loading: bool) -> crate::compare::CompareLoadState {
+        if loading {
+            crate::compare::CompareLoadState::Loading
+        } else if ready == 2 {
+            crate::compare::CompareLoadState::Ready
+        } else if self.compare.memory_limited {
+            crate::compare::CompareLoadState::MemoryLimited
+        } else if self.compare.display_limited {
+            crate::compare::CompareLoadState::DisplayLimited
+        } else {
+            crate::compare::CompareLoadState::Incomplete
+        }
+    }
+
+    fn adopt_verified_rating_write(
+        &mut self,
+        path: &Path,
+        assignment: RatingAssignment,
+        verified: crate::ratings::VerifiedRatingWrite,
+        presented_is_written: bool,
+        view: SettledWriteView,
+    ) {
+        let keep_compare_pixels =
+            self.compare.is_active() && !presented_is_written && self.prefetch.contains(path);
+        if !keep_compare_pixels {
+            self.remove_prefetched_image(path);
+        }
+        if let Some(playlist) = self.playlist.as_mut() {
+            playlist.set_rating(path, verified.state);
+            if let Some(provenance) = verified.source.scan_provenance() {
+                playlist.set_scan_provenance(path, Some(provenance));
+            }
+        }
+        if presented_is_written {
+            self.presented_rating = next_presented_rating(
+                self.presented_rating,
+                PresentedRatingTransition::Replace(verified.state),
+            );
+            self.current_source = Some(Arc::new(verified.source));
+            self.current_rating_capability = RatingWriteCapability::WritableJpeg;
+        } else if keep_compare_pixels {
+            self.prefetch_sources
+                .insert(path.to_path_buf(), Arc::new(verified.source));
+        }
+        match view {
+            SettledWriteView::AdoptPresented => {
+                self.start_coherence_watch();
+                self.start_auxiliary_load(path);
+            }
+            SettledWriteView::AdoptBehindIncoming => self.stop_coherence_watch(),
+            SettledWriteView::ReloadSelected | SettledWriteView::FolderOnly => {}
+        }
+        let advance_to = self.next_rating_advance(path);
+        let announce_view = if self.compare.is_active()
+            && !presented_is_written
+            && self.session.selected_path.as_deref() == Some(path)
+        {
+            SettledWriteView::AdoptPresented
+        } else {
+            view
+        };
+        self.announce_settled_rating(announce_view, assignment);
+        if self.compare.is_active() {
+            self.sync_compare_after_catalog_change();
+        }
+        if let Some(next) = advance_to {
+            self.go_to_index(next);
         }
     }
 
@@ -4552,6 +5240,9 @@ impl App {
             if self.mosaic.is_active() {
                 renderer.set_mosaic_slot_count(self.mosaic.uploaded_paths.len());
                 self.mosaic.uploaded_paths.fill(None);
+            } else if self.compare.is_active() {
+                renderer.set_mosaic_slot_count(2);
+                self.compare.uploaded_paths = [None, None];
             }
         }
         if had_image {
@@ -4559,6 +5250,8 @@ impl App {
         }
         if self.mosaic.is_active() {
             self.sync_mosaic_gpu();
+        } else if self.compare.is_active() {
+            self.sync_compare_gpu();
         }
         self.request_redraw();
     }
@@ -4854,6 +5547,7 @@ impl App {
             "v" | "V" => {
                 self.flip_current_vertically();
             }
+            "c" | "C" if self.modifiers.shift_key() => self.toggle_two_up_compare(),
             "c" | "C" => self.toggle_crop_mode(),
             "j" | "J" => self.toggle_heal_mode(),
             "/" if self.heal.active => self.refresh_heal_source(),
@@ -4904,6 +5598,7 @@ impl App {
             context_menu_open: self.context_menu_pos.is_some(),
             is_cropping: self.transform.is_cropping,
             is_healing: self.heal.active,
+            is_compare: self.compare.is_active(),
             is_mosaic: self.mosaic.is_active(),
             empty_rating_filter: self.rating_filter_is_empty(),
             is_fullscreen: self.is_fullscreen,
@@ -5007,7 +5702,10 @@ impl App {
 
     /// Decode nearby playlist entries into the in-memory cache (no disk writes).
     fn kick_prefetch(&mut self) {
-        if !neighbor_decode_may_start(self.session.is_loading(), self.mosaic.is_active()) {
+        if !neighbor_decode_may_start(
+            self.session.is_loading(),
+            self.mosaic.is_active() || self.compare.is_active(),
+        ) {
             return;
         }
         let mut blocked = self.pending_source_removal_paths();
@@ -5018,7 +5716,13 @@ impl App {
         let Some(playlist) = &self.playlist else {
             return;
         };
-        let candidate_paths: Vec<PathBuf> = if let Some(page) = self.mosaic.page.as_ref() {
+        let candidate_paths: Vec<PathBuf> = if let Some(pair) = self.compare.pair.as_ref() {
+            pair.indices()
+                .into_iter()
+                .filter_map(|index| playlist.files.get(index).cloned())
+                .filter(|path| self.session.presented_path.as_deref() != Some(path.as_path()))
+                .collect()
+        } else if let Some(page) = self.mosaic.page.as_ref() {
             page.indices
                 .iter()
                 .filter_map(|index| playlist.files.get(*index).cloned())
@@ -5050,7 +5754,10 @@ impl App {
         let targets: Vec<(PathBuf, Option<crate::fs::ScanProvenance>)> = candidate_paths
             .into_iter()
             .filter(|p| !self.prefetch.contains(p) && self.prefetch_schedule.is_eligible(p))
-            .filter(|p| !self.mosaic.unavailable_paths.contains(p))
+            .filter(|p| {
+                !self.mosaic.unavailable_paths.contains(p)
+                    && !self.compare.unavailable_paths.contains(p)
+            })
             .map(|path| {
                 let provenance = playlist.scan_provenance(&path);
                 (path, provenance)
@@ -5110,7 +5817,7 @@ impl App {
             let destination = prefetch_destination(
                 self.session.selected_path.as_deref(),
                 self.session.is_loading() || self.session.load_error.is_some(),
-                self.mosaic.is_active(),
+                self.mosaic.is_active() || self.compare.is_active(),
                 path_in_playlist,
                 &path,
             );
@@ -5125,7 +5832,7 @@ impl App {
                         false
                     }
                     PrefetchDestination::CacheNeighbor => {
-                        let retained = if self.mosaic.is_active() {
+                        let retained = if self.mosaic.is_active() || self.compare.is_active() {
                             self.insert_mosaic_image_if_fits(path.clone(), image)
                         } else {
                             self.insert_ranked_neighbor(path.clone(), image)
@@ -5134,6 +5841,9 @@ impl App {
                             if self.mosaic.is_active() {
                                 self.mosaic.memory_limited = true;
                                 self.mosaic.unavailable_paths.insert(path.clone());
+                            } else if self.compare.is_active() {
+                                self.compare.memory_limited = true;
+                                self.compare.unavailable_paths.insert(path.clone());
                             }
                             diagnostic = Some(format!(
                                 "neighbor prefetch skipped for {} because it exceeds the cache budget",
@@ -5149,6 +5859,8 @@ impl App {
                 Err(failure) => {
                     if self.mosaic.is_active() {
                         self.mosaic.unavailable_paths.insert(path.clone());
+                    } else if self.compare.is_active() {
+                        self.compare.unavailable_paths.insert(path.clone());
                     }
                     diagnostic = Some(format!(
                         "neighbor prefetch failed for {}: {}",
@@ -5173,6 +5885,9 @@ impl App {
         }
         if self.mosaic.is_active() {
             self.sync_mosaic_gpu();
+        } else if self.compare.is_active() {
+            self.sync_compare_gpu();
+            self.request_redraw();
         }
         if presented && let Some(renderer) = self.renderer.as_ref() {
             renderer.window().request_redraw();
@@ -5184,7 +5899,7 @@ impl App {
             if let Some(message) = removal_unready_message(
                 self.language,
                 GuardedSourceAction::Trash,
-                self.mosaic.is_active(),
+                self.mosaic.is_active() || self.compare.is_active(),
                 self.session.selected_path.is_some(),
                 self.session.load_error.is_some(),
             ) {
@@ -5607,6 +6322,9 @@ impl App {
     }
 
     fn toggle_crop_mode(&mut self) {
+        if self.compare.is_active() || self.mosaic.is_active() {
+            return;
+        }
         if self.transform.is_cropping {
             self.cancel_crop();
             return;
@@ -5772,6 +6490,9 @@ impl App {
     }
 
     fn toggle_heal_mode(&mut self) {
+        if self.compare.is_active() || self.mosaic.is_active() {
+            return;
+        }
         if self.heal.active {
             if self.heal.painting {
                 self.finish_heal_stroke();
@@ -6671,7 +7392,7 @@ impl App {
             if let Some(message) = removal_unready_message(
                 self.language,
                 GuardedSourceAction::PermanentDelete,
-                self.mosaic.is_active(),
+                self.mosaic.is_active() || self.compare.is_active(),
                 self.session.selected_path.is_some(),
                 self.session.load_error.is_some(),
             ) {
@@ -6910,7 +7631,9 @@ impl App {
         self.cancel_rating_disclosure_for_source_change();
         self.session.selected_path = Some(next_path.clone());
         self.transform = Transform::default();
-        if crate::mosaic::removal_presents_successor(self.mosaic.is_active()) {
+        if crate::mosaic::removal_presents_successor(
+            self.mosaic.is_active() || self.compare.is_active(),
+        ) {
             self.spawn_image_load(next_path);
         }
         self.kick_prefetch();
@@ -6958,7 +7681,9 @@ impl App {
                 self.cancel_rating_disclosure_for_source_change();
                 self.session.selected_path = Some(next_path.clone());
                 self.transform = Transform::default();
-                if crate::mosaic::removal_presents_successor(self.mosaic.is_active()) {
+                if crate::mosaic::removal_presents_successor(
+                    self.mosaic.is_active() || self.compare.is_active(),
+                ) {
                     self.spawn_image_load(next_path);
                 }
                 self.kick_prefetch();
@@ -8554,6 +9279,10 @@ impl ApplicationHandler<UserEvent> for App {
                             && !text_input_owns_event
                             && event.state == winit::event::ElementState::Pressed
                             && mosaic_key_reaches_app(&event.logical_key))
+                        || (self.compare.is_active()
+                            && !text_input_owns_event
+                            && event.state == winit::event::ElementState::Pressed
+                            && compare_key_reaches_app(&event.logical_key))
                         || crate::keyboard_route::shortcuts_panel_takes_key(
                             self.show_keyboard_shortcuts,
                             crate::keyboard_route::shortcut_key_is_a_new_press(
@@ -8577,6 +9306,25 @@ impl ApplicationHandler<UserEvent> for App {
                             &event.logical_key,
                             self.escape_context(),
                         ))
+                }
+                WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+                | WindowEvent::CursorMoved { .. }
+                    if self.compare.is_active()
+                        && !application_shortcuts_blocked([
+                            self.show_about,
+                            self.show_keyboard_shortcuts,
+                            self.show_update,
+                            self.show_preferences,
+                            self.show_file_associations,
+                            self.pending_save.is_some(),
+                            self.pending_rating_write.is_some(),
+                            egui_popup_open,
+                            self.context_menu_pos.is_some(),
+                            text_input_owns_event,
+                        ]) =>
+                {
+                    true
                 }
                 _ => false,
             };
@@ -8611,6 +9359,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.space_dragged = false;
                 self.transform.is_panning = false;
                 self.transform.crop_start = None;
+                self.compare.dragging_side = None;
                 self.heal.painting = false;
                 self.heal.stroke.clear();
                 self.request_redraw();
@@ -8622,6 +9371,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.mouse_left_down = false;
                 self.transform.is_panning = false;
                 self.transform.crop_start = None;
+                self.compare.dragging_side = None;
             }
             WindowEvent::CloseRequested => self.request_close(event_loop),
             WindowEvent::DroppedFile(path) => {
@@ -8637,12 +9387,32 @@ impl ApplicationHandler<UserEvent> for App {
                 };
                 if steps.abs() > f32::EPSILON {
                     let factor = 1.15_f32.powf(steps);
-                    self.zoom_at_cursor(factor);
+                    if self.compare.is_active() {
+                        if !application_shortcuts_blocked([
+                            self.show_about,
+                            self.show_keyboard_shortcuts,
+                            self.show_update,
+                            self.show_preferences,
+                            self.show_file_associations,
+                            self.pending_save.is_some(),
+                            self.pending_rating_write.is_some(),
+                            egui_popup_open,
+                            self.context_menu_pos.is_some(),
+                            text_input_owns_event,
+                        ]) {
+                            self.compare_zoom_at_cursor(factor);
+                        }
+                    } else {
+                        self.zoom_at_cursor(factor);
+                    }
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == winit::event::ElementState::Pressed;
                 if button == winit::event::MouseButton::Right {
+                    if self.compare.is_active() {
+                        return;
+                    }
                     self.mouse_right_down = pressed;
                     if pressed {
                         self.right_click_start = Some(self.cursor_pos);
@@ -8670,6 +9440,34 @@ impl ApplicationHandler<UserEvent> for App {
                         self.right_click_start = None;
                     }
                 } else if button == winit::event::MouseButton::Left {
+                    if self.compare.is_active() {
+                        self.mouse_left_down = pressed;
+                        if !pressed {
+                            self.compare.dragging_side = None;
+                            self.request_redraw();
+                            return;
+                        }
+                        let now = Instant::now();
+                        let pos = self.cursor_pos;
+                        if let Some((t, (lx, ly))) = self.last_click {
+                            let near = within_click_distance((lx, ly), pos);
+                            if near && now.duration_since(t) < Duration::from_millis(350) {
+                                self.compare_toggle_fit_actual();
+                                self.last_click = None;
+                                return;
+                            }
+                        }
+                        self.last_click = Some((now, pos));
+                        if let Some(panes) = self.compare_panes()
+                            && let Some(side) =
+                                crate::compare::hit_test_pane(panes, (pos.0 as f32, pos.1 as f32))
+                        {
+                            self.focus_compare_side(side);
+                            self.compare.dragging_side = Some(side);
+                            self.request_redraw();
+                        }
+                        return;
+                    }
                     if pressed {
                         self.context_menu_pos = None;
                     }
@@ -8728,12 +9526,43 @@ impl ApplicationHandler<UserEvent> for App {
                     } else {
                         1
                     };
-                    self.navigate(delta);
+                    if self.compare.is_active() {
+                        self.step_compare_focused(delta);
+                    } else {
+                        self.navigate(delta);
+                    }
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let dx = position.x - self.cursor_pos.0;
+                let dy = position.y - self.cursor_pos.1;
                 self.cursor_pos = (position.x, position.y);
+                if self.compare.is_active() {
+                    if self.mouse_left_down
+                        && let Some(side) = self.compare.dragging_side
+                        && let Some(panes) = self.compare_panes()
+                    {
+                        let image_size = self.renderer.as_ref().and_then(|renderer| {
+                            renderer
+                                .mosaic_image_size(side.slot())
+                                .or_else(|| renderer.mosaic_image_size(side.other().slot()))
+                        });
+                        if let Some(image_size) = image_size {
+                            self.compare.camera.pan_by_physical_delta(
+                                dx as f32,
+                                dy as f32,
+                                panes[side.slot()],
+                                image_size,
+                                self.compare_fit_limit(),
+                            );
+                            if self.space_held {
+                                self.space_dragged = true;
+                            }
+                            self.request_redraw();
+                        }
+                    }
+                    return;
+                }
                 if self.mouse_right_down && self.heal.active {
                     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                     let new_radius = (f64::from(self.heal.brush_radius) + dx * 0.5).clamp(
@@ -8887,7 +9716,11 @@ impl ApplicationHandler<UserEvent> for App {
                                 == CanvasTool::Pan;
                         self.update_cursor_icon();
                         if space_tap_fits(self.space_dragged, shortcuts_blocked) {
-                            self.fit_to_view();
+                            if self.compare.is_active() {
+                                self.compare_fit();
+                            } else {
+                                self.fit_to_view();
+                            }
                         }
                         self.space_dragged = false;
                     }
@@ -8916,6 +9749,10 @@ impl ApplicationHandler<UserEvent> for App {
                         }
                         EscapeAction::LeaveHeal => {
                             self.toggle_heal_mode();
+                            return;
+                        }
+                        EscapeAction::LeaveCompare => {
+                            self.leave_two_up_compare();
                             return;
                         }
                         EscapeAction::LeaveMosaic => {
@@ -8975,8 +9812,79 @@ impl ApplicationHandler<UserEvent> for App {
                     self.toggle_fullscreen();
                     return;
                 }
+                if self.compare.is_active() {
+                    match logical_key {
+                        Key::Character(c)
+                            if c.eq_ignore_ascii_case("c")
+                                && self.modifiers.shift_key()
+                                && !primary_modifier_pressed(self.modifiers) =>
+                        {
+                            self.leave_two_up_compare();
+                        }
+                        Key::Named(NamedKey::Tab) => self.toggle_compare_focus(),
+                        Key::Named(NamedKey::Enter) => self.open_focused_compare_photo(),
+                        Key::Named(NamedKey::ArrowRight) => self.step_compare_focused(1),
+                        Key::Named(NamedKey::ArrowLeft) => self.step_compare_focused(-1),
+                        Key::Named(NamedKey::Home) => self.jump_compare_focused(false),
+                        Key::Named(NamedKey::End) => self.jump_compare_focused(true),
+                        Key::Character(c)
+                            if c == "0" && primary_modifier_pressed(self.modifiers) =>
+                        {
+                            self.compare_fit();
+                        }
+                        Key::Character(c)
+                            if c == "1" && primary_modifier_pressed(self.modifiers) =>
+                        {
+                            self.compare_actual_size();
+                        }
+                        Key::Character(c)
+                            if (c == "+" || c == "=")
+                                && (primary_modifier_pressed(self.modifiers)
+                                    || single_key_shortcut_allowed(self.modifiers)) =>
+                        {
+                            self.compare_step_zoom(1.15);
+                        }
+                        Key::Character(c)
+                            if (c == "-" || c == "_")
+                                && (primary_modifier_pressed(self.modifiers)
+                                    || single_key_shortcut_allowed(self.modifiers)) =>
+                        {
+                            self.compare_step_zoom(1.0 / 1.15);
+                        }
+                        Key::Character(c)
+                            if c.eq_ignore_ascii_case("u")
+                                && single_key_shortcut_allowed(self.modifiers) =>
+                        {
+                            self.undo_trash();
+                        }
+                        Key::Character(c) if single_key_shortcut_allowed(self.modifiers) => {
+                            if let Some(assignment) = rating_assignment_for_key(c.as_str(), repeat)
+                            {
+                                self.request_rating_assignment(assignment);
+                            }
+                        }
+                        key if is_trash_shortcut_key(&key) => {
+                            match deletion_shortcut(self.modifiers.shift_key()) {
+                                DeletionShortcut::PermanentDelete => {
+                                    self.permanent_delete_current();
+                                }
+                                DeletionShortcut::Trash => self.trash_current(),
+                            }
+                            self.request_redraw();
+                        }
+                        _ => {}
+                    }
+                    return;
+                }
                 if self.mosaic.is_active() {
                     match logical_key {
+                        Key::Character(c)
+                            if c.eq_ignore_ascii_case("c")
+                                && self.modifiers.shift_key()
+                                && !primary_modifier_pressed(self.modifiers) =>
+                        {
+                            self.toggle_two_up_compare();
+                        }
                         Key::Character(c)
                             if c.eq_ignore_ascii_case("g") && self.modifiers.shift_key() =>
                         {
@@ -9339,10 +10247,17 @@ impl ApplicationHandler<UserEvent> for App {
                 let logical_image_viewport =
                     image_viewport.and_then(|viewport| viewport.logical_bounds(scale_factor));
                 let performance_image_path = self.session.presented_path.clone();
-                if self.mosaic.is_active() {
-                    self.sync_mosaic_gpu();
-                }
-                let (mosaic_draws, mosaic_ui) = self.mosaic_frame_geometry(scale_factor);
+                let (mosaic_draws, mosaic_ui, compare_ui) = if self.compare.is_active() {
+                    self.sync_compare_gpu();
+                    let (draws, ui) = self.compare_frame_geometry(scale_factor);
+                    (draws, None, ui)
+                } else {
+                    if self.mosaic.is_active() {
+                        self.sync_mosaic_gpu();
+                    }
+                    let (draws, ui) = self.mosaic_frame_geometry(scale_factor);
+                    (draws, ui, None)
+                };
                 let (save_path_text, save_path_error) = self.save_path_entry();
 
                 let Some(renderer) = self.renderer.as_mut() else {
@@ -9352,6 +10267,7 @@ impl ApplicationHandler<UserEvent> for App {
                 renderer.sync_image_background(bg_override, theme_mode);
 
                 let placement = if mosaic_ui.is_none()
+                    && compare_ui.is_none()
                     && let Some(size) = renderer.image_size()
                 {
                     let win_size = renderer.window_size();
@@ -9466,6 +10382,7 @@ impl ApplicationHandler<UserEvent> for App {
                     pixel_scale: pixel_scale.unwrap_or(0.0),
                     toast,
                     mosaic: mosaic_ui,
+                    compare: compare_ui,
                     filmstrip,
                     crop_screen,
                     crop_uv: crop_rect,
@@ -9821,6 +10738,12 @@ impl ApplicationHandler<UserEvent> for App {
                         }
                         crate::ui::UiAction::OpenMosaicPhoto(index) => {
                             self.open_mosaic_photo(index);
+                        }
+                        crate::ui::UiAction::ToggleCompare => {
+                            self.toggle_two_up_compare();
+                        }
+                        crate::ui::UiAction::FocusCompareSide(side) => {
+                            self.focus_compare_side(side);
                         }
                         crate::ui::UiAction::FitToView => self.fit_to_view(),
                         crate::ui::UiAction::ActualSize => self.set_actual_size(),

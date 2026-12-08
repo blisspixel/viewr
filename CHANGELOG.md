@@ -5,6 +5,19 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+- Two-up compare at linked zoom (`Shift+C` or View > Two-Up Compare, from
+  single-photo view or collage) places two photos side by side inside the
+  existing 640 MiB cache budget with zero on-disk state. Linked zoom and pan
+  stay pixel-aligned at 100% for identical dimensions and use normalized
+  relative alignment with an explicit status label when dimensions differ.
+  `Tab` switches the focused side, `Left`/`Right`/`Home`/`End` steps the
+  focused side through the active folder projection, `1`-`5`/`0` rates the
+  focused side through the existing fail-closed XMP pipeline, `Delete`/`U`
+  trashes and undoes, `Enter` opens the focused photo, and `Escape` returns to
+  the previous view (single photo or collage). Both panes expose localized
+  AccessKit list-item names and polite status announcements. This is not in the
+  published v0.8.0 archives.
+
 ## 0.8.0 - 2026-12-07
 
 - Release-readiness verification now covers the full install, reinstall,

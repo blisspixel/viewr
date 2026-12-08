@@ -37,6 +37,8 @@ struct SplineArc {
     length: f32,
 }
 
+const MAX_SPLINE_SAMPLES: usize = 1 << 20;
+
 impl Spline {
     fn dequant(
         quant_spline: &QuantSpline,
@@ -86,10 +88,18 @@ impl Spline {
         }
     }
 
-    fn get_samples(&self) -> Vec<SplineArc> {
+    fn get_samples(&self, max_samples: usize) -> crate::Result<Vec<SplineArc>> {
         let upsampled_points = self.get_upsampled_points();
+        let Some(&first) = upsampled_points.first() else {
+            return Err(jxl_bitstream::Error::ValidationFailed("empty spline").into());
+        };
+        if !first.x.is_finite() || !first.y.is_finite() {
+            return Err(
+                jxl_bitstream::Error::ValidationFailed("non-finite spline coordinates").into(),
+            );
+        }
 
-        let mut current = upsampled_points[0];
+        let mut current = first;
         let mut next_idx = 0;
         let mut all_samples = vec![SplineArc {
             point: current,
@@ -101,6 +111,12 @@ impl Spline {
             let mut arclength = 0f32;
             loop {
                 if next_idx >= upsampled_points.len() {
+                    if all_samples.len() >= max_samples {
+                        return Err(jxl_bitstream::Error::ValidationFailed(
+                            "spline sample count exceeds safety limit",
+                        )
+                        .into());
+                    }
                     all_samples.push(SplineArc {
                         point: prev,
                         length: arclength,
@@ -108,11 +124,39 @@ impl Spline {
                     break;
                 }
                 let next = upsampled_points[next_idx];
+                if !next.x.is_finite() || !next.y.is_finite() {
+                    return Err(jxl_bitstream::Error::ValidationFailed(
+                        "non-finite spline coordinates",
+                    )
+                    .into());
+                }
                 let arclength_to_next = (next - prev).norm();
+                if !arclength_to_next.is_finite() {
+                    return Err(jxl_bitstream::Error::ValidationFailed(
+                        "non-finite spline arclength",
+                    )
+                    .into());
+                }
                 if arclength + arclength_to_next >= 1.0 {
-                    current = prev
+                    let next_point = prev
                         + ((upsampled_points[next_idx] - prev)
                             * ((1.0 - arclength) / arclength_to_next));
+                    if !next_point.x.is_finite()
+                        || !next_point.y.is_finite()
+                        || (next_point.x == prev.x && next_point.y == prev.y)
+                    {
+                        return Err(jxl_bitstream::Error::ValidationFailed(
+                            "spline sampling failed to advance",
+                        )
+                        .into());
+                    }
+                    if all_samples.len() >= max_samples {
+                        return Err(jxl_bitstream::Error::ValidationFailed(
+                            "spline sample count exceeds safety limit",
+                        )
+                        .into());
+                    }
+                    current = next_point;
                     all_samples.push(SplineArc {
                         point: current,
                         length: 1.0,
@@ -124,7 +168,7 @@ impl Spline {
                 next_idx += 1;
             }
         }
-        all_samples
+        Ok(all_samples)
     }
 
     /// Returns the points for Cetripetal Catmull-Rom spline segments
@@ -189,7 +233,7 @@ pub fn render_spline(
         let spline = Spline::dequant(quant_spline, splines.quant_adjust, base_correlations_xb);
         tracing::trace!("{}", spline);
 
-        let all_samples = spline.get_samples();
+        let all_samples = spline.get_samples(MAX_SPLINE_SAMPLES)?;
         let arclength = all_samples.len() as f32 - 2.0 + all_samples.last().unwrap().length;
         for (i, arc) in all_samples.iter().enumerate() {
             let arclength_from_start = f32::min(1.0, (i as f32) / arclength);
@@ -328,4 +372,40 @@ fn erf(x: f32) -> f32 {
 
     // Change sign if needed.
     if x < 0.0 { -result } else { result }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spline_with_points(points: Vec<Point>) -> Spline {
+        Spline {
+            points,
+            xyb_dct: [[0.0; 32]; 3],
+            sigma_dct: [0.0; 32],
+        }
+    }
+
+    #[test]
+    fn get_samples_rejects_non_advancing_large_float_coordinates() {
+        // At 2^25, f32 ULP is 4.0 so prev + 1.0 rounds back to prev.
+        let spline = spline_with_points(vec![
+            Point::new(33_554_432.0, 0.0),
+            Point::new(33_554_442.0, 0.0),
+        ]);
+        assert!(spline.get_samples(MAX_SPLINE_SAMPLES).is_err());
+    }
+
+    #[test]
+    fn get_samples_rejects_excessive_sample_count() {
+        let spline = spline_with_points(vec![Point::new(0.0, 0.0), Point::new(50_000.0, 0.0)]);
+        assert!(spline.get_samples(1_024).is_err());
+    }
+
+    #[test]
+    fn get_samples_preserves_valid_short_spline() {
+        let spline = spline_with_points(vec![Point::new(0.0, 0.0), Point::new(10.0, 0.0)]);
+        let samples = spline.get_samples(MAX_SPLINE_SAMPLES).unwrap();
+        assert!(samples.len() >= 10 && samples.len() <= 16);
+    }
 }

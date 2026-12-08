@@ -121,6 +121,10 @@ impl<'a> HeifContext<'a> {
         // SAFETY: the context is live and uniquely configured before decode.
         unsafe {
             ffi::heif_context_set_max_decoding_threads(context.raw.as_ptr(), MAX_DECODER_THREADS);
+            ffi::heif_context_set_maximum_image_size_limit(
+                context.raw.as_ptr(),
+                i32::try_from(viewr_protocol::MAX_DECODE_DIMENSION).unwrap_or(i32::MAX),
+            );
         };
         check_error(
             // SAFETY: `encoded` remains borrowed for the context lifetime, its

@@ -57,7 +57,8 @@ fn show_windows_open_with_dialog(
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::UI::Shell::{OAIF_EXEC, OPENASINFO, SHOpenWithDialog};
 
-    let mut path_wide = path.as_os_str().encode_wide().collect::<Vec<_>>();
+    let shell_path = crate::fs::windows_shell_path(path);
+    let mut path_wide = shell_path.as_os_str().encode_wide().collect::<Vec<_>>();
     if path_wide.contains(&0) {
         return OpenWithOutcome::InvalidPath;
     }

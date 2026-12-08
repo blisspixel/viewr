@@ -120,6 +120,8 @@ pub(crate) fn latest_redirect_curl_args(null_device: &str) -> Vec<String> {
         "-fsSL",
         "--connect-timeout",
         "15",
+        "--max-time",
+        "30",
         "--max-redirs",
         "5",
         "--retry",
@@ -139,11 +141,30 @@ pub(crate) fn null_device() -> &'static str {
     if cfg!(windows) { "NUL" } else { "/dev/null" }
 }
 
+#[cfg(windows)]
+fn windows_system_binary(relative_under_system32: &str, fallback: &str) -> std::ffi::OsString {
+    if let Some(system_root) = std::env::var_os("SystemRoot") {
+        let root = std::path::PathBuf::from(system_root);
+        if root.is_absolute() {
+            let candidate = root.join("System32").join(relative_under_system32);
+            if candidate.is_file() {
+                return candidate.into_os_string();
+            }
+        }
+    }
+    std::ffi::OsString::from(fallback)
+}
+
 /// Resolve the latest stable tag through the system `curl`. Nothing is written
 /// except that process's own captured output, which the caller discards after
 /// parsing.
 pub(crate) fn query_latest_tag() -> Result<ReleaseVersion, ()> {
-    let output = Command::new("curl")
+    #[cfg(windows)]
+    let program = windows_system_binary("curl.exe", "curl.exe");
+    #[cfg(not(windows))]
+    let program = "curl";
+    let output = Command::new(program)
+        .env_remove("CURL_HOME")
         .args(latest_redirect_curl_args(null_device()))
         .output()
         .map_err(|_| ())?;
@@ -252,11 +273,20 @@ fn marker_state(path: &Path, kind: MarkerKind) -> MarkerState {
     if !metadata.is_file() || metadata.len() > u64::try_from(MARKER_LIMIT).unwrap_or(u64::MAX) {
         return MarkerState::Reject;
     }
-    let Ok(mut file) = File::open(path) else {
+    let Ok(file) = File::open(path) else {
         return MarkerState::Reject;
     };
     let mut bytes = Vec::new();
-    if file.read_to_end(&mut bytes).is_err() || bytes.len() > MARKER_LIMIT {
+    if file
+        .take(
+            u64::try_from(MARKER_LIMIT)
+                .unwrap_or(u64::MAX)
+                .saturating_add(1),
+        )
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.len() > MARKER_LIMIT
+    {
         return MarkerState::Reject;
     }
     let Ok(text) = String::from_utf8(bytes) else {
@@ -486,6 +516,8 @@ pub(crate) fn unix_installer_program_and_args(unix_command: &str) -> (String, Ve
     (
         "bash".to_owned(),
         vec![
+            "--noprofile".to_owned(),
+            "--norc".to_owned(),
             "-o".to_owned(),
             "pipefail".to_owned(),
             "-c".to_owned(),
@@ -494,22 +526,40 @@ pub(crate) fn unix_installer_program_and_args(unix_command: &str) -> (String, Ve
     )
 }
 
+const SCRUBBED_INSTALLER_ENV_VARS: &[&str] = &[
+    "BASH_ENV",
+    "ENV",
+    "CURL_HOME",
+    "VIEWR_LOCAL_RELEASE",
+    "VIEWR_VERSION",
+    "VIEWR_INSTALL_ROOT",
+    "VIEWR_BIN_DIR",
+    "VIEWR_USER_PATH_FILE",
+    "VIEWR_START_MENU_DIR",
+];
+
 fn documented_installer(windows_command: &str, unix_command: &str) -> Command {
     #[cfg(windows)]
-    {
+    let mut command = {
         let _ = unix_command;
-        let mut command = Command::new("powershell.exe");
+        let program =
+            windows_system_binary(r"WindowsPowerShell\v1.0\powershell.exe", "powershell.exe");
+        let mut command = Command::new(program);
         command.args(["-NoProfile", "-NonInteractive", "-Command", windows_command]);
         command
-    }
+    };
     #[cfg(not(windows))]
-    {
+    let mut command = {
         let _ = windows_command;
         let (program, args) = unix_installer_program_and_args(unix_command);
         let mut command = Command::new(program);
         command.args(args);
         command
+    };
+    for name in SCRUBBED_INSTALLER_ENV_VARS {
+        command.env_remove(name);
     }
+    command
 }
 
 #[cfg(test)]
@@ -613,6 +663,8 @@ mod tests {
         assert_eq!(
             args,
             [
+                "--noprofile",
+                "--norc",
                 "-o",
                 "pipefail",
                 "-c",

@@ -856,44 +856,7 @@ fn restore_item_at_receipt(mut item: trash::TrashItem, receipt: &TrashReceipt) -
 /// The shell move accepts an ordinary path. `canonicalize` stores `\\?\C:\...`.
 #[cfg(target_os = "windows")]
 fn windows_shell_path(path: &Path) -> PathBuf {
-    use std::path::{Component, Prefix};
-
-    let mut components = path.components();
-    let mut out = std::ffi::OsString::new();
-    let mut needs_separator = false;
-    match components.next() {
-        Some(Component::Prefix(prefix)) => match prefix.kind() {
-            Prefix::VerbatimDisk(letter) => out.push(format!("{}:", char::from(letter))),
-            Prefix::VerbatimUNC(host, share) => {
-                out.push(r"\\");
-                out.push(host);
-                out.push(r"\");
-                out.push(share);
-            }
-            _ => out.push(prefix.as_os_str()),
-        },
-        Some(component) => {
-            out.push(component.as_os_str());
-            needs_separator = true;
-        }
-        None => {}
-    }
-    for component in components {
-        match component {
-            Component::RootDir => {
-                out.push(r"\");
-                needs_separator = false;
-            }
-            component => {
-                if needs_separator {
-                    out.push(r"\");
-                }
-                out.push(component.as_os_str());
-                needs_separator = true;
-            }
-        }
-    }
-    PathBuf::from(out)
+    crate::fs::windows_shell_path(path)
 }
 
 #[cfg(any(

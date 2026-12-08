@@ -40,7 +40,7 @@ To install a specific version from a reviewed local copy of the script:
 ```powershell
 irm https://github.com/blisspixel/viewr/releases/download/v0.8.0/install.ps1 `
   -OutFile $env:TEMP\viewr-install.ps1
-& $env:TEMP\viewr-install.ps1 -Version 0.6.2
+& $env:TEMP\viewr-install.ps1 -Version 0.8.0
 ```
 
 `-NoPath` skips the user PATH change, and `-NoShortcut` skips the Start menu
@@ -83,7 +83,7 @@ for now.
 To pin a release or override the user-local locations:
 
 ```sh
-VIEWR_VERSION=0.6.2 \
+VIEWR_VERSION=0.8.0 \
 VIEWR_INSTALL_ROOT="$HOME/.local/share/viewr" \
 VIEWR_BIN_DIR="$HOME/.local/bin" \
 sh install.sh

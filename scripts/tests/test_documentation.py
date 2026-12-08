@@ -701,8 +701,8 @@ class DocumentationTests(unittest.TestCase):
         )
         positions = [roadmap.index(gate) for gate in ordered_gates]
         self.assertEqual(positions, sorted(positions))
-        self.assertIn("Immediate focus: v0.8 release readiness", roadmap)
-        self.assertIn("### Next steps to v0.8.0", roadmap)
+        self.assertIn("Immediate focus: v0.9 publisher authentication", roadmap)
+        self.assertIn("### Next steps to v0.9.0", roadmap)
         self.assertIn("### Version state and update points", roadmap)
         self.assertIn("Native platform trust | Deferred to v0.9", roadmap)
         self.assertIn("explicitly unsigned pre-1.0 preview", standards)

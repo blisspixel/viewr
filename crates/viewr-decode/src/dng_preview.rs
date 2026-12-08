@@ -351,7 +351,8 @@ fn decode_baseline_jpeg(jpeg: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 }
 
 fn read_u16(bytes: &[u8], offset: usize, le: bool) -> Option<u16> {
-    let raw: [u8; 2] = bytes.get(offset..offset + 2)?.try_into().ok()?;
+    let end = offset.checked_add(2)?;
+    let raw: [u8; 2] = bytes.get(offset..end)?.try_into().ok()?;
     Some(if le {
         u16::from_le_bytes(raw)
     } else {
@@ -360,7 +361,8 @@ fn read_u16(bytes: &[u8], offset: usize, le: bool) -> Option<u16> {
 }
 
 fn read_u32(bytes: &[u8], offset: usize, le: bool) -> Option<u32> {
-    let raw: [u8; 4] = bytes.get(offset..offset + 4)?.try_into().ok()?;
+    let end = offset.checked_add(4)?;
+    let raw: [u8; 4] = bytes.get(offset..end)?.try_into().ok()?;
     Some(if le {
         u32::from_le_bytes(raw)
     } else {
@@ -770,5 +772,11 @@ mod tests {
         assert_eq!((chosen.width, chosen.height), (3, 2));
         let routed = super::super::decode_input("arw", &sony).expect("routed arw");
         assert_eq!((routed.width, routed.height), (3, 2));
+    }
+
+    #[test]
+    fn overflowing_offsets_return_none_without_panicking() {
+        assert_eq!(super::read_u16(&[1, 2, 3, 4], usize::MAX, true), None);
+        assert_eq!(super::read_u32(&[1, 2, 3, 4], usize::MAX, false), None);
     }
 }

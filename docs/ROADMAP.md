@@ -171,53 +171,35 @@ v1.0.0  Broadly recommended release
 
 ### Immediate focus
 
-**Immediate focus: v0.8 release readiness while closing the uncollected
-representative-hardware and assistive-technology rows.**
+**Immediate focus: v0.9 publisher authentication (Windows Authenticode, macOS
+Developer ID signing and notarization, verified Linux package) while closing the
+uncollected representative-hardware and assistive-technology rows.**
 
-The product scope for v0.6.0 is public, but its artifact-bound Windows, macOS,
-and Linux acceptance rows and eight performance reports were not collected.
-That missing evidence is carried forward as open acceptance work. It is not a
-claim attached retroactively to the immutable v0.6.0 release.
+The product scope for v0.6.0 through v0.8.0 is public, but its artifact-bound
+Windows, macOS, and Linux acceptance rows and eight performance reports were not
+collected. That missing evidence is carried forward as open acceptance work. It
+is not a claim attached retroactively to the immutable published releases.
 
-### Next steps to v0.8.0
+### Next steps to v0.9.0
 
-1. Run the corrected explicit probe on a synthetic Windows 50,000-file corpus.
-   It now starts rating discovery and reports preparation, worker, application,
-   and total times. An inner-stage run isolated final pathname verification as
-   the dominant Windows cost and reproduced one 60-second probe deadline after
-   the worker completed. Removing a redundant pre-open pathname stat reduced
-   six Windows worker runs to 13.48 to 17.56 seconds while retaining the
-   no-follow handle, native identity, version, and two header-snapshot checks.
-   Six additional optimized runs on the same development host on 2026-12-07
-   passed with 18.38 to 23.74 second worker wall times, zero settled idle
-   redraws, and zero late wakes.
-2. Turn clean install, reinstall, explicit update, uninstall, rollback, file
-   associations, and artifact provenance into repeatable platform checks. Run
-   them against verified release archives and fix any failures. Windows CI now
-   injects an activation failure and verifies byte-for-byte restoration of the
-   previous installer-owned directory, plus isolated PATH and Start menu
-   creation and cleanup. Unix installer tests inject release and command
-   activation failures and verify restoration or a retained backup;
-   reinstallation also refuses unexpected files and links in an existing
-   release directory. All three platform update jobs now install published
-   v0.7.4, update to the workspace candidate, verify `viewr doctor`, reinstall
-   the candidate, explicitly roll back to verified v0.7.4, re-update to the
-   candidate, and uninstall while preserving preferences. Linux CI also checks
-   forward and reverse launcher identity migration plus disposable XDG opt-in
-   `xdg-mime` registration for PNG and JPEG. `scripts/release_artifact.py
-   verify-published` makes the full 12-asset checksum, manifest, and GitHub
-   attestation provenance check repeatable locally and in `release.yml`.
-   macOS application-bundle installation, Windows/macOS interactive file-
-   association acceptance, and an original-M1 receipt remain open.
-3. Prepare the v0.8.0 version and release notes before building one exact-commit
-   non-publishing candidate. Require green CI, coverage, privacy, and fuzzing;
-   verify every archive and the published limits under
-   [PUBLISHING.md](PUBLISHING.md).
-4. Continue the three representative-platform rows and eight performance
+1. Retain and carry forward the Windows 50,000-file rating evidence and three-OS
+   lifecycle checks already shipped in v0.8.0: six optimized Windows 50,000-file
+   runs on
+   2026-12-07 passed with 18.38 to 23.74 second worker wall times, zero settled
+   idle redraws, and zero late wakes; CI verifies clean install, reinstall,
+   update from published v0.7.4, explicit rollback, uninstall, Linux identity
+   migration and opt-in `xdg-mime` registration, isolated Windows PATH and Start
+   menu lifecycle, and the repeatable 12-asset `scripts/release_artifact.py
+   verify-published` provenance check.
+2. Add publisher authentication for v0.9.0 (Windows Authenticode signing, macOS
+   Developer ID signing and notarization, and a verified normal Linux package),
+   plus macOS application-bundle installation, Windows/macOS interactive file-
+   association acceptance, and an original-M1 runtime receipt.
+3. Continue the three representative-platform rows and eight performance
    sessions in [PRODUCT-QUALITY.md](PRODUCT-QUALITY.md) against one exact
-   candidate. Run the validator when all rows exist. Published v0.6 and v0.7
+   candidate. Run the validator when all rows exist. Published v0.6 through v0.8
    tags cannot acquire this evidence retroactively.
-5. Continue the Narrator, VoiceOver, and Orca rows in
+4. Continue the Narrator, VoiceOver, and Orca rows in
    [ACCESSIBILITY.md](ACCESSIBILITY.md), including translated names, focus,
    loading, crop, ratings, high contrast, and text size. Record and fix defects.
    These rows are required to claim native assistive-technology acceptance,
@@ -225,9 +207,9 @@ claim attached retroactively to the immutable v0.6.0 release.
 
 ### Focused viewer polish
 
-Small usability fixes support the existing viewer scope while v0.8 release
-readiness remains the active milestone. They do not replace the open hardware
-or accessibility evidence gates.
+Small usability and security fixes support the existing viewer scope while v0.9
+publisher authentication and acceptance rows remain open. They do not replace
+the open hardware or accessibility evidence gates.
 
 | Item | State | Acceptance |
 | --- | --- | --- |
@@ -304,10 +286,10 @@ catalogs remains open. A kept RAW preview beside a file that cannot open
 keeps its filename. The failed-open status stays a reading gap away from
 the notice. The preview does not gain an Unrated or Reading chip. A rating
 key names the failed file and says to move to a photo. That behavior
-shipped in v0.7.11. On main, a failed open in the default window also
-keeps the filename readable in German, French, and Spanish. The rating
+shipped in v0.7.11. In v0.8.0, a failed open in the default window also
+keeps the filename readable in German, French, and Spanish, and the rating
 notice uses the shorter move-to-a-photo sentence when the full sentence
-does not fit in two lines. That layout is not in the v0.7.11 archives.
+does not fit in two lines.
 The viewing-control changes add no preference,
 catalog, or activity history.
 
@@ -360,9 +342,9 @@ but completed history does not override an open gate here.
 | Display correctness | Complete for tagged SDR | Released as [v0.3.0](https://github.com/blisspixel/viewr/releases/tag/v0.3.0) from [CI run 32281431906](https://github.com/blisspixel/viewr/actions/runs/32281431906), [fuzz run 32281431889](https://github.com/blisspixel/viewr/actions/runs/32281431889), and [release run 32282658062](https://github.com/blisspixel/viewr/actions/runs/32282658062) on commit `4cbcca1`. Tagged SDR output matches published reference conversions; unmanaged Windows-legacy and real X11 apply the admitted display ICC and refresh it when the window changes monitor; worker-decoded images keep an explicit color status; managed compositors stay tagged sRGB; wide-gamut and HDR remain off. |
 | File coherence | Complete for v0.4 | Released as [v0.4.0](https://github.com/blisspixel/viewr/releases/tag/v0.4.0) from [CI run 32310138360](https://github.com/blisspixel/viewr/actions/runs/32310138360), [fuzz run 32310138375](https://github.com/blisspixel/viewr/actions/runs/32310138375), and [release run 32310142370](https://github.com/blisspixel/viewr/actions/runs/32310142370) on commit `645edcd`. External replacement reloads when edits are safe, reminds with F5 when they are not, keeps a durable last-good-frame status when the path is gone, follows a rename by object identity, and rescans folder membership; Open With uses native user-mediated choosers on Windows, macOS, and Linux. |
 | Format contract | Complete for v0.5 | Released as [v0.5.0](https://github.com/blisspixel/viewr/releases/tag/v0.5.0) from [CI run 32333137825](https://github.com/blisspixel/viewr/actions/runs/32333137825), [fuzz run 32333137800](https://github.com/blisspixel/viewr/actions/runs/32333137800), and [release run 32333672485](https://github.com/blisspixel/viewr/actions/runs/32333672485) on commit `1a1eec1`. Multi-page TIFF and ICO expose bounded identifiable navigation without auto-play. The format table distinguishes decode, animation, page, metadata, and color. Camera RAW is explicitly deferred from 1.0. |
-| Integrated product quality | Shipped through v0.7.11; hardware matrix open | The representative-hardware acceptance evidence was not collected for the published tags. The matrix and candidate-artifact contract remain in [PRODUCT-QUALITY.md](PRODUCT-QUALITY.md). Three platform records, eight performance reports, and an accepted validator result are still needed to claim that evidence. This claim does not gate preview development. |
+| Integrated product quality | Shipped through v0.8.0; hardware matrix open | The representative-hardware acceptance evidence was not collected for the published tags. The matrix and candidate-artifact contract remain in [PRODUCT-QUALITY.md](PRODUCT-QUALITY.md). Three platform records, eight performance reports, and an accepted validator result are still needed to claim that evidence. This claim does not gate preview development. |
 | Human accessibility evidence | Automated coverage shipped; manual acceptance open | Automated semantics, contrast, and Windows UI Automation checks cover the preview. Narrator, VoiceOver, and Orca records need a new exact candidate before claiming native assistive-technology acceptance. Their absence does not gate preview publication. |
-| Release readiness | Ready for v0.8.0 candidate | `scripts/release_artifact.py verify-published` checks all 12 release assets, installer sidecars, archive manifests, and GitHub build attestations locally and in `release.yml`. Linux, Windows, and macOS Apple Silicon CI jobs install published v0.7.4, update to the workspace candidate, verify `viewr doctor`, reinstall, explicitly roll back to verified v0.7.4, re-update, and uninstall while preserving preferences and leaving default associations untouched. Linux CI also checks forward and reverse desktop-ID migration and disposable XDG opt-in PNG/JPEG associations. Windows CI also checks isolated PATH and Start menu shortcut lifecycle. Application-bundle install, interactive Windows/macOS association acceptance, original-M1, representative-hardware, and screen-reader rows remain explicitly open. |
+| Release readiness | Shipped in v0.8.0; manual rows open | [v0.8.0](https://github.com/blisspixel/viewr/releases/tag/v0.8.0) published twelve checksummed, attested immutable assets verified locally and in `release.yml` via `scripts/release_artifact.py verify-published`. Linux, Windows, and macOS Apple Silicon CI jobs exercise install, update from v0.7.4, `viewr doctor`, reinstall, explicit rollback, and uninstall while preserving preferences and leaving default associations untouched. Linux CI also checks desktop-ID migration and disposable XDG opt-in PNG/JPEG associations, and Windows CI checks isolated PATH and Start menu shortcut lifecycle. Application-bundle install, interactive Windows/macOS association acceptance, original-M1, representative-hardware, and screen-reader rows remain explicitly open. |
 | Native platform trust | Deferred to v0.9 | Authenticode, Developer ID + notarization, normal Linux package proof. |
 
 The first public pre-1.0 release may remain clearly labeled as unsigned. A broadly
@@ -1290,8 +1272,7 @@ official release page. That modal does not check the network when it opens.
 `viewr update` checks the official release page only when the user runs it,
 and it installs only after confirmation on an installer-owned copy. A failed
 download is a failed install and leaves the current files in place. The GUI,
-doctor, and packaged sandboxes do not make that request. That command is
-source after the v0.7.11 tag and is not in the published archives.
+doctor, and packaged sandboxes do not make that request.
 Recent folders are excluded by the rule against activity history; saved UI
 preferences remain limited to appearance, folder sort, and language, with no
 image paths.

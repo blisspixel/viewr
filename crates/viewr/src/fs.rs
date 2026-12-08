@@ -1549,13 +1549,15 @@ fn file_identity_probe(file: &std::fs::File) -> io::Result<(FileIdentity, bool)>
     if succeeded != 0 {
         // SAFETY: A successful call initialized the complete FILE_ID_INFO buffer.
         let info = unsafe { info.assume_init() };
-        return Ok((
-            FileIdentity {
-                volume: info.VolumeSerialNumber,
-                file_id: info.FileId.Identifier,
-            },
-            true,
-        ));
+        if info.FileId.Identifier != [0u8; 16] {
+            return Ok((
+                FileIdentity {
+                    volume: info.VolumeSerialNumber,
+                    file_id: info.FileId.Identifier,
+                },
+                true,
+            ));
+        }
     }
 
     // Fallback for SMB shares, NAS volumes (Samba, TrueNAS, Synology, QNAP), and non-NTFS
@@ -1584,6 +1586,12 @@ fn file_identity_by_handle(file: &std::fs::File) -> io::Result<FileIdentity> {
         let mut file_id = [0u8; 16];
         file_id[..4].copy_from_slice(&info.nFileIndexHigh.to_ne_bytes());
         file_id[4..8].copy_from_slice(&info.nFileIndexLow.to_ne_bytes());
+        if file_id == [0u8; 16] {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "filesystem returned zero file id",
+            ));
+        }
         return Ok(FileIdentity {
             volume: u64::from(info.dwVolumeSerialNumber),
             file_id,
@@ -2467,21 +2475,86 @@ fn take_number(it: &mut Peekable<Chars>) -> (u64, u32) {
     (n, width)
 }
 
+/// Convert a Windows verbatim path (`\\?\C:\...` or `\\?\UNC\...`) into an
+/// ordinary path suitable for Windows Shell APIs (`IFileOperation`,
+/// `SHOpenWithDialog`).
+#[cfg(target_os = "windows")]
+pub(crate) fn windows_shell_path(path: &Path) -> PathBuf {
+    use std::path::{Component, Prefix};
+
+    let mut components = path.components();
+    let mut out = std::ffi::OsString::new();
+    let mut needs_separator = false;
+    match components.next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::VerbatimDisk(letter) => out.push(format!("{}:", char::from(letter))),
+            Prefix::VerbatimUNC(host, share) => {
+                out.push(r"\\");
+                out.push(host);
+                out.push(r"\");
+                out.push(share);
+            }
+            _ => out.push(prefix.as_os_str()),
+        },
+        Some(component) => {
+            out.push(component.as_os_str());
+            needs_separator = true;
+        }
+        None => {}
+    }
+    for component in components {
+        match component {
+            Component::RootDir => {
+                out.push(r"\");
+                needs_separator = false;
+            }
+            component => {
+                if needs_separator {
+                    out.push(r"\");
+                }
+                out.push(component.as_os_str());
+                needs_separator = true;
+            }
+        }
+    }
+    PathBuf::from(out)
+}
+
 /// Open a file while making a best-effort attempt to avoid updating its
 /// access time (`atime`). This is a privacy-first measure to prevent the OS
 /// from leaving a forensic trail that the file was read.
 pub fn open_file_no_atime(path: &Path) -> io::Result<std::fs::File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        // O_NOATIME flag on Linux
-        options.custom_flags(libc::O_NOATIME);
+        let mut options = std::fs::OpenOptions::new();
+        options
+            .read(true)
+            .custom_flags(libc::O_NOATIME | libc::O_NONBLOCK);
+        match options.open(path) {
+            Ok(file) => return Ok(file),
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {}
+            Err(error) => return Err(error),
+        }
+        let mut fallback = std::fs::OpenOptions::new();
+        fallback.read(true).custom_flags(libc::O_NONBLOCK);
+        fallback.open(path)
     }
 
-    options.open(path)
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).custom_flags(libc::O_NONBLOCK);
+        options.open(path)
+    }
+
+    #[cfg(not(unix))]
+    {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        options.open(path)
+    }
 }
 
 #[cfg(test)]

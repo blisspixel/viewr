@@ -34,6 +34,10 @@ The local deviations are deliberately narrow:
   overflows. Upstream 0.12.4 asserts on that mismatch. A chroma-subsampled or
   malformed stream can reach this routine with different channel lengths, and
   a release build would abort the process.
+- `src/features/spline.rs` bounds `Spline::get_samples` against non-finite
+  coordinates, non-advancing `f32` steps at large `start_point` values (where
+  `prev + 1.0 == prev` loops forever until OOM), and excessive sample counts
+  (`MAX_SPLINE_SAMPLES = 1 << 20`) that bypass zero-width `estimate_area`.
 
 The hosted fuzz inputs that exposed these issues are retained as
 `fuzz/corpus/decode_memory/regression-jxl-unused-lf-level`,

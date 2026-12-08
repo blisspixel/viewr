@@ -4,7 +4,7 @@
 macOS, and Linux. Semantic unit tests, contrast tests, keyboard tests, cross-target
 builds, and an external Windows UI Automation smoke test pass. Windows CI retries
 transient UI Automation focus rejection without weakening semantic assertions.
-Manual Narrator, VoiceOver, and Orca acceptance remains open. The v0.7 preview
+Manual Narrator, VoiceOver, and Orca acceptance remains open. The v0.8.0 preview
 does not claim that native assistive-technology matrix has passed.
 
 ## Product contract
@@ -53,11 +53,11 @@ The minimum contract is:
   active threshold, filtered position, rated count, no-match state, and write
   outcomes are textual. The first-write modal focuses Cancel once and blocks
   background input.
-- Every app-owned modal (About, Update viewr, Preferences, Default Image Viewer,
-  the Save As overwrite confirmation, and the rating disclosure) is exposed as
-  a modal dialog. It takes keyboard focus once when it opens, on Close or on
-  Cancel for the two confirmations, and returns focus to the control that had it
-  before the first modal opened.
+- Every app-owned modal (About, Keyboard Shortcuts, Update viewr, Preferences,
+  Default Image Viewer, the Save As overwrite confirmation, and the rating
+  disclosure) is exposed as a modal dialog. It takes keyboard focus once when it
+  opens, on Close or on Cancel for the two confirmations, and returns focus to
+  the control that had it before the first modal opened.
 - Crop handles are pointer only and hidden from assistive technology. The crop
   selection pane states its output size, source origin, and the arrow and Shift
   plus arrow keys that move and resize it. Spot Heal repair progress is a busy,

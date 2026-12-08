@@ -155,7 +155,7 @@ impl DecodedPages {
                     "document exceeds the {MAX_PAGES}-page safety limit"
                 )));
             }
-            let image = decode_current_tiff_page(&mut decoder, is_current)?;
+            let image = decode_current_tiff_page(&mut decoder, decoded_bytes, is_current)?;
             let Some(image) = image else {
                 return Ok(None);
             };
@@ -198,12 +198,15 @@ pub(crate) fn decode_ico_frames(
         }
         let image_bytes = read_ico_image_bytes(&mut reader, entry)?;
         let (mut image, color_normalizer, orientation) = if image_bytes.starts_with(PNG_SIGNATURE) {
-            let mut decoder = image::codecs::png::PngDecoder::new(Cursor::new(&image_bytes))
-                .map_err(|error| page_decode_error(&error.to_string()))?;
-            decoder
-                .set_limits(image_limits())
-                .map_err(|error| page_decode_error(&error.to_string()))?;
-            validate_page_canvas(decoder.dimensions())?;
+            crate::decode::enforce_embedded_metadata_limits(Cursor::new(&image_bytes))?;
+            let mut decoder = image::codecs::png::PngDecoder::with_limits(
+                Cursor::new(&image_bytes),
+                image_limits(),
+            )
+            .map_err(|error| page_decode_error(&error.to_string()))?;
+            let dimensions = decoder.dimensions();
+            validate_page_canvas(dimensions)?;
+            check_page_budget(decoded_bytes, dimensions)?;
             let color_normalizer = ColorNormalizer::from_decoder(&mut decoder);
             let orientation = decoder
                 .orientation()
@@ -218,7 +221,9 @@ pub(crate) fn decode_ico_frames(
             decoder
                 .set_limits(image_limits())
                 .map_err(|error| page_decode_error(&error.to_string()))?;
-            validate_page_canvas(decoder.dimensions())?;
+            let dimensions = decoder.dimensions();
+            validate_page_canvas(dimensions)?;
+            check_page_budget(decoded_bytes, dimensions)?;
             let color_normalizer = ColorNormalizer::from_decoder(&mut decoder);
             let orientation = decoder
                 .orientation()
@@ -405,11 +410,13 @@ fn finish_pages(frames: Vec<PageFrame>, kind: PageKind) -> Option<DecodedPages> 
     }
 }
 
+const MAX_TIFF_IFD_VALUE_BYTES: usize = 16 * 1024 * 1024;
+
 fn tiff_limits() -> tiff::decoder::Limits {
     let mut limits = tiff::decoder::Limits::default();
     limits.decoding_buffer_size = MAX_PAGE_BYTES;
     limits.intermediate_buffer_size = MAX_PAGE_BYTES;
-    limits.ifd_value_size = MAX_PAGE_BYTES;
+    limits.ifd_value_size = MAX_TIFF_IFD_VALUE_BYTES;
     limits
 }
 
@@ -433,8 +440,8 @@ fn validate_page_canvas((width, height): (u32, u32)) -> Result<(), Error> {
     Ok(())
 }
 
-fn add_decoded_bytes(decoded_bytes: usize, image: &DecodedImage) -> Result<usize, Error> {
-    let expected_bytes = viewr_protocol::checked_rgba_len(image.width, image.height)
+fn check_page_budget(decoded_bytes: usize, (width, height): (u32, u32)) -> Result<usize, Error> {
+    let expected_bytes = viewr_protocol::checked_rgba_len(width, height)
         .map_err(|error| Error::Decode(error.to_string()))?;
     let total = decoded_bytes
         .checked_add(expected_bytes)
@@ -448,14 +455,20 @@ fn add_decoded_bytes(decoded_bytes: usize, image: &DecodedImage) -> Result<usize
     Ok(total)
 }
 
+fn add_decoded_bytes(decoded_bytes: usize, image: &DecodedImage) -> Result<usize, Error> {
+    check_page_budget(decoded_bytes, (image.width, image.height))
+}
+
 fn decode_current_tiff_page<R: Read + Seek>(
     decoder: &mut tiff::decoder::Decoder<R>,
+    decoded_bytes: usize,
     is_current: &impl Fn() -> bool,
 ) -> Result<Option<DecodedImage>, Error> {
     let dimensions = decoder
         .dimensions()
         .map_err(|error| page_decode_error(&error.to_string()))?;
     validate_page_canvas(dimensions)?;
+    check_page_budget(decoded_bytes, dimensions)?;
     let color_normalizer = tiff_color_normalizer(decoder);
     let orientation = tiff_orientation(decoder);
     let mut dynamic = tiff_page_to_dynamic(decoder)?;
@@ -719,7 +732,11 @@ fn read_ico_image_bytes<R: Read + Seek>(reader: &mut R, entry: IcoEntry) -> Resu
             MAX_PAGE_BYTES / (1024 * 1024)
         )));
     }
-    let mut bytes = vec![0_u8; length];
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(length)
+        .map_err(|_| Error::Decode("ICO image could not allocate a decode buffer".into()))?;
+    bytes.resize(length, 0);
     reader
         .read_exact(&mut bytes)
         .map_err(|error| Error::Decode(error.to_string()))?;
@@ -1078,6 +1095,62 @@ mod tests {
         assert!(
             message.contains("page decode failed") || message.contains("failed to fill"),
             "unexpected truncated ICO error: {message}"
+        );
+    }
+
+    #[test]
+    fn png_ico_entry_rejects_oversized_iccp_bomb_before_decoding() {
+        use flate2::Compression;
+        use flate2::write::ZlibEncoder;
+
+        let mut png_bytes = Vec::new();
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255]))
+            .write_to(&mut Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+            .unwrap();
+
+        // Build an iCCP chunk whose compressed zlib payload expands past the 10 MiB ICC ceiling.
+        let mut zlib = ZlibEncoder::new(Vec::new(), Compression::best());
+        let zeros = vec![0u8; 64 * 1024];
+        for _ in 0..176 {
+            zlib.write_all(&zeros).unwrap();
+        }
+        let compressed = zlib.finish().unwrap();
+        let mut iccp_payload = b"bomb\0\0".to_vec();
+        iccp_payload.extend_from_slice(&compressed);
+        let mut iccp_chunk = Vec::new();
+        iccp_chunk.extend_from_slice(&u32::try_from(iccp_payload.len()).unwrap().to_be_bytes());
+        iccp_chunk.extend_from_slice(b"iCCP");
+        iccp_chunk.extend_from_slice(&iccp_payload);
+        let mut crc_hasher = crc32fast::Hasher::new();
+        crc_hasher.update(b"iCCP");
+        crc_hasher.update(&iccp_payload);
+        iccp_chunk.extend_from_slice(&crc_hasher.finalize().to_be_bytes());
+
+        // Insert iCCP immediately after the PNG signature + IHDR chunk (8 + 25 = 33 bytes).
+        let mut poisoned_png = Vec::new();
+        poisoned_png.extend_from_slice(&png_bytes[..33]);
+        poisoned_png.extend_from_slice(&iccp_chunk);
+        poisoned_png.extend_from_slice(&png_bytes[33..]);
+
+        let entry = IcoEntry {
+            width: 2,
+            height: 2,
+            color_count: 0,
+            reserved: 0,
+            num_color_planes: 1,
+            bits_per_pixel: 32,
+            image_length: u32::try_from(poisoned_png.len()).unwrap(),
+            image_offset: u32::try_from(ICO_HEADER_LEN + ICO_ENTRY_LEN).unwrap(),
+        };
+        let ico = synthetic_single_entry_ico(entry, &poisoned_png).unwrap();
+        let Err(error) = decode_ico_frames(Cursor::new(ico), &|| true) else {
+            panic!("oversized PNG iCCP bomb inside ICO must be rejected");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("ICC profile exceeds safety limit"),
+            "unexpected error: {error}"
         );
     }
 

@@ -16,6 +16,10 @@ tool to check the official release page.
 
 ![viewr displaying an alpine lake in Dark appearance with File, Edit, View, Tools, and Help menus](docs/screenshots/viewr-dark-example.png)
 
+*Programmatic application-only capture of a repository-safe synthetic scene. For
+docked panels, appearance presets, collage, and Two-Up Compare, see
+[Design](docs/DESIGN.md).*
+
 ## Why viewr
 
 - **Fast and responsive.** Decoding starts while the window initializes,
@@ -34,12 +38,6 @@ tool to check the official release page.
   and Linux with native dialogs, keyboard-first controls, AccessKit semantics,
   four chrome appearances (System, Light, Dark, Console), and offline English,
   Spanish, French, and German catalogs.
-
-![viewr displaying the Quick Tools and Image Information panels beside a photo](docs/screenshots/viewr-tools-example.png)
-
-Both captures are programmatic application-only renders of repository-safe
-synthetic scenes. For layout, appearance, and panel behavior see
-[Design](docs/DESIGN.md).
 
 ## Install
 
@@ -113,7 +111,7 @@ uninstall, Linux identity migration, or source builds, see
 | Previous or next page or frame | `[` / `]` |
 | Pan | Drag the image; hold Space for temporary pan in Crop or Spot Heal |
 | Fit or actual size | Space tap fits; double-click toggles Fit/100%; `Ctrl/Cmd+0` / `Ctrl/Cmd+1` |
-| Fullscreen | `F` or `F11`; Escape leaves after crop and Spot Heal |
+| Fullscreen | `F` or `F11`; Escape leaves after crop, Spot Heal, compare, and collage |
 | Full-image collage | Up or `Shift+G` (4, 9, 12 photos); Down steps back or opens; Enter opens; Escape leaves |
 | Two-up compare | `Shift+C` or View > Two-Up Compare (linked zoom and pan; `Tab` switches side; `1`-`5` rates; Escape returns; on `main` after v0.8.0) |
 | Zoom | `+`, `-`, wheel or trackpad (anchored under the pointer) |

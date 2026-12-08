@@ -1059,6 +1059,13 @@ impl DecodedImage {
                 .rewind()
                 .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
             reader = image::ImageReader::with_format(inner, image::ImageFormat::Jpeg);
+        } else if reader.format() == Some(image::ImageFormat::OpenExr) {
+            let mut inner = reader.into_inner();
+            validate_openexr_header(&mut inner)?;
+            inner
+                .rewind()
+                .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
+            reader = image::ImageReader::with_format(inner, image::ImageFormat::OpenExr);
         }
 
         reader.limits(decode_limits());
@@ -1086,14 +1093,38 @@ impl DecodedImage {
     }
 
     fn decode_jxl(reader: impl Read, generation: DecodeGeneration<'_>) -> Result<Self, Error> {
-        let mut jxl = jxl_oxide::integration::JxlDecoder::new(reader)
+        let encoded = read_bounded_jxl_bytes(reader)?;
+        generation
+            .ensure_current()
+            .map_err(|error| Error::Decode(error.to_string()))?;
+        let codestream_owned;
+        let codestream: &[u8] = if encoded.starts_with(JXL_CONTAINER_SIGNATURE) {
+            codestream_owned = extract_jxl_codestream_from_container(&encoded)?;
+            &codestream_owned
+        } else {
+            &encoded
+        };
+        let memory_limit = usize::try_from(viewr_protocol::MAX_RGBA_BYTES).unwrap_or(usize::MAX);
+        let mut image = jxl_oxide::JxlImage::builder()
+            .alloc_tracker(jxl_oxide::AllocTracker::with_limit(memory_limit))
+            .read(std::io::Cursor::new(codestream))
             .map_err(|e| Error::Decode(format!("failed to init JXL decoder: {e}")))?;
-        image::ImageDecoder::set_limits(&mut jxl, decode_limits())
-            .map_err(|e| Error::Decode(format!("JXL image exceeds safety limits: {e}")))?;
-        validate_decoder_allocation(&jxl)?;
-        let color_normalizer = ColorNormalizer::from_decoder(&mut jxl);
-        let decoded = image::DynamicImage::from_decoder(jxl)
+        validate_dimensions(image.width(), image.height())?;
+        if image.pixel_format().has_black() {
+            image.request_color_encoding(jxl_oxide::EnumColourEncoding::srgb(
+                jxl_oxide::RenderingIntent::Relative,
+            ));
+        }
+        let color_normalizer = ColorNormalizer::from_icc_profile(&image.rendered_icc());
+        if image.num_loaded_keyframes() == 0 {
+            return Err(Error::Decode(
+                "failed to decode JXL: stream ended before first frame".into(),
+            ));
+        }
+        let frame = image
+            .render_frame(0)
             .map_err(|e| Error::Decode(format!("failed to decode JXL: {e}")))?;
+        let decoded = jxl_render_to_dynamic(&image, &frame)?;
         color_normalizer
             .normalize_if_current(SourceImage::from_dynamic_image(decoded)?, generation)
             .map_err(|error| Error::Decode(error.to_string()))
@@ -1163,7 +1194,20 @@ impl DecodedImage {
             &mut pixmap.as_mut(),
         );
 
-        let rgba = pixmap.take();
+        // tiny-skia renders premultiplied RGBA8, while viewr's color, GPU,
+        // and Save As pipelines expect straight RGBA8.
+        let mut rgba = Vec::new();
+        rgba.try_reserve_exact(expected_size)
+            .map_err(|_| Error::Decode("not enough memory for SVG pixel buffer".into()))?;
+        for pixel in pixmap.pixels() {
+            let straight = pixel.demultiply();
+            rgba.extend_from_slice(&[
+                straight.red(),
+                straight.green(),
+                straight.blue(),
+                straight.alpha(),
+            ]);
+        }
         if rgba.len() != expected_size {
             return Err(Error::Decode(
                 "SVG renderer returned an invalid RGBA buffer".into(),
@@ -1713,6 +1757,500 @@ fn validate_compressed_png_icc(payload: &[u8]) -> Result<(), Error> {
 fn validate_dimensions(width: u32, height: u32) -> Result<usize, Error> {
     viewr_protocol::checked_rgba_len(width, height)
         .map_err(|error| Error::Decode(error.to_string()))
+}
+
+const MAX_JXL_CONTAINER_BOXES: usize = 1024;
+const OPENEXR_MAGIC: [u8; 4] = [0x76, 0x2f, 0x31, 0x01];
+const MAX_EXR_HEADER_BYTES: usize = 4 * 1024 * 1024;
+const MAX_EXR_PARTS: usize = 64;
+const MAX_EXR_ATTRIBUTES_PER_PART: usize = 512;
+const MAX_EXR_CHANNELS: usize = 64;
+const MAX_EXR_CHUNKS: u64 = 262_144;
+
+fn read_bounded_jxl_bytes(reader: impl Read) -> Result<Vec<u8>, Error> {
+    let limit = viewr_protocol::MAX_ENCODED_INPUT_BYTES;
+    let mut data = Vec::new();
+    reader
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut data)
+        .map_err(|e| Error::Decode(format!("failed to init JXL decoder: {e}")))?;
+    if data.len() as u64 > limit {
+        return Err(Error::Decode(
+            "failed to init JXL decoder: JXL input exceeds safety limit".into(),
+        ));
+    }
+    Ok(data)
+}
+
+fn parse_jxl_box_header(data: &[u8], offset: usize) -> Result<([u8; 4], usize, usize), Error> {
+    let header = data.get(offset..offset + 8).ok_or_else(|| {
+        Error::Decode("failed to init JXL decoder: truncated JXL box header".into())
+    })?;
+    let raw_size = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+    let box_type = [header[4], header[5], header[6], header[7]];
+    let (payload_start, box_end) = match raw_size {
+        0 => (offset + 8, data.len()),
+        1 => {
+            let ext = data.get(offset + 8..offset + 16).ok_or_else(|| {
+                Error::Decode("failed to init JXL decoder: truncated JXL extended box size".into())
+            })?;
+            let large_size = usize::try_from(u64::from_be_bytes(
+                ext.try_into().expect("8-byte extended box size"),
+            ))
+            .map_err(|_| {
+                Error::Decode("failed to init JXL decoder: JXL box size overflow".into())
+            })?;
+            if large_size < 16 {
+                return Err(Error::Decode(
+                    "failed to init JXL decoder: invalid JXL extended box size".into(),
+                ));
+            }
+            let end = offset.checked_add(large_size).ok_or_else(|| {
+                Error::Decode("failed to init JXL decoder: JXL box end overflow".into())
+            })?;
+            (offset + 16, end)
+        }
+        size if size >= 8 => {
+            let end = offset.checked_add(size as usize).ok_or_else(|| {
+                Error::Decode("failed to init JXL decoder: JXL box end overflow".into())
+            })?;
+            (offset + 8, end)
+        }
+        _ => {
+            return Err(Error::Decode(
+                "failed to init JXL decoder: invalid JXL box size".into(),
+            ));
+        }
+    };
+    if box_end > data.len() || payload_start > box_end {
+        return Err(Error::Decode(
+            "failed to init JXL decoder: truncated JXL container box".into(),
+        ));
+    }
+    Ok((box_type, payload_start, box_end))
+}
+
+/// Extract only raw `jxlc`/`jxlp` codestream payload bytes from an ISOBMFF JXL
+/// container so auxiliary `brob` (Brotli-compressed metadata) boxes are never
+/// decompressed into unbounded memory.
+fn extract_jxl_codestream_from_container(data: &[u8]) -> Result<Vec<u8>, Error> {
+    let mut offset = 0usize;
+    let mut boxes = 0usize;
+    let mut codestream = Vec::new();
+    let mut saw_complete_box = false;
+    let mut saw_partial_box = false;
+    let mut next_partial_index = 0u32;
+    let mut saw_last_partial = false;
+
+    while offset < data.len() {
+        boxes += 1;
+        if boxes > MAX_JXL_CONTAINER_BOXES {
+            return Err(Error::Decode(
+                "failed to init JXL decoder: JXL container has too many boxes".into(),
+            ));
+        }
+        let (box_type, payload_start, box_end) = parse_jxl_box_header(data, offset)?;
+        let payload = &data[payload_start..box_end];
+        match &box_type {
+            b"jxlc" => {
+                if saw_complete_box || saw_partial_box {
+                    return Err(Error::Decode(
+                        "failed to init JXL decoder: duplicate JXL codestream box".into(),
+                    ));
+                }
+                saw_complete_box = true;
+                codestream.try_reserve(payload.len()).map_err(|_| {
+                    Error::Decode("failed to init JXL decoder: out of memory".into())
+                })?;
+                codestream.extend_from_slice(payload);
+            }
+            b"jxlp" => {
+                if saw_complete_box || saw_last_partial {
+                    return Err(Error::Decode(
+                        "failed to init JXL decoder: unexpected partial JXL codestream box".into(),
+                    ));
+                }
+                let idx_bytes: [u8; 4] = payload
+                    .get(..4)
+                    .ok_or_else(|| {
+                        Error::Decode(
+                            "failed to init JXL decoder: truncated jxlp index header".into(),
+                        )
+                    })?
+                    .try_into()
+                    .expect("4-byte jxlp index");
+                let raw_index = u32::from_be_bytes(idx_bytes);
+                let is_last = (raw_index & 0x8000_0000) != 0;
+                let index = raw_index & 0x7fff_ffff;
+                if index != next_partial_index {
+                    return Err(Error::Decode(
+                        "failed to init JXL decoder: out-of-order jxlp box".into(),
+                    ));
+                }
+                next_partial_index = next_partial_index.saturating_add(1);
+                saw_partial_box = true;
+                saw_last_partial = is_last;
+                let chunk = &payload[4..];
+                codestream.try_reserve(chunk.len()).map_err(|_| {
+                    Error::Decode("failed to init JXL decoder: out of memory".into())
+                })?;
+                codestream.extend_from_slice(chunk);
+            }
+            _ => {}
+        }
+        offset = box_end;
+    }
+
+    if codestream.is_empty() {
+        return Err(Error::Decode(
+            "failed to init JXL decoder: JXL container has no codestream".into(),
+        ));
+    }
+    Ok(codestream)
+}
+
+fn validate_jxl_output_layout(
+    is_grayscale: bool,
+    use_float: bool,
+    need_16bit: bool,
+    channels: usize,
+    sample_count: usize,
+) -> Result<(), Error> {
+    let supported = if use_float || !is_grayscale {
+        matches!(channels, 3 | 4)
+    } else {
+        matches!(channels, 1 | 2)
+    };
+    if !supported {
+        return Err(Error::Decode(
+            "failed to decode JXL: unsupported rendered pixel format".into(),
+        ));
+    }
+    let bytes_per_sample = if use_float {
+        std::mem::size_of::<f32>()
+    } else if need_16bit {
+        std::mem::size_of::<u16>()
+    } else {
+        std::mem::size_of::<u8>()
+    };
+    let total_bytes = sample_count
+        .checked_mul(bytes_per_sample)
+        .and_then(|bytes| u64::try_from(bytes).ok())
+        .ok_or_else(|| Error::Decode("failed to decode JXL: pixel buffer overflow".into()))?;
+    if total_bytes > viewr_protocol::MAX_RGBA_BYTES {
+        return Err(Error::Decode(
+            "decoder output allocation exceeds safety limit".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn jxl_render_to_dynamic(
+    image: &jxl_oxide::JxlImage,
+    render: &jxl_oxide::Render,
+) -> Result<image::DynamicImage, Error> {
+    let mut stream = render.stream();
+    let width = stream.width();
+    let height = stream.height();
+    let channels = usize::try_from(stream.channels())
+        .map_err(|_| Error::Decode("failed to decode JXL: invalid channel count".into()))?;
+    validate_dimensions(width, height)?;
+    let sample_count = usize::try_from(width)
+        .ok()
+        .and_then(|w| usize::try_from(height).ok().and_then(|h| w.checked_mul(h)))
+        .and_then(|px| px.checked_mul(channels))
+        .ok_or_else(|| Error::Decode("failed to decode JXL: pixel buffer overflow".into()))?;
+    let is_grayscale = image.pixel_format().is_grayscale();
+    let bit_depth = &image.image_header().metadata.bit_depth;
+    let is_float = matches!(
+        bit_depth,
+        jxl_oxide::image::BitDepth::FloatSample { .. }
+            | jxl_oxide::image::BitDepth::IntegerSample {
+                bits_per_sample: 17..,
+            }
+    );
+    let use_float = is_float && !is_grayscale;
+    let need_16bit = bit_depth.bits_per_sample() > 8;
+    validate_jxl_output_layout(is_grayscale, use_float, need_16bit, channels, sample_count)?;
+
+    let dynamic =
+        if use_float {
+            let mut buf = Vec::new();
+            buf.try_reserve_exact(sample_count)
+                .map_err(|_| Error::Decode("failed to decode JXL: out of memory".into()))?;
+            buf.resize(sample_count, 0.0f32);
+            stream.write_to_buffer(&mut buf);
+            match channels {
+                3 => image::Rgb32FImage::from_raw(width, height, buf)
+                    .map(image::DynamicImage::ImageRgb32F),
+                4 => image::Rgba32FImage::from_raw(width, height, buf)
+                    .map(image::DynamicImage::ImageRgba32F),
+                _ => None,
+            }
+        } else if need_16bit {
+            let mut buf = Vec::new();
+            buf.try_reserve_exact(sample_count)
+                .map_err(|_| Error::Decode("failed to decode JXL: out of memory".into()))?;
+            buf.resize(sample_count, 0u16);
+            stream.write_to_buffer(&mut buf);
+            match (is_grayscale, channels) {
+                (true, 1) => {
+                    image::ImageBuffer::<image::Luma<u16>, Vec<u16>>::from_raw(width, height, buf)
+                        .map(image::DynamicImage::ImageLuma16)
+                }
+                (true, 2) => {
+                    image::ImageBuffer::<image::LumaA<u16>, Vec<u16>>::from_raw(width, height, buf)
+                        .map(image::DynamicImage::ImageLumaA16)
+                }
+                (false, 3) => {
+                    image::ImageBuffer::<image::Rgb<u16>, Vec<u16>>::from_raw(width, height, buf)
+                        .map(image::DynamicImage::ImageRgb16)
+                }
+                (false, 4) => {
+                    image::ImageBuffer::<image::Rgba<u16>, Vec<u16>>::from_raw(width, height, buf)
+                        .map(image::DynamicImage::ImageRgba16)
+                }
+                _ => None,
+            }
+        } else {
+            let mut buf = Vec::new();
+            buf.try_reserve_exact(sample_count)
+                .map_err(|_| Error::Decode("failed to decode JXL: out of memory".into()))?;
+            buf.resize(sample_count, 0u8);
+            stream.write_to_buffer(&mut buf);
+            match (is_grayscale, channels) {
+                (true, 1) => image::GrayImage::from_raw(width, height, buf)
+                    .map(image::DynamicImage::ImageLuma8),
+                (true, 2) => image::GrayAlphaImage::from_raw(width, height, buf)
+                    .map(image::DynamicImage::ImageLumaA8),
+                (false, 3) => image::RgbImage::from_raw(width, height, buf)
+                    .map(image::DynamicImage::ImageRgb8),
+                (false, 4) => image::RgbaImage::from_raw(width, height, buf)
+                    .map(image::DynamicImage::ImageRgba8),
+                _ => None,
+            }
+        };
+    dynamic.ok_or_else(|| {
+        Error::Decode("failed to decode JXL: unsupported rendered pixel format".into())
+    })
+}
+
+/// Validate `OpenEXR` `dataWindow`, `channels`, and `tiles` attributes before
+/// `image::codecs::openexr` parses or decompresses chunks. `OpenExrDecoder`
+/// reports only `displayWindow` in `dimensions()`, so an oversized `dataWindow`
+/// would otherwise bypass `decode_limits()`.
+fn validate_openexr_header(reader: &mut (impl Read + Seek)) -> Result<(), Error> {
+    let mut header_bytes = Vec::new();
+    reader
+        .take(u64::try_from(MAX_EXR_HEADER_BYTES).unwrap_or(u64::MAX))
+        .read_to_end(&mut header_bytes)
+        .map_err(|error| Error::Decode(format!("could not inspect OpenEXR header: {error}")))?;
+    if header_bytes.len() < 8 || header_bytes[..4] != OPENEXR_MAGIC {
+        return Ok(());
+    }
+    let version_field = u32::from_le_bytes([
+        header_bytes[4],
+        header_bytes[5],
+        header_bytes[6],
+        header_bytes[7],
+    ]);
+    let is_multipart = (version_field & 0x1000) != 0;
+    let max_parts = if is_multipart { MAX_EXR_PARTS } else { 1 };
+    let mut offset = 8usize;
+
+    for part in 0..max_parts {
+        if is_multipart && header_bytes.get(offset) == Some(&0) {
+            if part == 0 {
+                return Err(Error::Decode("OpenEXR header contains no parts".into()));
+            }
+            return Ok(());
+        }
+        offset = validate_openexr_part_header(&header_bytes, offset)?;
+    }
+    if is_multipart && header_bytes.get(offset) != Some(&0) {
+        return Err(Error::Decode(
+            "OpenEXR exceeds part count safety limit".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn read_cstr_end(bytes: &[u8], start: usize, max_len: usize) -> Option<usize> {
+    let limit = start.saturating_add(max_len).min(bytes.len());
+    let rel = bytes.get(start..limit)?.iter().position(|&b| b == 0)?;
+    Some(start + rel)
+}
+
+fn parse_openexr_box2i_size(value: &[u8]) -> Result<(u64, u64), Error> {
+    let x_min = i64::from(i32::from_le_bytes([value[0], value[1], value[2], value[3]]));
+    let y_min = i64::from(i32::from_le_bytes([value[4], value[5], value[6], value[7]]));
+    let x_max = i64::from(i32::from_le_bytes([
+        value[8], value[9], value[10], value[11],
+    ]));
+    let y_max = i64::from(i32::from_le_bytes([
+        value[12], value[13], value[14], value[15],
+    ]));
+    let width = x_max
+        .checked_sub(x_min)
+        .and_then(|d| d.checked_add(1))
+        .and_then(|d| u64::try_from(d).ok())
+        .filter(|&w| w > 0)
+        .ok_or_else(|| Error::Decode("OpenEXR dataWindow width is invalid".into()))?;
+    let height = y_max
+        .checked_sub(y_min)
+        .and_then(|d| d.checked_add(1))
+        .and_then(|d| u64::try_from(d).ok())
+        .filter(|&h| h > 0)
+        .ok_or_else(|| Error::Decode("OpenEXR dataWindow height is invalid".into()))?;
+    Ok((width, height))
+}
+
+fn parse_openexr_channels_bpp(value: &[u8]) -> Result<u64, Error> {
+    let mut ch_offset = 0usize;
+    let mut channels = 0usize;
+    let mut bpp = 0u64;
+    while ch_offset < value.len() {
+        if value[ch_offset] == 0 {
+            break;
+        }
+        channels += 1;
+        if channels > MAX_EXR_CHANNELS {
+            return Err(Error::Decode(
+                "OpenEXR channel count exceeds safety limit".into(),
+            ));
+        }
+        let ch_name_end = read_cstr_end(value, ch_offset, 256)
+            .ok_or_else(|| Error::Decode("OpenEXR channel name is invalid".into()))?;
+        let meta_start = ch_name_end + 1;
+        let meta = value
+            .get(meta_start..meta_start + 16)
+            .ok_or_else(|| Error::Decode("OpenEXR channel descriptor is truncated".into()))?;
+        let pixel_type = i32::from_le_bytes([meta[0], meta[1], meta[2], meta[3]]);
+        let sample_bytes = match pixel_type {
+            1 => 2u64,
+            0 | 2 => 4u64,
+            _ => {
+                return Err(Error::Decode(
+                    "OpenEXR channel uses an unsupported pixel type".into(),
+                ));
+            }
+        };
+        bpp = bpp.saturating_add(sample_bytes);
+        ch_offset = meta_start + 16;
+    }
+    if channels == 0 {
+        return Err(Error::Decode("OpenEXR header contains no channels".into()));
+    }
+    Ok(bpp)
+}
+
+fn check_openexr_part_limits(
+    data_window: Option<(u64, u64)>,
+    tile_size: Option<(u64, u64)>,
+    channel_bytes_per_pixel: Option<u64>,
+) -> Result<(), Error> {
+    let (width, height) =
+        data_window.ok_or_else(|| Error::Decode("OpenEXR header is missing dataWindow".into()))?;
+    let pixels = width
+        .checked_mul(height)
+        .ok_or_else(|| Error::Decode("OpenEXR dataWindow overflowed".into()))?;
+    if width > u64::from(MAX_DECODE_DIMENSION)
+        || height > u64::from(MAX_DECODE_DIMENSION)
+        || pixels > viewr_protocol::MAX_DECODE_PIXELS
+    {
+        return Err(Error::Decode(
+            "OpenEXR dataWindow exceeds safety limits".into(),
+        ));
+    }
+    let bpp = channel_bytes_per_pixel.unwrap_or(16).max(4);
+    let max_scanline_block = width
+        .checked_mul(16)
+        .and_then(|px| px.checked_mul(bpp))
+        .ok_or_else(|| Error::Decode("OpenEXR block size overflowed".into()))?;
+    let max_layer_bytes = pixels
+        .checked_mul(bpp)
+        .ok_or_else(|| Error::Decode("OpenEXR layer size overflowed".into()))?;
+    if max_scanline_block > viewr_protocol::MAX_RGBA_BYTES
+        || max_layer_bytes > viewr_protocol::MAX_RGBA_BYTES.saturating_mul(4)
+    {
+        return Err(Error::Decode(
+            "OpenEXR pixel allocation exceeds safety limits".into(),
+        ));
+    }
+    if let Some((tw, th)) = tile_size {
+        if tw == 0 || th == 0 {
+            return Err(Error::Decode(
+                "OpenEXR tile dimensions must be non-zero".into(),
+            ));
+        }
+        let chunks = width
+            .div_ceil(tw)
+            .checked_mul(height.div_ceil(th))
+            .ok_or_else(|| Error::Decode("OpenEXR chunk count overflowed".into()))?;
+        if chunks > MAX_EXR_CHUNKS {
+            return Err(Error::Decode(
+                "OpenEXR tile chunk count exceeds safety limits".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_openexr_part_header(bytes: &[u8], mut offset: usize) -> Result<usize, Error> {
+    let mut data_window: Option<(u64, u64)> = None;
+    let mut tile_size: Option<(u64, u64)> = None;
+    let mut channel_bytes_per_pixel: Option<u64> = None;
+
+    for _ in 0..MAX_EXR_ATTRIBUTES_PER_PART {
+        let Some(&first) = bytes.get(offset) else {
+            return Err(Error::Decode(
+                "OpenEXR header exceeds safety limit or is truncated".into(),
+            ));
+        };
+        if first == 0 {
+            check_openexr_part_limits(data_window, tile_size, channel_bytes_per_pixel)?;
+            return Ok(offset + 1);
+        }
+
+        let name_end = read_cstr_end(bytes, offset, 256)
+            .ok_or_else(|| Error::Decode("OpenEXR attribute name is invalid".into()))?;
+        let name = &bytes[offset..name_end];
+        let type_start = name_end + 1;
+        let type_end = read_cstr_end(bytes, type_start, 256)
+            .ok_or_else(|| Error::Decode("OpenEXR attribute type is invalid".into()))?;
+        let attr_type = &bytes[type_start..type_end];
+        let size_start = type_end + 1;
+        let size_bytes: [u8; 4] = bytes
+            .get(size_start..size_start + 4)
+            .ok_or_else(|| Error::Decode("OpenEXR attribute size is truncated".into()))?
+            .try_into()
+            .expect("4-byte EXR attribute size");
+        let value_size = usize::try_from(i32::from_le_bytes(size_bytes))
+            .map_err(|_| Error::Decode("OpenEXR attribute size is negative".into()))?;
+        let value_start = size_start + 4;
+        let value_end = value_start
+            .checked_add(value_size)
+            .ok_or_else(|| Error::Decode("OpenEXR attribute offset overflowed".into()))?;
+        let value = bytes
+            .get(value_start..value_end)
+            .ok_or_else(|| Error::Decode("OpenEXR attribute payload is truncated".into()))?;
+
+        if name == b"dataWindow" && attr_type == b"box2i" && value.len() == 16 {
+            data_window = Some(parse_openexr_box2i_size(value)?);
+        } else if name == b"tiles" && attr_type == b"tiledesc" && value.len() == 9 {
+            let tw = u64::from(u32::from_le_bytes([value[0], value[1], value[2], value[3]]));
+            let th = u64::from(u32::from_le_bytes([value[4], value[5], value[6], value[7]]));
+            tile_size = Some((tw, th));
+        } else if name == b"channels" && attr_type == b"chlist" {
+            channel_bytes_per_pixel = Some(parse_openexr_channels_bpp(value)?);
+        }
+
+        offset = value_end;
+    }
+
+    Err(Error::Decode(
+        "OpenEXR header exceeds attribute safety limit".into(),
+    ))
 }
 
 fn decode_limits() -> image::Limits {
@@ -2915,6 +3453,74 @@ mod tests {
         assert!(
             DecodedImage::load_from_memory(HOSTILE_JXL).is_err(),
             "magic-byte JXL decode must also reject the hostile grid"
+        );
+    }
+
+    #[test]
+    fn jxl_container_skips_brob_boxes_and_extracts_codestream_only() {
+        let mut container = Vec::new();
+        // Signature box
+        container.extend_from_slice(super::JXL_CONTAINER_SIGNATURE);
+        // Hostile brob box containing invalid/unbounded Brotli payload
+        let brob_payload = b"Exif\xff\xff\xff\xff\xff\xff";
+        container.extend_from_slice(&u32::try_from(8 + brob_payload.len()).unwrap().to_be_bytes());
+        container.extend_from_slice(b"brob");
+        container.extend_from_slice(brob_payload);
+        // Partial codestream boxes jxlp #0 and last jxlp #1
+        let part0 = b"\xff\x0a\x01\x02";
+        container.extend_from_slice(&u32::try_from(12 + part0.len()).unwrap().to_be_bytes());
+        container.extend_from_slice(b"jxlp");
+        container.extend_from_slice(&0u32.to_be_bytes());
+        container.extend_from_slice(part0);
+        let part1 = b"\x03\x04";
+        container.extend_from_slice(&u32::try_from(12 + part1.len()).unwrap().to_be_bytes());
+        container.extend_from_slice(b"jxlp");
+        container.extend_from_slice(&(0x8000_0001u32).to_be_bytes());
+        container.extend_from_slice(part1);
+
+        let extracted = super::extract_jxl_codestream_from_container(&container).unwrap();
+        assert_eq!(extracted, b"\xff\x0a\x01\x02\x03\x04");
+    }
+
+    #[test]
+    fn openexr_header_validator_rejects_oversized_data_window_behind_tiny_display_window() {
+        let mut exr = Vec::new();
+        exr.extend_from_slice(&super::OPENEXR_MAGIC);
+        exr.extend_from_slice(&2u32.to_le_bytes()); // version 2, scanline, single-part
+        // displayWindow = 1x1
+        exr.extend_from_slice(b"displayWindow\0box2i\0");
+        exr.extend_from_slice(&16i32.to_le_bytes());
+        for v in [0i32, 0, 0, 0] {
+            exr.extend_from_slice(&v.to_le_bytes());
+        }
+        // dataWindow = 1_000_000_000 x 16
+        exr.extend_from_slice(b"dataWindow\0box2i\0");
+        exr.extend_from_slice(&16i32.to_le_bytes());
+        for v in [0i32, 0, 999_999_999, 15] {
+            exr.extend_from_slice(&v.to_le_bytes());
+        }
+        exr.push(0); // end of header
+
+        let err = DecodedImage::load_from_memory_with_extension(&exr, "exr")
+            .err()
+            .expect("oversized OpenEXR dataWindow must be rejected");
+        assert!(
+            err.to_string().contains("dataWindow exceeds safety limits"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn svg_semi_transparent_fill_is_unpremultiplied_to_straight_rgba() {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4">
+            <rect width="4" height="4" fill="rgb(255,0,0)" fill-opacity="0.5"/>
+        </svg>"#;
+        let decoded = DecodedImage::load_from_memory_with_extension(svg, "svg").unwrap();
+        assert_eq!((decoded.width, decoded.height), (4, 4));
+        let px = &decoded.rgba[0..4];
+        assert!(
+            px[0] >= 253 && px[1] == 0 && px[2] == 0 && (126..=129).contains(&px[3]),
+            "expected straight red at ~50% alpha, got {px:?}"
         );
     }
 

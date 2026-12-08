@@ -18,9 +18,43 @@ and organized by user-visible concern.
   AccessKit list-item names and polite status announcements. This is not in the
   published v0.8.0 archives.
 - JPEG XL decoding now applies the shared `image::Limits` (`MAX_DECODE_DIMENSION`
-  and `MAX_RGBA_BYTES`) to `jxl-oxide`'s `AllocTracker` before frame decoding,
-  preventing crafted codestreams with small image headers and oversized frame
-  grids from requesting multi-gigabyte allocations.
+  and `MAX_RGBA_BYTES`) to `jxl-oxide`'s `AllocTracker` from initialization,
+  extracts raw codestreams from ISOBMFF containers without decompressing
+  unbounded `brob` auxiliary boxes, and bounds `jxl-render` spline sampling
+  against non-advancing floating-point coordinates and excessive sample counts.
+- OpenEXR decoding now validates `dataWindow`, channel, and tile bounds before
+  chunk decompression; ICO embedded PNG entries enforce embedded ICC limits and
+  `PngDecoder::with_limits` before decoding; multi-page TIFF and ICO enforce the
+  256 MiB page budget before decoding each frame; HEIC configures libheif's
+  maximum image dimension limit; EXIF TIFF validation accepts standard `SHORT`
+  strip tags; and SVG rendering unpremultiplies `tiny-skia` pixels to straight
+  RGBA8 for accurate semi-transparent display and Save As export.
+- JPEG XMP rating writes now reuse existing `XMP_NAMESPACE` prefixes (pruning
+  prior synthetic `viewrRating*` bindings), escape double quotes in retained
+  single-quoted attributes, enforce read-only rejection up front without leaking
+  Windows temp files, use guarded identity-checked Unix rollback and safe backup
+  hard-link allocation, re-open committed files with `open_regular`, and handle
+  short reads in `files_equal`.
+- Hardened `install.sh` (pre-extraction `unzip -Zl` regular-file and size checks
+  against symlink Zip Slip, active globbing in `release_entries_are_owned`,
+  single-component symlink checks, and curl `-q`/TLS/redirect/origin guards),
+  `install.ps1` (TLS 1.2+ floor, `-Version` semver validation, uninstall
+  shortcut reparse-point check, StrictMode-safe marker checks), `viewr update`
+  (`--max-time`, env-var scrubbing, `--noprofile --norc`, Windows System32
+  resolution, bounded marker reads), Windows `Open With` verbatim path
+  stripping, Windows zero-FileId rejection, `open_file_no_atime` non-blocking
+  and `O_NOATIME` fallback, and absolute `XDG_CONFIG_HOME` validation.
+- Fixed UI state-machine and localization issues: Spot Heal now exits cleanly
+  across image/folder changes and no longer leaks focused slider or numeric-edit
+  keys to viewer shortcuts, right-click brush resize clears on focus/cursor loss
+  and chrome release, `X` swaps `CropRatio::Original` accurately on 90/270-degree
+  rotated photos, `Enter` outside Crop mode no longer fires crop toasts, Compare
+  and Collage honor busy browse guards and pause active animations, Collage
+  re-enforces the 640 MiB cache cap on quiet reloads, external disk changes
+  observed while busy stay queued instead of being dropped, Keyboard Shortcuts
+  preserves modifier/Tab/scroll keys, `View > Panels` and Open File filter
+  labels are fully localized, and Compare path reconciliation matches Windows
+  case-insensitive paths.
 
 ## 0.8.0 - 2026-12-07
 

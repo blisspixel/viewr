@@ -1150,7 +1150,7 @@ fn tiff_u32_values(
     value_field: &[u8],
     value_bytes: usize,
 ) -> Option<Vec<u32>> {
-    if format != 4 || value_bytes == 0 {
+    if !matches!(format, 3 | 4) || value_bytes == 0 {
         return None;
     }
     let data = if value_bytes <= 4 {
@@ -1162,8 +1162,14 @@ fn tiff_u32_values(
     let component_count = usize::try_from(components).ok()?;
     let mut values = Vec::new();
     values.try_reserve_exact(component_count).ok()?;
-    for bytes in data.as_chunks::<4>().0 {
-        values.push(endian.read_u32(bytes)?);
+    if format == 3 {
+        for bytes in data.as_chunks::<2>().0 {
+            values.push(u32::from(endian.read_u16(bytes)?));
+        }
+    } else {
+        for bytes in data.as_chunks::<4>().0 {
+            values.push(endian.read_u32(bytes)?);
+        }
     }
     (values.len() == component_count).then_some(values)
 }
@@ -2603,5 +2609,25 @@ mod tests {
             directories.extend_from_slice(&next.to_le_bytes());
         }
         assert!(!validate_tiff_payload(&directories));
+
+        // Valid TIFF 6.0 SHORT (type 3) StripOffsets/StripByteCounts must be accepted.
+        let mut short_strip = b"II*\0".to_vec();
+        short_strip.extend_from_slice(&8_u32.to_le_bytes());
+        short_strip.extend_from_slice(&2_u16.to_le_bytes());
+        // StripOffsets (0x0111), SHORT (3), count 1, inline value 38 (after IFD)
+        short_strip.extend_from_slice(&0x0111_u16.to_le_bytes());
+        short_strip.extend_from_slice(&3_u16.to_le_bytes());
+        short_strip.extend_from_slice(&1_u32.to_le_bytes());
+        short_strip.extend_from_slice(&38_u16.to_le_bytes());
+        short_strip.extend_from_slice(&0_u16.to_le_bytes());
+        // StripByteCounts (0x0117), SHORT (3), count 1, inline value 4
+        short_strip.extend_from_slice(&0x0117_u16.to_le_bytes());
+        short_strip.extend_from_slice(&3_u16.to_le_bytes());
+        short_strip.extend_from_slice(&1_u32.to_le_bytes());
+        short_strip.extend_from_slice(&4_u16.to_le_bytes());
+        short_strip.extend_from_slice(&0_u16.to_le_bytes());
+        short_strip.extend_from_slice(&0_u32.to_le_bytes()); // next IFD = 0
+        short_strip.extend_from_slice(&[1, 2, 3, 4]); // 4-byte strip at offset 38
+        assert!(validate_tiff_payload(&short_strip));
     }
 }

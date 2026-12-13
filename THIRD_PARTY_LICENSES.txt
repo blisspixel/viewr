@@ -6627,7 +6627,7 @@ name: Apache License 2.0
 used_by:
   jxl-color 0.11.0
   jxl-render 0.12.4
-  ab_glyph 0.2.32
+  ab_glyph 0.2.33
   ab_glyph_rasterizer 0.1.10
   accesskit 0.25.2
   accesskit_atspi_common 0.21.2

@@ -6,6 +6,8 @@
 [advisories]
 db-urls = ["https://github.com/rustsec/advisory-db"]
 yanked = "deny"
+# Evaluate transitive unmaintained crates, including the exceptions below.
+unmaintained = "all"
 ignore = [
     # Unmaintained (not a vulnerability), pulled transitively by winit's Linux
     # Wayland client-side-decoration crate (sctk-adwaita -> ab_glyph ->

@@ -192,6 +192,9 @@ higher standard than the rest of the app.
 
 - `cargo-deny` in CI enforces the allowed license set, denies yanked crates and
   unreviewed duplicate versions, and checks the security advisory database.
+  The unmaintained check includes transitive crates in both the application
+  and fuzz lockfiles. When a release is yanked, update both locks and rerun
+  `python3 scripts/refresh_dependency_records.py` before checking the diff.
   Exact legacy transitive versions that upstream dependencies still require are
   baselined in `[bans].skip` with dependency-path rationale. CI denies new
   warnings, so unexpected duplicates and stale exceptions fail the gate.

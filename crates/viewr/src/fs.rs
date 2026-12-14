@@ -1363,6 +1363,9 @@ pub(crate) fn open_regular_file_no_follow(path: &Path) -> io::Result<std::fs::Fi
 /// current working directory.
 #[must_use]
 pub(crate) fn config_file_path(file_name: &str) -> Option<PathBuf> {
+    if !matches!(file_name, "appearance" | "folder-sort" | "language") {
+        return None;
+    }
     #[cfg(target_os = "windows")]
     {
         return std::env::var_os("APPDATA")
@@ -2643,6 +2646,21 @@ mod tests {
     use std::io::{self, Read, Seek, SeekFrom, Write};
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Barrier};
+
+    #[test]
+    fn preference_names_cannot_redirect_config_paths() {
+        for name in [
+            "",
+            ".",
+            "..",
+            "../appearance",
+            "/language",
+            r"C:\folder-sort",
+            "other",
+        ] {
+            assert_eq!(super::config_file_path(name), None);
+        }
+    }
 
     #[test]
     fn recognizes_common_images() {

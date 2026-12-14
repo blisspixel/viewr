@@ -5,6 +5,8 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+- Reject links when opening installer markers and limit preference paths to the three supported file names.
+
 ## 0.8.1 - 2026-12-08
 
 - Two-up compare at linked zoom (`Shift+C` or View > Two-Up Compare, from

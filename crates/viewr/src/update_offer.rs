@@ -6,7 +6,6 @@
 
 use std::cmp::Ordering;
 use std::ffi::OsStr;
-use std::fs::File;
 use std::io::Read;
 use std::path::{Component, Path};
 use std::process::Command;
@@ -273,7 +272,8 @@ fn marker_state(path: &Path, kind: MarkerKind) -> MarkerState {
     if !metadata.is_file() || metadata.len() > u64::try_from(MARKER_LIMIT).unwrap_or(u64::MAX) {
         return MarkerState::Reject;
     }
-    let Ok(file) = File::open(path) else {
+    // Reject links at open time as well as during the size preflight.
+    let Ok(file) = crate::fs::open_regular_file_no_follow(path) else {
         return MarkerState::Reject;
     };
     let mut bytes = Vec::new();

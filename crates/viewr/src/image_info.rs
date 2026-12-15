@@ -9,6 +9,7 @@ use crate::locale::{Language, tr};
 use crc32fast::Hasher;
 use flate2::read::ZlibDecoder;
 use little_exif::exif_tag::ExifTag;
+use little_exif::exif_tag_format::ExifTagFormat;
 use little_exif::filetype::FileExtension;
 use little_exif::ifd::ExifTagGroup;
 use little_exif::metadata::Metadata;
@@ -914,13 +915,20 @@ fn validate_tiff_payload(payload: &[u8]) -> bool {
     }
 
     let mut validation = TiffValidation::new(first_ifd);
-    while let Some(ifd_offset) = validation.pending.pop() {
+    while let Some((ifd_offset, group, generic_ifd_nr)) = validation.pending.pop() {
         if ifd_offset == 0 {
             continue;
         }
         if !validation.visited.insert(ifd_offset)
             || validation.visited.len() > MAX_IFD_DIRECTORIES
-            || !validate_tiff_directory(payload, endian, ifd_offset, &mut validation)
+            || !validate_tiff_directory(
+                payload,
+                endian,
+                ifd_offset,
+                group,
+                generic_ifd_nr,
+                &mut validation,
+            )
         {
             return false;
         }
@@ -929,20 +937,29 @@ fn validate_tiff_payload(payload: &[u8]) -> bool {
 }
 
 struct TiffValidation {
-    pending: Vec<u32>,
+    pending: Vec<(u32, ExifTagGroup, u32)>,
     visited: std::collections::HashSet<u32>,
+    seen_ifd_keys: std::collections::HashSet<(u32, u8)>,
     total_tags: usize,
     allocation_bytes: usize,
 }
 
 impl TiffValidation {
     fn new(first_ifd: u32) -> Self {
+        let mut seen_ifd_keys = std::collections::HashSet::new();
+        seen_ifd_keys.insert((0, ifd_group_key(ExifTagGroup::GENERIC)));
         Self {
-            pending: vec![first_ifd],
+            pending: vec![(first_ifd, ExifTagGroup::GENERIC, 0)],
             visited: std::collections::HashSet::new(),
+            seen_ifd_keys,
             total_tags: 0,
             allocation_bytes: 0,
         }
+    }
+
+    fn record_ifd_key(&mut self, generic_ifd_nr: u32, group: ExifTagGroup) -> bool {
+        self.seen_ifd_keys
+            .insert((generic_ifd_nr, ifd_group_key(group)))
     }
 
     fn add_tags(&mut self, count: usize) -> bool {
@@ -953,6 +970,15 @@ impl TiffValidation {
     fn add_allocation(&mut self, bytes: usize) -> bool {
         self.allocation_bytes = self.allocation_bytes.saturating_add(bytes);
         self.allocation_bytes <= MAX_EXIF_ALLOCATION_BYTES
+    }
+}
+
+const fn ifd_group_key(group: ExifTagGroup) -> u8 {
+    match group {
+        ExifTagGroup::GENERIC => 0,
+        ExifTagGroup::EXIF => 1,
+        ExifTagGroup::GPS => 2,
+        ExifTagGroup::INTEROP => 3,
     }
 }
 
@@ -968,6 +994,8 @@ fn validate_tiff_directory(
     payload: &[u8],
     endian: TiffEndian,
     ifd_offset: u32,
+    group: ExifTagGroup,
+    generic_ifd_nr: u32,
     validation: &mut TiffValidation,
 ) -> bool {
     let Ok(ifd_start) = usize::try_from(ifd_offset) else {
@@ -998,7 +1026,15 @@ fn validate_tiff_directory(
 
     let mut external = TiffExternalData::default();
     for entry in payload[entries_start..entries_end].as_chunks::<12>().0 {
-        if !validate_tiff_entry(payload, endian, entry, validation, &mut external) {
+        if !validate_tiff_entry(
+            payload,
+            endian,
+            entry,
+            group,
+            generic_ifd_nr,
+            validation,
+            &mut external,
+        ) {
             return false;
         }
     }
@@ -1008,7 +1044,17 @@ fn validate_tiff_directory(
     let Some(next_ifd) = endian.read_u32(&payload[entries_end..next_end]) else {
         return false;
     };
-    validation.pending.push(next_ifd);
+    if next_ifd != 0 && group == ExifTagGroup::GENERIC {
+        let Some(next_nr) = generic_ifd_nr.checked_add(1) else {
+            return false;
+        };
+        if !validation.record_ifd_key(next_nr, ExifTagGroup::GENERIC) {
+            return false;
+        }
+        validation
+            .pending
+            .push((next_ifd, ExifTagGroup::GENERIC, next_nr));
+    }
     true
 }
 
@@ -1016,6 +1062,8 @@ fn validate_tiff_entry(
     payload: &[u8],
     endian: TiffEndian,
     entry: &[u8],
+    group: ExifTagGroup,
+    generic_ifd_nr: u32,
     validation: &mut TiffValidation,
     external: &mut TiffExternalData,
 ) -> bool {
@@ -1051,7 +1099,30 @@ fn validate_tiff_entry(
         let Some(offset) = endian.read_u32(value_field).filter(|offset| *offset != 0) else {
             return false;
         };
-        validation.pending.push(offset);
+        let sub_group = match tag {
+            0x8769 => ExifTagGroup::EXIF,
+            0x8825 => ExifTagGroup::GPS,
+            0xa005 => ExifTagGroup::INTEROP,
+            _ => unreachable!(),
+        };
+        // Reject duplicate sub-IFD pointers for the same (generic_ifd_nr, group)
+        // before little_exif::Metadata::sort_data() can abort on a duplicate key.
+        if !validation.record_ifd_key(generic_ifd_nr, sub_group) {
+            return false;
+        }
+        validation.pending.push((offset, sub_group, generic_ifd_nr));
+    }
+    if !validate_little_exif_format_exceptions(
+        payload,
+        endian,
+        tag,
+        group,
+        format,
+        components,
+        value_field,
+        value_bytes,
+    ) {
+        return false;
     }
 
     let values = || {
@@ -1086,6 +1157,59 @@ fn validate_tiff_entry(
 
 fn single_tiff_value(values: &[u32]) -> Option<u32> {
     (values.len() == 1).then(|| values[0])
+}
+
+/// Guard against `little_exif` panic paths in `decode_tag_with_format_exceptions`:
+/// - An `INT8U` tag stored as `INT16U` asserts every value fits in `u8`.
+/// - `GPSAltitudeRef` (`0x0005` in GPS IFD) stored as `STRING` indexes `raw_data[0]`.
+#[allow(clippy::too_many_arguments)]
+fn validate_little_exif_format_exceptions(
+    payload: &[u8],
+    endian: TiffEndian,
+    tag: u16,
+    group: ExifTagGroup,
+    format: u16,
+    components: u32,
+    value_field: &[u8],
+    value_bytes: usize,
+) -> bool {
+    let Ok(known_tag) = ExifTag::from_u16(tag, &group) else {
+        return true;
+    };
+    if known_tag.format() == ExifTagFormat::INT8U {
+        if format == 2 && group == ExifTagGroup::GPS && tag == 0x0005 && components == 0 {
+            return false;
+        }
+        if format == 3 {
+            let Some(raw) = tiff_value_slice(payload, endian, value_field, value_bytes) else {
+                return false;
+            };
+            for chunk in raw.as_chunks::<2>().0 {
+                let Some(value) = endian.read_u16(chunk) else {
+                    return false;
+                };
+                if value > u16::from(u8::MAX) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+fn tiff_value_slice<'a>(
+    payload: &'a [u8],
+    endian: TiffEndian,
+    value_field: &'a [u8],
+    value_bytes: usize,
+) -> Option<&'a [u8]> {
+    if value_bytes <= 4 {
+        value_field.get(..value_bytes)
+    } else {
+        let offset = usize::try_from(endian.read_u32(value_field)?).ok()?;
+        let end = offset.checked_add(value_bytes)?;
+        payload.get(offset..end)
+    }
 }
 
 fn tiff_external_range_exists(
@@ -2629,5 +2753,71 @@ mod tests {
         short_strip.extend_from_slice(&0_u32.to_le_bytes()); // next IFD = 0
         short_strip.extend_from_slice(&[1, 2, 3, 4]); // 4-byte strip at offset 38
         assert!(validate_tiff_payload(&short_strip));
+    }
+
+    #[test]
+    fn tiff_preflight_rejects_duplicate_sub_ifds_and_little_exif_panic_formats() {
+        // Two ExifOffset (0x8769) tags in IFD0 pointing to distinct valid sub-IFDs
+        // would panic inside little_exif::Metadata::sort_data() (abort in release).
+        let mut duplicate_exif_ifd = b"II*\0".to_vec();
+        duplicate_exif_ifd.extend_from_slice(&8_u32.to_le_bytes());
+        duplicate_exif_ifd.extend_from_slice(&2_u16.to_le_bytes());
+        for sub_offset in [38_u32, 44_u32] {
+            duplicate_exif_ifd.extend_from_slice(&0x8769_u16.to_le_bytes());
+            duplicate_exif_ifd.extend_from_slice(&4_u16.to_le_bytes());
+            duplicate_exif_ifd.extend_from_slice(&1_u32.to_le_bytes());
+            duplicate_exif_ifd.extend_from_slice(&sub_offset.to_le_bytes());
+        }
+        duplicate_exif_ifd.extend_from_slice(&0_u32.to_le_bytes()); // next IFD = 0
+        // Two empty sub-IFDs at offsets 38 and 44.
+        for _ in 0..2 {
+            duplicate_exif_ifd.extend_from_slice(&0_u16.to_le_bytes());
+            duplicate_exif_ifd.extend_from_slice(&0_u32.to_le_bytes());
+        }
+        assert!(!validate_tiff_payload(&duplicate_exif_ifd));
+        assert!(
+            load_bounded_metadata_from_file(std::io::Cursor::new(duplicate_exif_ifd)).is_none()
+        );
+
+        // GPSAltitudeRef (0x0005 in GPS IFD, expected INT8U) encoded as INT16U with
+        // value 256 (> u8::MAX) would trigger assert_eq! inside little_exif.
+        let mut gps_int16u_overflow = b"II*\0".to_vec();
+        gps_int16u_overflow.extend_from_slice(&8_u32.to_le_bytes());
+        gps_int16u_overflow.extend_from_slice(&1_u16.to_le_bytes());
+        gps_int16u_overflow.extend_from_slice(&0x8825_u16.to_le_bytes()); // GPSInfo
+        gps_int16u_overflow.extend_from_slice(&4_u16.to_le_bytes());
+        gps_int16u_overflow.extend_from_slice(&1_u32.to_le_bytes());
+        gps_int16u_overflow.extend_from_slice(&26_u32.to_le_bytes());
+        gps_int16u_overflow.extend_from_slice(&0_u32.to_le_bytes());
+        // GPS IFD at offset 26
+        gps_int16u_overflow.extend_from_slice(&1_u16.to_le_bytes());
+        gps_int16u_overflow.extend_from_slice(&0x0005_u16.to_le_bytes()); // GPSAltitudeRef
+        gps_int16u_overflow.extend_from_slice(&3_u16.to_le_bytes()); // SHORT (INT16U)
+        gps_int16u_overflow.extend_from_slice(&1_u32.to_le_bytes());
+        gps_int16u_overflow.extend_from_slice(&256_u16.to_le_bytes());
+        gps_int16u_overflow.extend_from_slice(&0_u16.to_le_bytes());
+        gps_int16u_overflow.extend_from_slice(&0_u32.to_le_bytes());
+        assert!(!validate_tiff_payload(&gps_int16u_overflow));
+        assert!(
+            load_bounded_metadata_from_file(std::io::Cursor::new(gps_int16u_overflow)).is_none()
+        );
+
+        // Empty STRING (0 components) on GPSAltitudeRef would index raw_data[0].
+        let mut gps_empty_string = b"II*\0".to_vec();
+        gps_empty_string.extend_from_slice(&8_u32.to_le_bytes());
+        gps_empty_string.extend_from_slice(&1_u16.to_le_bytes());
+        gps_empty_string.extend_from_slice(&0x8825_u16.to_le_bytes());
+        gps_empty_string.extend_from_slice(&4_u16.to_le_bytes());
+        gps_empty_string.extend_from_slice(&1_u32.to_le_bytes());
+        gps_empty_string.extend_from_slice(&26_u32.to_le_bytes());
+        gps_empty_string.extend_from_slice(&0_u32.to_le_bytes());
+        gps_empty_string.extend_from_slice(&1_u16.to_le_bytes());
+        gps_empty_string.extend_from_slice(&0x0005_u16.to_le_bytes());
+        gps_empty_string.extend_from_slice(&2_u16.to_le_bytes()); // ASCII (STRING)
+        gps_empty_string.extend_from_slice(&0_u32.to_le_bytes()); // 0 components
+        gps_empty_string.extend_from_slice(&0_u32.to_le_bytes());
+        gps_empty_string.extend_from_slice(&0_u32.to_le_bytes());
+        assert!(!validate_tiff_payload(&gps_empty_string));
+        assert!(load_bounded_metadata_from_file(std::io::Cursor::new(gps_empty_string)).is_none());
     }
 }

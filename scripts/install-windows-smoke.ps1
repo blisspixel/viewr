@@ -229,6 +229,20 @@ try {
     )
 
     $env:LOCALAPPDATA = $localAppData
+    $programsRootRejected = $false
+    try {
+        & $installer -Version $version -InstallDir (Join-Path $localAppData "Programs\") -NoPath -NoShortcut
+    }
+    catch {
+        if ($_.Exception.Message -notlike "*subdirectory inside*") {
+            throw
+        }
+        $programsRootRejected = $true
+    }
+    if (-not $programsRootRejected) {
+        throw "installer accepted Programs root with trailing backslash as InstallDir"
+    }
+
     & $installer -Version $version -InstallDir $installDir
     $firstMarker = Join-Path $installDir ".viewr-install.json"
     if (-not (Test-Path -LiteralPath $firstMarker -PathType Leaf)) {

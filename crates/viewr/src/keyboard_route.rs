@@ -333,7 +333,13 @@ pub(crate) fn mosaic_key_reaches_app(key: &Key) -> bool {
                 | NamedKey::PageDown
         )
     ) || is_trash_shortcut_key(key)
-        || matches!(key, Key::Character(character) if character.eq_ignore_ascii_case("u") || character.eq_ignore_ascii_case("c"))
+        || matches!(
+            key,
+            Key::Character(character)
+                if character.eq_ignore_ascii_case("u")
+                    || character.eq_ignore_ascii_case("c")
+                    || character.eq_ignore_ascii_case("g")
+        )
 }
 
 /// Keys two-up compare must receive even when a pane holds AccessKit focus.
@@ -346,6 +352,8 @@ pub(crate) fn compare_key_reaches_app(key: &Key) -> bool {
                 | NamedKey::Enter
                 | NamedKey::ArrowLeft
                 | NamedKey::ArrowRight
+                | NamedKey::PageUp
+                | NamedKey::PageDown
                 | NamedKey::Home
                 | NamedKey::End
                 | NamedKey::Space
@@ -360,6 +368,7 @@ pub(crate) fn compare_key_reaches_app(key: &Key) -> bool {
                     "+" | "=" | "-" | "_" | "0" | "1" | "2" | "3" | "4" | "5"
                 ) || character.eq_ignore_ascii_case("u")
                     || character.eq_ignore_ascii_case("c")
+                    || character.eq_ignore_ascii_case("j")
         )
 }
 
@@ -679,12 +688,16 @@ mod tests {
         assert!(mosaic_key_reaches_app(&Key::Named(NamedKey::Enter)));
         assert!(mosaic_key_reaches_app(&Key::Character("u".into())));
         assert!(mosaic_key_reaches_app(&Key::Character("C".into())));
+        assert!(mosaic_key_reaches_app(&Key::Character("G".into())));
         assert!(!mosaic_key_reaches_app(&Key::Character("r".into())));
         assert!(compare_key_reaches_app(&Key::Named(NamedKey::Tab)));
         assert!(compare_key_reaches_app(&Key::Named(NamedKey::Enter)));
+        assert!(compare_key_reaches_app(&Key::Named(NamedKey::PageUp)));
+        assert!(compare_key_reaches_app(&Key::Named(NamedKey::PageDown)));
         assert!(compare_key_reaches_app(&Key::Character("1".into())));
         assert!(compare_key_reaches_app(&Key::Character("+".into())));
         assert!(compare_key_reaches_app(&Key::Character("C".into())));
+        assert!(compare_key_reaches_app(&Key::Character("j".into())));
         assert!(!compare_key_reaches_app(&Key::Character("r".into())));
     }
 

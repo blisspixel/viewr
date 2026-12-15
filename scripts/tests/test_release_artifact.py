@@ -1354,6 +1354,23 @@ class ReleaseArtifactTests(unittest.TestCase):
                 f"v{TEST_WORKSPACE_VERSION}", "blisspixel/viewr"
             )
 
+    def test_build_rejects_dangling_symlink_at_release_output_path(self) -> None:
+        output_dir = self.repository / "target" / "release-artifacts"
+        output_dir.mkdir(parents=True, exist_ok=True)
+        target = "x86_64-pc-windows-msvc"
+        archive_path = output_dir / f"viewr-{TEST_WORKSPACE_VERSION}-{target}.zip"
+        missing_target = self.repository / "does-not-exist.zip"
+        try:
+            archive_path.symlink_to(missing_target)
+        except (NotImplementedError, OSError) as error:
+            self.skipTest(f"file symlinks are unavailable: {error}")
+        self.addCleanup(lambda: archive_path.unlink(missing_ok=True))
+
+        with self.assertRaisesRegex(
+            release_artifact.ReleaseError, "link or reparse point"
+        ):
+            self.build(target)
+
 
 if __name__ == "__main__":
     unittest.main()

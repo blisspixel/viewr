@@ -79,14 +79,14 @@ if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
     Stop-Install "LOCALAPPDATA is not available"
 }
 
-$InstallDir = [IO.Path]::GetFullPath($InstallDir)
-$localPrograms = [IO.Path]::GetFullPath("$env:LOCALAPPDATA\Programs")
+$InstallDir = [IO.Path]::GetFullPath($InstallDir).TrimEnd('\', '/')
+$localPrograms = [IO.Path]::GetFullPath("$env:LOCALAPPDATA\Programs").TrimEnd('\', '/')
 if (-not $InstallDir.StartsWith($localPrograms + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
-    Stop-Install "InstallDir must be inside the current user's LocalAppData Programs directory"
+    Stop-Install "InstallDir must be a subdirectory inside the current user's LocalAppData Programs directory"
 }
 
 function Test-OwnedViewrDirectory([string]$Directory) {
-    $item = Get-Item -LiteralPath $Directory
+    $item = Get-Item -LiteralPath $Directory -Force
     if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         Stop-Install "refusing to remove an installation that is not a regular directory"
     }
@@ -110,7 +110,7 @@ function Test-OwnedViewrDirectory([string]$Directory) {
             Stop-Install "refusing to remove an installation not owned by the viewr installer"
         }
         foreach ($legacyName in @("viewr.exe", "viewr-decode.exe")) {
-            if ((Get-Item -LiteralPath (Join-Path $Directory $legacyName)).Attributes -band
+            if ((Get-Item -LiteralPath (Join-Path $Directory $legacyName) -Force).Attributes -band
                 [IO.FileAttributes]::ReparsePoint) {
                 Stop-Install "legacy installation contains a linked executable"
             }
@@ -118,7 +118,7 @@ function Test-OwnedViewrDirectory([string]$Directory) {
         $allowedNames = @("viewr.exe", "viewr-decode.exe")
     }
     else {
-        $markerItem = Get-Item -LiteralPath $marker
+        $markerItem = Get-Item -LiteralPath $marker -Force
         if ($markerItem.Attributes -band [IO.FileAttributes]::ReparsePoint) {
             Stop-Install "existing installer ownership marker is not a regular file"
         }
@@ -215,7 +215,7 @@ if ($Uninstall) {
         }
         $shortcutPath = Join-Path $programs "viewr.lnk"
         if (Test-Path -LiteralPath $shortcutPath -PathType Leaf) {
-            $shortcutItem = Get-Item -LiteralPath $shortcutPath
+            $shortcutItem = Get-Item -LiteralPath $shortcutPath -Force
             if ($shortcutItem.Attributes -band [IO.FileAttributes]::ReparsePoint) {
                 Stop-Install "refusing to inspect a reparse-point Start menu shortcut"
             }
@@ -271,7 +271,7 @@ if ($usingLocalRelease) {
     if (-not (Test-Path -LiteralPath $localRoot -PathType Container)) {
         Stop-Install "LocalRelease is not an existing directory"
     }
-    $localItem = Get-Item -LiteralPath $localRoot
+    $localItem = Get-Item -LiteralPath $localRoot -Force
     if ($localItem.Attributes -band [IO.FileAttributes]::ReparsePoint) {
         Stop-Install "LocalRelease must be a regular directory"
     }
@@ -341,7 +341,7 @@ try {
         $localChecksum = Join-Path $localRoot $checksumName
         foreach ($required in @($localArchive, $localChecksum)) {
             if (-not (Test-Path -LiteralPath $required -PathType Leaf) -or
-                ((Get-Item -LiteralPath $required).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                ((Get-Item -LiteralPath $required -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
                 Stop-Install "local release is missing a regular file: $required"
             }
         }
@@ -372,6 +372,8 @@ try {
     $archive = [IO.Compression.ZipFile]::OpenRead($archivePath)
     try {
         $entries = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $maxUncompressedBytes = [int64]268435456
+        $totalUncompressedBytes = [int64]0
         foreach ($entry in $archive.Entries) {
             $name = $entry.FullName
             if (-not $entries.Add($name)) {
@@ -384,11 +386,20 @@ try {
                 ""
             }
             $archiveSegments = @($relativeArchivePath.Split('/'))
+            $unixMode = (($entry.ExternalAttributes -shr 16) -band 0xF000)
             if ([string]::IsNullOrWhiteSpace($entry.Name) -or
                 [string]::IsNullOrWhiteSpace($relativeArchivePath) -or
                 $name.Contains("\") -or $name.Contains(":") -or
+                $unixMode -eq 0xA000 -or
                 @($archiveSegments | Where-Object { $_ -in @("", ".", "..") }).Count -ne 0) {
                 Stop-Install "release archive contains an unsafe path"
+            }
+            if ($entry.Length -lt 0) {
+                Stop-Install "release archive contains an entry with an invalid size"
+            }
+            $totalUncompressedBytes += [int64]$entry.Length
+            if ($totalUncompressedBytes -gt $maxUncompressedBytes) {
+                Stop-Install "release archive exceeds uncompressed size limits"
             }
         }
     }
@@ -411,7 +422,7 @@ try {
     )) {
         $requiredPath = Join-Path $sourceRoot $required
         if (-not (Test-Path -LiteralPath $requiredPath -PathType Leaf) -or
-            ((Get-Item -LiteralPath $requiredPath).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            ((Get-Item -LiteralPath $requiredPath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
             Stop-Install "release archive is missing a required regular file: $required"
         }
     }
@@ -452,7 +463,7 @@ try {
         if (-not (Test-Path -LiteralPath $payload -PathType Leaf)) {
             Stop-Install "release manifest names a missing file"
         }
-        $payloadItem = Get-Item -LiteralPath $payload
+        $payloadItem = Get-Item -LiteralPath $payload -Force
         if (($payloadItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
             $payloadItem.Length -ne [int64]$record.size -or
             (Get-Sha256 $payload) -cne [string]$record.sha256) {
@@ -466,7 +477,7 @@ try {
     $installParent = Split-Path -Parent $InstallDir
     [IO.Directory]::CreateDirectory($installParent) | Out-Null
     if (Test-Path -LiteralPath $InstallDir) {
-        $existing = Get-Item -LiteralPath $InstallDir
+        $existing = Get-Item -LiteralPath $InstallDir -Force
         if (-not $existing.PSIsContainer -or ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
             Stop-Install "existing install path is not a regular directory"
         }
@@ -480,14 +491,14 @@ try {
                 Stop-Install "refusing to replace an installation not owned by the viewr installer"
             }
             foreach ($legacyName in @("viewr.exe", "viewr-decode.exe")) {
-                if ((Get-Item -LiteralPath (Join-Path $InstallDir $legacyName)).Attributes -band
+                if ((Get-Item -LiteralPath (Join-Path $InstallDir $legacyName) -Force).Attributes -band
                     [IO.FileAttributes]::ReparsePoint) {
                     Stop-Install "legacy installation contains a linked executable"
                 }
             }
         }
         else {
-            $markerItem = Get-Item -LiteralPath $marker
+            $markerItem = Get-Item -LiteralPath $marker -Force
             if ($markerItem.Attributes -band [IO.FileAttributes]::ReparsePoint) {
                 Stop-Install "existing installer ownership marker is not a regular file"
             }
@@ -657,7 +668,7 @@ try {
     }
     Write-Host "Installed $installedVersion in $InstallDir"
     Write-Host "Run viewr from PowerShell or the Start menu."
-    Write-Host "Updates are explicit: run this installer again. viewr performs no background checks."
+    Write-Host "Updates are explicit: run viewr update (or rerun this installer). viewr performs no background checks."
 }
 finally {
     if (Test-Path -LiteralPath $temporary) {

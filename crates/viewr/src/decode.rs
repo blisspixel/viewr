@@ -44,6 +44,10 @@ const MAX_PNG_ICC_CHUNK_BYTES: usize = MAX_ICC_PROFILE_BYTES + 64 * 1024;
 // for that interoperable representation while bounding all retained text.
 const MAX_PNG_TEXT_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_CONTAINER_CHUNKS: usize = 4096;
+const MAX_PNG_DATA_CHUNKS: usize = 65_536;
+const MAX_JPEG_COMMENT_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_JPEG_METADATA_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_TEXT_HEADER_BYTES: usize = 64 * 1024;
 const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const JXL_CODESTREAM_SIGNATURE: &[u8] = b"\xff\x0a";
 const JXL_CONTAINER_SIGNATURE: &[u8] = b"\0\0\0\x0cJXL \r\n\x87\n";
@@ -1066,6 +1070,20 @@ impl DecodedImage {
                 .rewind()
                 .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
             reader = image::ImageReader::with_format(inner, image::ImageFormat::OpenExr);
+        } else if reader.format() == Some(image::ImageFormat::Hdr) {
+            let mut inner = reader.into_inner();
+            validate_hdr_header(&mut inner)?;
+            inner
+                .rewind()
+                .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
+            reader = image::ImageReader::with_format(inner, image::ImageFormat::Hdr);
+        } else if reader.format() == Some(image::ImageFormat::Pnm) {
+            let mut inner = reader.into_inner();
+            validate_pnm_header(&mut inner)?;
+            inner
+                .rewind()
+                .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
+            reader = image::ImageReader::with_format(inner, image::ImageFormat::Pnm);
         }
 
         reader.limits(decode_limits());
@@ -1110,7 +1128,14 @@ impl DecodedImage {
             .read(std::io::Cursor::new(codestream))
             .map_err(|e| Error::Decode(format!("failed to init JXL decoder: {e}")))?;
         validate_dimensions(image.width(), image.height())?;
-        if image.pixel_format().has_black() {
+        if image.pixel_format().has_black()
+            || (image.pixel_format().is_grayscale()
+                && (image.image_header().metadata.xyb_encoded
+                    || matches!(
+                        image.image_header().metadata.colour_encoding,
+                        jxl_color::ColourEncoding::Enum(_)
+                    )))
+        {
             image.request_color_encoding(jxl_oxide::EnumColourEncoding::srgb(
                 jxl_oxide::RenderingIntent::Relative,
             ));
@@ -1575,6 +1600,9 @@ pub(crate) fn enforce_embedded_metadata_limits(mut reader: impl Read + Seek) -> 
     if signature_len >= 12 && &signature[..4] == b"RIFF" && &signature[8..12] == b"WEBP" {
         return enforce_webp_icc_limit(&mut reader);
     }
+    if signature_len >= 2 && signature[..2] == [0xff, 0xd8] {
+        return enforce_jpeg_metadata_limit(&mut reader);
+    }
     Ok(())
 }
 
@@ -1587,13 +1615,30 @@ fn enforce_png_icc_limit(reader: &mut (impl Read + Seek)) -> Result<(), Error> {
     let mut saw_icc = false;
     let mut saw_exif = false;
     let mut text_bytes = 0_u64;
-    for _ in 0..MAX_CONTAINER_CHUNKS {
+    let mut metadata_chunks = 0_usize;
+    let mut data_chunks = 0_usize;
+    loop {
         let mut header = [0_u8; 8];
         if reader.read_exact(&mut header).is_err() {
             return Ok(());
         }
         let length = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
         let kind = [header[4], header[5], header[6], header[7]];
+        if matches!(&kind, b"IDAT" | b"fdAT") {
+            data_chunks = data_chunks.saturating_add(1);
+            if data_chunks > MAX_PNG_DATA_CHUNKS {
+                return Err(Error::Decode(
+                    "PNG contains too many image data chunks".into(),
+                ));
+            }
+        } else {
+            metadata_chunks = metadata_chunks.saturating_add(1);
+            if metadata_chunks > MAX_CONTAINER_CHUNKS {
+                return Err(Error::Decode(
+                    "PNG contains too many chunks before image data".into(),
+                ));
+            }
+        }
         if matches!(&kind, b"tEXt" | b"zTXt" | b"iTXt") {
             text_bytes = text_bytes
                 .checked_add(u64::from(length))
@@ -1652,8 +1697,105 @@ fn enforce_png_icc_limit(reader: &mut (impl Read + Seek)) -> Result<(), Error> {
             return Ok(());
         }
     }
+}
+
+fn enforce_jpeg_metadata_limit(reader: &mut (impl Read + Seek)) -> Result<(), Error> {
+    let mut soi = [0_u8; 2];
+    if reader.read_exact(&mut soi).is_err() || soi != [0xff, 0xd8] {
+        return Ok(());
+    }
+
+    let mut icc_bytes = 0_u64;
+    let mut exif_bytes = 0_u64;
+    let mut comment_bytes = 0_u64;
+    let mut total_metadata_bytes = 0_u64;
+    let max_icc = u64::try_from(MAX_ICC_PROFILE_BYTES).unwrap_or(u64::MAX);
+
+    for _ in 0..MAX_CONTAINER_CHUNKS {
+        let mut byte = [0_u8; 1];
+        if reader.read_exact(&mut byte).is_err() || byte[0] != 0xff {
+            return Ok(());
+        }
+        let marker = loop {
+            if reader.read_exact(&mut byte).is_err() {
+                return Ok(());
+            }
+            if byte[0] != 0xff {
+                break byte[0];
+            }
+        };
+        if matches!(marker, 0xda | 0xd9) {
+            return Ok(());
+        }
+        if matches!(marker, 0x00 | 0x01 | 0xd0..=0xd8) {
+            continue;
+        }
+        let mut len_buf = [0_u8; 2];
+        if reader.read_exact(&mut len_buf).is_err() {
+            return Ok(());
+        }
+        let length = u16::from_be_bytes(len_buf);
+        if length < 2 {
+            return Ok(());
+        }
+        let payload_len = u64::from(length - 2);
+        let mut consumed = 0_u64;
+
+        if matches!(marker, 0xe0..=0xef | 0xfe) {
+            total_metadata_bytes = total_metadata_bytes.saturating_add(payload_len);
+            if total_metadata_bytes > MAX_JPEG_METADATA_BYTES {
+                return Err(Error::Decode(
+                    "JPEG embedded metadata exceeds safety limit".into(),
+                ));
+            }
+        }
+        if marker == 0xfe {
+            comment_bytes = comment_bytes.saturating_add(payload_len);
+            if comment_bytes > MAX_JPEG_COMMENT_BYTES {
+                return Err(Error::Decode(
+                    "JPEG comment metadata exceeds safety limit".into(),
+                ));
+            }
+        } else if marker == 0xe1 && payload_len >= 6 {
+            let mut prefix = [0_u8; 6];
+            if reader.read_exact(&mut prefix).is_err() {
+                return Ok(());
+            }
+            consumed = 6;
+            if &prefix == b"Exif\0\0" {
+                exif_bytes = exif_bytes.saturating_add(payload_len - 6);
+                if exif_bytes > crate::image_info::MAX_EXIF_BYTES {
+                    return Err(Error::Decode(
+                        "JPEG EXIF payload exceeds safety limit".into(),
+                    ));
+                }
+            }
+        } else if marker == 0xe2 && payload_len >= 14 {
+            let mut prefix = [0_u8; 12];
+            if reader.read_exact(&mut prefix).is_err() {
+                return Ok(());
+            }
+            consumed = 12;
+            if &prefix == b"ICC_PROFILE\0" {
+                icc_bytes = icc_bytes.saturating_add(payload_len - 14);
+                if icc_bytes > max_icc {
+                    return Err(Error::Decode(
+                        "JPEG ICC profile exceeds safety limit".into(),
+                    ));
+                }
+            }
+        }
+
+        let remaining = payload_len.saturating_sub(consumed);
+        let Ok(offset) = i64::try_from(remaining) else {
+            return Ok(());
+        };
+        if reader.seek(SeekFrom::Current(offset)).is_err() {
+            return Ok(());
+        }
+    }
     Err(Error::Decode(
-        "PNG contains too many chunks before image data".into(),
+        "JPEG contains too many header segments".into(),
     ))
 }
 
@@ -1718,11 +1860,145 @@ fn enforce_webp_icc_limit(reader: &mut (impl Read + Seek)) -> Result<(), Error> 
         if next > file_len {
             return Ok(());
         }
+        if kind == b"ANMF" {
+            validate_webp_anmf_chunk(reader, length)?;
+        }
         reader
             .seek(std::io::SeekFrom::Start(next))
             .map_err(|error| Error::Decode(format!("could not inspect WebP metadata: {error}")))?;
     }
     Err(Error::Decode("WebP contains too many chunks".into()))
+}
+
+/// Validate animated WebP `ANMF` sub-chunks before handing them to `image-webp`.
+///
+/// In particular, `image-webp`'s `ALPH + VP8 ` path does not verify that the
+/// sub-chunk following `ALPH` is `VP8 ` or that the decoded VP8 frame matches
+/// the `ANMF` header dimensions, which can panic on out-of-bounds indexing.
+fn validate_webp_anmf_chunk(reader: &mut (impl Read + Seek), anmf_len: u64) -> Result<(), Error> {
+    if anmf_len < 24 {
+        return Ok(());
+    }
+    let mut frame_header = [0_u8; 16];
+    if reader.read_exact(&mut frame_header).is_err() {
+        return Ok(());
+    }
+    let frame_width =
+        u32::from_le_bytes([frame_header[6], frame_header[7], frame_header[8], 0]) + 1;
+    let frame_height =
+        u32::from_le_bytes([frame_header[9], frame_header[10], frame_header[11], 0]) + 1;
+    validate_dimensions(frame_width, frame_height)?;
+
+    let remaining = anmf_len - 16;
+    let mut sub_header = [0_u8; 8];
+    if reader.read_exact(&mut sub_header).is_err() {
+        return Ok(());
+    }
+    let sub_kind = [sub_header[0], sub_header[1], sub_header[2], sub_header[3]];
+    let sub_len = u64::from(u32::from_le_bytes([
+        sub_header[4],
+        sub_header[5],
+        sub_header[6],
+        sub_header[7],
+    ]));
+    let Some(sub_padded) = sub_len.checked_add(sub_len % 2) else {
+        return Err(Error::Decode(
+            "WebP animation frame length overflowed".into(),
+        ));
+    };
+    if sub_len.saturating_add(8) > remaining {
+        return Ok(());
+    }
+
+    match &sub_kind {
+        b"VP8 " => validate_webp_vp8_dimensions(reader, sub_len, frame_width, frame_height),
+        b"VP8L" => validate_webp_vp8l_dimensions(reader, sub_len, frame_width, frame_height),
+        b"ALPH" => {
+            if sub_padded.saturating_add(16) > remaining {
+                return Ok(());
+            }
+            let Ok(skip) = i64::try_from(sub_padded) else {
+                return Err(Error::Decode("WebP alpha chunk length overflowed".into()));
+            };
+            if reader.seek(SeekFrom::Current(skip)).is_err() {
+                return Ok(());
+            }
+            let mut next_header = [0_u8; 8];
+            if reader.read_exact(&mut next_header).is_err() {
+                return Ok(());
+            }
+            let next_kind = [
+                next_header[0],
+                next_header[1],
+                next_header[2],
+                next_header[3],
+            ];
+            let next_len = u64::from(u32::from_le_bytes([
+                next_header[4],
+                next_header[5],
+                next_header[6],
+                next_header[7],
+            ]));
+            if &next_kind != b"VP8 " {
+                return Err(Error::Decode(
+                    "WebP animation alpha chunk must be followed by a VP8 frame".into(),
+                ));
+            }
+            validate_webp_vp8_dimensions(reader, next_len, frame_width, frame_height)
+        }
+        _ => Ok(()),
+    }
+}
+
+fn validate_webp_vp8_dimensions(
+    reader: &mut impl Read,
+    chunk_len: u64,
+    expected_width: u32,
+    expected_height: u32,
+) -> Result<(), Error> {
+    if chunk_len < 10 {
+        return Ok(());
+    }
+    let mut hdr = [0_u8; 10];
+    if reader.read_exact(&mut hdr).is_err() {
+        return Ok(());
+    }
+    if (hdr[0] & 1) == 0 && hdr[3..6] == [0x9d, 0x01, 0x2a] {
+        let width = u32::from(u16::from_le_bytes([hdr[6], hdr[7]]) & 0x3fff);
+        let height = u32::from(u16::from_le_bytes([hdr[8], hdr[9]]) & 0x3fff);
+        if width != expected_width || height != expected_height {
+            return Err(Error::Decode(
+                "WebP animation frame dimensions do not match VP8 bitstream".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_webp_vp8l_dimensions(
+    reader: &mut impl Read,
+    chunk_len: u64,
+    expected_width: u32,
+    expected_height: u32,
+) -> Result<(), Error> {
+    if chunk_len < 5 {
+        return Ok(());
+    }
+    let mut hdr = [0_u8; 5];
+    if reader.read_exact(&mut hdr).is_err() {
+        return Ok(());
+    }
+    if hdr[0] == 0x2f {
+        let bits = u32::from_le_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]);
+        let width = (bits & 0x3fff) + 1;
+        let height = ((bits >> 14) & 0x3fff) + 1;
+        if width != expected_width || height != expected_height {
+            return Err(Error::Decode(
+                "WebP animation frame dimensions do not match VP8L bitstream".into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn validate_compressed_png_icc(payload: &[u8]) -> Result<(), Error> {
@@ -2035,10 +2311,11 @@ fn jxl_render_to_dynamic(
     })
 }
 
-/// Validate `OpenEXR` `dataWindow`, `channels`, and `tiles` attributes before
-/// `image::codecs::openexr` parses or decompresses chunks. `OpenExrDecoder`
-/// reports only `displayWindow` in `dimensions()`, so an oversized `dataWindow`
-/// would otherwise bypass `decode_limits()`.
+/// Validate `OpenEXR` `dataWindow`, `channels`, `compression`, and `tiles`
+/// attributes before `image::codecs::openexr` parses or decompresses chunks.
+/// `OpenExrDecoder` reports only `displayWindow` in `dimensions()`, so an
+/// oversized `dataWindow`, deep data, DWA/DWAB compression, or `RipMap` /
+/// multi-part chunk explosion would otherwise bypass `decode_limits()`.
 fn validate_openexr_header(reader: &mut (impl Read + Seek)) -> Result<(), Error> {
     let mut header_bytes = Vec::new();
     reader
@@ -2054,9 +2331,16 @@ fn validate_openexr_header(reader: &mut (impl Read + Seek)) -> Result<(), Error>
         header_bytes[6],
         header_bytes[7],
     ]);
+    if (version_field & 0x0800) != 0 {
+        return Err(Error::Decode(
+            "OpenEXR deep data images are not supported".into(),
+        ));
+    }
     let is_multipart = (version_field & 0x1000) != 0;
     let max_parts = if is_multipart { MAX_EXR_PARTS } else { 1 };
     let mut offset = 8usize;
+    let mut total_chunks = 0_u64;
+    let mut total_layer_bytes = 0_u64;
 
     for part in 0..max_parts {
         if is_multipart && header_bytes.get(offset) == Some(&0) {
@@ -2065,7 +2349,25 @@ fn validate_openexr_header(reader: &mut (impl Read + Seek)) -> Result<(), Error>
             }
             return Ok(());
         }
-        offset = validate_openexr_part_header(&header_bytes, offset)?;
+        let (next_offset, part_chunks, part_layer_bytes) =
+            validate_openexr_part_header(&header_bytes, offset)?;
+        total_chunks = total_chunks
+            .checked_add(part_chunks)
+            .ok_or_else(|| Error::Decode("OpenEXR chunk count overflowed".into()))?;
+        if total_chunks > MAX_EXR_CHUNKS {
+            return Err(Error::Decode(
+                "OpenEXR total chunk count exceeds safety limits".into(),
+            ));
+        }
+        total_layer_bytes = total_layer_bytes
+            .checked_add(part_layer_bytes)
+            .ok_or_else(|| Error::Decode("OpenEXR layer size overflowed".into()))?;
+        if total_layer_bytes > viewr_protocol::MAX_RGBA_BYTES.saturating_mul(4) {
+            return Err(Error::Decode(
+                "OpenEXR total pixel allocation exceeds safety limits".into(),
+            ));
+        }
+        offset = next_offset;
     }
     if is_multipart && header_bytes.get(offset) != Some(&0) {
         return Err(Error::Decode(
@@ -2073,6 +2375,104 @@ fn validate_openexr_header(reader: &mut (impl Read + Seek)) -> Result<(), Error>
         ));
     }
     Ok(())
+}
+
+#[derive(Clone, Copy)]
+struct ExrTileDesc {
+    width: u64,
+    height: u64,
+    level_mode: u8,
+    rounding_mode: u8,
+}
+
+fn exr_scanlines_per_block(compression: Option<u8>) -> Result<u64, Error> {
+    match compression {
+        Some(0..=2) => Ok(1),
+        Some(3 | 5) => Ok(16),
+        Some(4 | 6 | 7) | None => Ok(32),
+        Some(8 | 9) => Err(Error::Decode(
+            "OpenEXR DWA/DWAB compression is not supported".into(),
+        )),
+        Some(_) => Err(Error::Decode(
+            "OpenEXR compression mode is not supported".into(),
+        )),
+    }
+}
+
+fn exr_next_level_dim(size: u64, rounding_mode: u8) -> u64 {
+    if rounding_mode == 1 {
+        size.div_ceil(2).max(1)
+    } else {
+        (size / 2).max(1)
+    }
+}
+
+fn exr_axis_tile_sum(mut size: u64, tile: u64, rounding_mode: u8) -> Result<u64, Error> {
+    let mut sum = 0_u64;
+    for _ in 0..32 {
+        sum = sum
+            .checked_add(size.div_ceil(tile))
+            .ok_or_else(|| Error::Decode("OpenEXR chunk count overflowed".into()))?;
+        if size <= 1 {
+            return Ok(sum);
+        }
+        size = exr_next_level_dim(size, rounding_mode);
+    }
+    Err(Error::Decode("OpenEXR level count overflowed".into()))
+}
+
+fn exr_tile_chunk_count(width: u64, height: u64, tiles: ExrTileDesc) -> Result<u64, Error> {
+    if tiles.width == 0 || tiles.height == 0 {
+        return Err(Error::Decode(
+            "OpenEXR tile dimensions must be non-zero".into(),
+        ));
+    }
+    if tiles.rounding_mode > 1 {
+        return Err(Error::Decode(
+            "OpenEXR tile rounding mode is invalid".into(),
+        ));
+    }
+    match tiles.level_mode {
+        0 => width
+            .div_ceil(tiles.width)
+            .checked_mul(height.div_ceil(tiles.height))
+            .ok_or_else(|| Error::Decode("OpenEXR chunk count overflowed".into())),
+        1 => {
+            let mut lw = width;
+            let mut lh = height;
+            let mut chunks = 0_u64;
+            for _ in 0..32 {
+                let level_chunks = lw
+                    .div_ceil(tiles.width)
+                    .checked_mul(lh.div_ceil(tiles.height))
+                    .ok_or_else(|| Error::Decode("OpenEXR chunk count overflowed".into()))?;
+                chunks = chunks
+                    .checked_add(level_chunks)
+                    .ok_or_else(|| Error::Decode("OpenEXR chunk count overflowed".into()))?;
+                if chunks > MAX_EXR_CHUNKS {
+                    return Err(Error::Decode(
+                        "OpenEXR tile chunk count exceeds safety limits".into(),
+                    ));
+                }
+                if lw <= 1 && lh <= 1 {
+                    return Ok(chunks);
+                }
+                lw = exr_next_level_dim(lw, tiles.rounding_mode);
+                lh = exr_next_level_dim(lh, tiles.rounding_mode);
+            }
+            Err(Error::Decode(
+                "OpenEXR mipmap level count overflowed".into(),
+            ))
+        }
+        2 => {
+            let x_sum = exr_axis_tile_sum(width, tiles.width, tiles.rounding_mode)?;
+            let y_sum = exr_axis_tile_sum(height, tiles.height, tiles.rounding_mode)?;
+            x_sum
+                .checked_mul(y_sum)
+                .ok_or_else(|| Error::Decode("OpenEXR chunk count overflowed".into()))
+        }
+        _ => Err(Error::Decode("OpenEXR tile level mode is invalid".into())),
+    }
 }
 
 fn read_cstr_end(bytes: &[u8], start: usize, max_len: usize) -> Option<usize> {
@@ -2146,11 +2546,13 @@ fn parse_openexr_channels_bpp(value: &[u8]) -> Result<u64, Error> {
 
 fn check_openexr_part_limits(
     data_window: Option<(u64, u64)>,
-    tile_size: Option<(u64, u64)>,
+    tile_desc: Option<ExrTileDesc>,
     channel_bytes_per_pixel: Option<u64>,
-) -> Result<(), Error> {
+    compression: Option<u8>,
+) -> Result<(u64, u64), Error> {
     let (width, height) =
         data_window.ok_or_else(|| Error::Decode("OpenEXR header is missing dataWindow".into()))?;
+    let scanlines_per_block = exr_scanlines_per_block(compression)?;
     let pixels = width
         .checked_mul(height)
         .ok_or_else(|| Error::Decode("OpenEXR dataWindow overflowed".into()))?;
@@ -2164,7 +2566,7 @@ fn check_openexr_part_limits(
     }
     let bpp = channel_bytes_per_pixel.unwrap_or(16).max(4);
     let max_scanline_block = width
-        .checked_mul(16)
+        .checked_mul(scanlines_per_block)
         .and_then(|px| px.checked_mul(bpp))
         .ok_or_else(|| Error::Decode("OpenEXR block size overflowed".into()))?;
     let max_layer_bytes = pixels
@@ -2177,29 +2579,27 @@ fn check_openexr_part_limits(
             "OpenEXR pixel allocation exceeds safety limits".into(),
         ));
     }
-    if let Some((tw, th)) = tile_size {
-        if tw == 0 || th == 0 {
-            return Err(Error::Decode(
-                "OpenEXR tile dimensions must be non-zero".into(),
-            ));
-        }
-        let chunks = width
-            .div_ceil(tw)
-            .checked_mul(height.div_ceil(th))
-            .ok_or_else(|| Error::Decode("OpenEXR chunk count overflowed".into()))?;
-        if chunks > MAX_EXR_CHUNKS {
-            return Err(Error::Decode(
-                "OpenEXR tile chunk count exceeds safety limits".into(),
-            ));
-        }
+    let chunks = if let Some(tiles) = tile_desc {
+        exr_tile_chunk_count(width, height, tiles)?
+    } else {
+        height.div_ceil(scanlines_per_block)
+    };
+    if chunks > MAX_EXR_CHUNKS {
+        return Err(Error::Decode(
+            "OpenEXR tile chunk count exceeds safety limits".into(),
+        ));
     }
-    Ok(())
+    Ok((chunks, max_layer_bytes))
 }
 
-fn validate_openexr_part_header(bytes: &[u8], mut offset: usize) -> Result<usize, Error> {
+fn validate_openexr_part_header(
+    bytes: &[u8],
+    mut offset: usize,
+) -> Result<(usize, u64, u64), Error> {
     let mut data_window: Option<(u64, u64)> = None;
-    let mut tile_size: Option<(u64, u64)> = None;
+    let mut tile_desc: Option<ExrTileDesc> = None;
     let mut channel_bytes_per_pixel: Option<u64> = None;
+    let mut compression: Option<u8> = None;
 
     for _ in 0..MAX_EXR_ATTRIBUTES_PER_PART {
         let Some(&first) = bytes.get(offset) else {
@@ -2208,8 +2608,13 @@ fn validate_openexr_part_header(bytes: &[u8], mut offset: usize) -> Result<usize
             ));
         };
         if first == 0 {
-            check_openexr_part_limits(data_window, tile_size, channel_bytes_per_pixel)?;
-            return Ok(offset + 1);
+            let (chunks, layer_bytes) = check_openexr_part_limits(
+                data_window,
+                tile_desc,
+                channel_bytes_per_pixel,
+                compression,
+            )?;
+            return Ok((offset + 1, chunks, layer_bytes));
         }
 
         let name_end = read_cstr_end(bytes, offset, 256)
@@ -2240,9 +2645,16 @@ fn validate_openexr_part_header(bytes: &[u8], mut offset: usize) -> Result<usize
         } else if name == b"tiles" && attr_type == b"tiledesc" && value.len() == 9 {
             let tw = u64::from(u32::from_le_bytes([value[0], value[1], value[2], value[3]]));
             let th = u64::from(u32::from_le_bytes([value[4], value[5], value[6], value[7]]));
-            tile_size = Some((tw, th));
+            tile_desc = Some(ExrTileDesc {
+                width: tw,
+                height: th,
+                level_mode: value[8] & 0x0f,
+                rounding_mode: value[8] >> 4,
+            });
         } else if name == b"channels" && attr_type == b"chlist" {
             channel_bytes_per_pixel = Some(parse_openexr_channels_bpp(value)?);
+        } else if name == b"compression" && attr_type == b"compression" && value.len() == 1 {
+            compression = Some(value[0]);
         }
 
         offset = value_end;
@@ -2251,6 +2663,215 @@ fn validate_openexr_part_header(bytes: &[u8], mut offset: usize) -> Result<usize
     Err(Error::Decode(
         "OpenEXR header exceeds attribute safety limit".into(),
     ))
+}
+
+/// Bound Radiance HDR (`#?RADIANCE` / `#?RGBE`) header size and dimensions
+/// before `image::codecs::hdr::HdrDecoder::new` scans header lines.
+fn validate_hdr_header(reader: &mut impl Read) -> Result<(), Error> {
+    let mut buf = Vec::new();
+    let limit = u64::try_from(MAX_TEXT_HEADER_BYTES).unwrap_or(u64::MAX) + 1;
+    reader
+        .take(limit)
+        .read_to_end(&mut buf)
+        .map_err(|error| Error::Decode(format!("could not inspect HDR header: {error}")))?;
+    let hit_cap = buf.len() > MAX_TEXT_HEADER_BYTES;
+
+    let mut pos = 0_usize;
+    let mut saw_blank_line = false;
+    while pos < buf.len() {
+        let Some(rel_nl) = buf[pos..].iter().position(|&b| b == b'\n') else {
+            break;
+        };
+        let line = &buf[pos..pos + rel_nl];
+        let trimmed = line.strip_suffix(b"\r").unwrap_or(line);
+        pos += rel_nl + 1;
+        if trimmed.is_empty() {
+            saw_blank_line = true;
+            break;
+        }
+    }
+    if !saw_blank_line {
+        if hit_cap {
+            return Err(Error::Decode("HDR header exceeds safety limit".into()));
+        }
+        return Ok(());
+    }
+    let Some(rel_nl) = buf[pos..].iter().position(|&b| b == b'\n') else {
+        if hit_cap {
+            return Err(Error::Decode("HDR header exceeds safety limit".into()));
+        }
+        return Ok(());
+    };
+    let res_line = &buf[pos..pos + rel_nl];
+    let res_line = res_line.strip_suffix(b"\r").unwrap_or(res_line);
+    let Ok(res_str) = std::str::from_utf8(res_line) else {
+        return Ok(());
+    };
+    let parts: Vec<&str> = res_str.split_ascii_whitespace().collect();
+    if parts.len() == 4 {
+        let parse_dim = |text: &str| -> Result<u32, Error> {
+            let value = text
+                .parse::<u64>()
+                .map_err(|_| Error::Decode("HDR resolution line is invalid".into()))?;
+            u32::try_from(value)
+                .map_err(|_| Error::Decode("HDR dimensions exceed safety limits".into()))
+        };
+        match (parts[0], parts[2]) {
+            ("-Y" | "+Y", "+X" | "-X") => {
+                let height = parse_dim(parts[1])?;
+                let width = parse_dim(parts[3])?;
+                validate_dimensions(width, height)?;
+            }
+            ("+X" | "-X", "-Y" | "+Y") => {
+                let width = parse_dim(parts[1])?;
+                let height = parse_dim(parts[3])?;
+                validate_dimensions(width, height)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Bound PNM (`P1`-`P6`) and PAM (`P7`) header size and dimensions before
+/// `image::codecs::pnm::PnmDecoder::new` reads header lines.
+fn validate_pnm_header(reader: &mut impl Read) -> Result<(), Error> {
+    let mut buf = Vec::new();
+    let limit = u64::try_from(MAX_TEXT_HEADER_BYTES).unwrap_or(u64::MAX) + 1;
+    reader
+        .take(limit)
+        .read_to_end(&mut buf)
+        .map_err(|error| Error::Decode(format!("could not inspect PNM header: {error}")))?;
+    let hit_cap = buf.len() > MAX_TEXT_HEADER_BYTES;
+    if buf.len() < 3 || buf[0] != b'P' {
+        return Ok(());
+    }
+    if buf[1] == b'7' && buf[2].is_ascii_whitespace() {
+        return validate_pam_header_bytes(&buf, hit_cap);
+    }
+    if matches!(buf[1], b'1'..=b'6') {
+        return validate_classic_pnm_header_bytes(&buf, buf[1], hit_cap);
+    }
+    Ok(())
+}
+
+fn validate_pam_header_bytes(buf: &[u8], hit_cap: bool) -> Result<(), Error> {
+    let mut width: Option<u32> = None;
+    let mut height: Option<u32> = None;
+    let mut saw_endhdr = false;
+    let mut pos = 0_usize;
+    while pos < buf.len() {
+        let Some(rel_nl) = buf[pos..].iter().position(|&b| b == b'\n') else {
+            break;
+        };
+        let line = &buf[pos..pos + rel_nl];
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        pos += rel_nl + 1;
+        let Ok(text) = std::str::from_utf8(line) else {
+            continue;
+        };
+        let trimmed = text.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed == "ENDHDR" {
+            saw_endhdr = true;
+            break;
+        }
+        let mut parts = trimmed.split_ascii_whitespace();
+        match (parts.next(), parts.next()) {
+            (Some("WIDTH"), Some(val)) => {
+                let n = val
+                    .parse::<u64>()
+                    .map_err(|_| Error::Decode("PAM WIDTH is invalid".into()))?;
+                width =
+                    Some(u32::try_from(n).map_err(|_| {
+                        Error::Decode("PAM dimensions exceed safety limits".into())
+                    })?);
+            }
+            (Some("HEIGHT"), Some(val)) => {
+                let n = val
+                    .parse::<u64>()
+                    .map_err(|_| Error::Decode("PAM HEIGHT is invalid".into()))?;
+                height =
+                    Some(u32::try_from(n).map_err(|_| {
+                        Error::Decode("PAM dimensions exceed safety limits".into())
+                    })?);
+            }
+            (Some("DEPTH"), Some(val)) => {
+                let depth = val
+                    .parse::<u64>()
+                    .map_err(|_| Error::Decode("PAM DEPTH is invalid".into()))?;
+                if depth == 0 || depth > 4 {
+                    return Err(Error::Decode("PAM channel depth is not supported".into()));
+                }
+            }
+            _ => {}
+        }
+    }
+    if !saw_endhdr {
+        if hit_cap {
+            return Err(Error::Decode("PAM header exceeds safety limit".into()));
+        }
+        return Ok(());
+    }
+    if let (Some(w), Some(h)) = (width, height) {
+        validate_dimensions(w, h)?;
+    }
+    Ok(())
+}
+
+fn validate_classic_pnm_header_bytes(
+    buf: &[u8],
+    magic_digit: u8,
+    hit_cap: bool,
+) -> Result<(), Error> {
+    let needed_tokens = if matches!(magic_digit, b'1' | b'4') {
+        2
+    } else {
+        3
+    };
+    let mut tokens = Vec::with_capacity(needed_tokens);
+    let mut pos = 2_usize;
+    while pos < buf.len() && tokens.len() < needed_tokens {
+        while pos < buf.len() {
+            if buf[pos].is_ascii_whitespace() {
+                pos += 1;
+            } else if buf[pos] == b'#' {
+                while pos < buf.len() && buf[pos] != b'\n' {
+                    pos += 1;
+                }
+            } else {
+                break;
+            }
+        }
+        if pos >= buf.len() {
+            break;
+        }
+        let start = pos;
+        while pos < buf.len() && !buf[pos].is_ascii_whitespace() && buf[pos] != b'#' {
+            pos += 1;
+        }
+        tokens.push(&buf[start..pos]);
+    }
+    if tokens.len() < needed_tokens {
+        if hit_cap {
+            return Err(Error::Decode("PNM header exceeds safety limit".into()));
+        }
+        return Ok(());
+    }
+    let parse_dim = |raw: &[u8]| -> Result<u32, Error> {
+        let text = std::str::from_utf8(raw)
+            .map_err(|_| Error::Decode("PNM header dimension is invalid".into()))?;
+        let n = text
+            .parse::<u64>()
+            .map_err(|_| Error::Decode("PNM header dimension is invalid".into()))?;
+        u32::try_from(n).map_err(|_| Error::Decode("PNM dimensions exceed safety limits".into()))
+    };
+    let width = parse_dim(tokens[0])?;
+    let height = parse_dim(tokens[1])?;
+    validate_dimensions(width, height)?;
+    Ok(())
 }
 
 fn decode_limits() -> image::Limits {
@@ -2349,7 +2970,8 @@ fn suffix_has_uncovered_eoi(suffix: &[u8]) -> bool {
         {
             found = true;
         }
-        if index + 3 < suffix.len()
+        if index >= cover_end
+            && index + 3 < suffix.len()
             && suffix[index] == 0xFF
             && jpeg_marker_has_length(suffix[index + 1])
         {
@@ -4246,5 +4868,236 @@ mod tests {
             }
             Ok(_) => panic!("truncated ICO unexpectedly decoded"),
         }
+    }
+
+    #[test]
+    fn suffix_has_uncovered_eoi_ignores_marker_bytes_inside_covered_segment() {
+        // A valid COM/APP1 segment whose payload happens to contain 0xFF 0xFE 0xFF 0xFF
+        // must not extend cover_end past the real EOI that follows the segment.
+        let mut suffix = vec![0x11_u8; super::JPEG_EOI_SCAN_WINDOW as usize];
+        let seg_start = suffix.len() - 64;
+        suffix[seg_start] = 0xFF;
+        suffix[seg_start + 1] = 0xE1; // APP1
+        let seg_len = 20_u16; // covers [seg_start .. seg_start + 22)
+        suffix[seg_start + 2..seg_start + 4].copy_from_slice(&seg_len.to_be_bytes());
+        // Embedded fake marker header inside the APP1 payload that would claim
+        // length 0xFFFF and cover the real EOI if inspected while covered.
+        suffix[seg_start + 6] = 0xFF;
+        suffix[seg_start + 7] = 0xFE;
+        suffix[seg_start + 8] = 0xFF;
+        suffix[seg_start + 9] = 0xFF;
+        // Real EOI after the APP1 segment ends.
+        let eoi = suffix.len() - 2;
+        suffix[eoi] = 0xFF;
+        suffix[eoi + 1] = 0xD9;
+        assert!(super::suffix_has_uncovered_eoi(&suffix));
+    }
+
+    #[test]
+    fn png_allows_more_than_4096_idat_chunks_while_bounding_metadata_chunks() {
+        let mut many_idat = PNG_SIGNATURE.to_vec();
+        for _ in 0..(super::MAX_CONTAINER_CHUNKS + 16) {
+            many_idat.extend_from_slice(&0_u32.to_be_bytes());
+            many_idat.extend_from_slice(b"IDAT");
+            many_idat.extend_from_slice(&0_u32.to_be_bytes());
+        }
+        many_idat.extend_from_slice(&0_u32.to_be_bytes());
+        many_idat.extend_from_slice(b"IEND");
+        many_idat.extend_from_slice(&0_u32.to_be_bytes());
+        assert!(super::enforce_embedded_metadata_limits(Cursor::new(many_idat)).is_ok());
+
+        let mut many_text = PNG_SIGNATURE.to_vec();
+        for _ in 0..=(super::MAX_CONTAINER_CHUNKS) {
+            many_text.extend_from_slice(&0_u32.to_be_bytes());
+            many_text.extend_from_slice(b"tEXt");
+            many_text.extend_from_slice(&0_u32.to_be_bytes());
+        }
+        many_text.extend_from_slice(&0_u32.to_be_bytes());
+        many_text.extend_from_slice(b"IEND");
+        many_text.extend_from_slice(&0_u32.to_be_bytes());
+        assert!(super::enforce_embedded_metadata_limits(Cursor::new(many_text)).is_err());
+    }
+
+    #[test]
+    fn jpeg_metadata_preflight_bounds_exif_icc_comments_and_segments() {
+        // Oversized cumulative APP2 ICC_PROFILE segments (> MAX_ICC_PROFILE_BYTES).
+        let mut oversized_icc = vec![0xFF, 0xD8];
+        let payload_len = 60_000_usize;
+        let chunk_payload = payload_len - 14;
+        let count = (MAX_ICC_PROFILE_BYTES / chunk_payload) + 2;
+        for seq in 0..count {
+            oversized_icc.extend_from_slice(&[0xFF, 0xE2]);
+            let seg_len = u16::try_from(payload_len + 2).unwrap();
+            oversized_icc.extend_from_slice(&seg_len.to_be_bytes());
+            oversized_icc.extend_from_slice(b"ICC_PROFILE\0");
+            oversized_icc.push(u8::try_from((seq % 255) + 1).unwrap());
+            oversized_icc.push(255);
+            oversized_icc.resize(oversized_icc.len() + chunk_payload, 0);
+        }
+        oversized_icc.extend_from_slice(&[0xFF, 0xD9]);
+        let err = super::enforce_embedded_metadata_limits(Cursor::new(oversized_icc)).unwrap_err();
+        assert!(err.to_string().contains("JPEG ICC profile"), "{err}");
+
+        // Oversized cumulative COM segments (> 2 MiB).
+        let mut oversized_com = vec![0xFF, 0xD8];
+        for _ in 0..40 {
+            oversized_com.extend_from_slice(&[0xFF, 0xFE]);
+            let seg_len = u16::try_from(60_000 + 2).unwrap();
+            oversized_com.extend_from_slice(&seg_len.to_be_bytes());
+            oversized_com.resize(oversized_com.len() + 60_000, b'A');
+        }
+        oversized_com.extend_from_slice(&[0xFF, 0xD9]);
+        let err = super::enforce_embedded_metadata_limits(Cursor::new(oversized_com)).unwrap_err();
+        assert!(err.to_string().contains("JPEG comment"), "{err}");
+    }
+
+    #[test]
+    fn webp_anmf_preflight_rejects_mismatched_alph_vp8_and_vp8l_dimensions() {
+        let build_webp = |anmf_payload: &[u8]| -> Vec<u8> {
+            let mut webp = Vec::new();
+            webp.extend_from_slice(b"RIFF");
+            let riff_len =
+                u32::try_from(4 + 8 + anmf_payload.len() + (anmf_payload.len() % 2)).unwrap();
+            webp.extend_from_slice(&riff_len.to_le_bytes());
+            webp.extend_from_slice(b"WEBP");
+            webp.extend_from_slice(b"ANMF");
+            webp.extend_from_slice(&u32::try_from(anmf_payload.len()).unwrap().to_le_bytes());
+            webp.extend_from_slice(anmf_payload);
+            if anmf_payload.len() % 2 == 1 {
+                webp.push(0);
+            }
+            webp
+        };
+
+        // ANMF declares 4x4, ALPH followed by VP8 keyframe declaring 8x8 -> must fail.
+        let mut anmf_alph_mismatch = vec![0_u8; 16];
+        anmf_alph_mismatch[6] = 3; // width = 4
+        anmf_alph_mismatch[9] = 3; // height = 4
+        anmf_alph_mismatch.extend_from_slice(b"ALPH");
+        anmf_alph_mismatch.extend_from_slice(&2_u32.to_le_bytes());
+        anmf_alph_mismatch.extend_from_slice(&[0, 0]);
+        anmf_alph_mismatch.extend_from_slice(b"VP8 ");
+        anmf_alph_mismatch.extend_from_slice(&10_u32.to_le_bytes());
+        anmf_alph_mismatch.extend_from_slice(&[0, 0, 0, 0x9d, 0x01, 0x2a, 8, 0, 8, 0]);
+        let err =
+            super::enforce_embedded_metadata_limits(Cursor::new(build_webp(&anmf_alph_mismatch)))
+                .unwrap_err();
+        assert!(err.to_string().contains("VP8 bitstream"), "{err}");
+
+        // ANMF ALPH followed by VP8L instead of VP8 -> must fail.
+        let mut anmf_alph_bad_next = vec![0_u8; 16];
+        anmf_alph_bad_next[6] = 3;
+        anmf_alph_bad_next[9] = 3;
+        anmf_alph_bad_next.extend_from_slice(b"ALPH");
+        anmf_alph_bad_next.extend_from_slice(&2_u32.to_le_bytes());
+        anmf_alph_bad_next.extend_from_slice(&[0, 0]);
+        anmf_alph_bad_next.extend_from_slice(b"VP8L");
+        anmf_alph_bad_next.extend_from_slice(&5_u32.to_le_bytes());
+        anmf_alph_bad_next.extend_from_slice(&[0x2f, 3, 0, 0, 0]);
+        let err =
+            super::enforce_embedded_metadata_limits(Cursor::new(build_webp(&anmf_alph_bad_next)))
+                .unwrap_err();
+        assert!(err.to_string().contains("VP8 frame"), "{err}");
+
+        // ANMF declares 4x4, VP8L declares 8x8 -> must fail.
+        let mut anmf_vp8l_mismatch = vec![0_u8; 16];
+        anmf_vp8l_mismatch[6] = 3;
+        anmf_vp8l_mismatch[9] = 3;
+        anmf_vp8l_mismatch.extend_from_slice(b"VP8L");
+        anmf_vp8l_mismatch.extend_from_slice(&5_u32.to_le_bytes());
+        let bits = 7_u32 | (7_u32 << 14);
+        anmf_vp8l_mismatch.push(0x2f);
+        anmf_vp8l_mismatch.extend_from_slice(&bits.to_le_bytes());
+        let err =
+            super::enforce_embedded_metadata_limits(Cursor::new(build_webp(&anmf_vp8l_mismatch)))
+                .unwrap_err();
+        assert!(err.to_string().contains("VP8L bitstream"), "{err}");
+    }
+
+    #[test]
+    fn openexr_preflight_rejects_dwa_deep_and_ripmap_chunk_explosions() {
+        let push_attr = |buf: &mut Vec<u8>, name: &[u8], kind: &[u8], value: &[u8]| {
+            buf.extend_from_slice(name);
+            buf.push(0);
+            buf.extend_from_slice(kind);
+            buf.push(0);
+            buf.extend_from_slice(&i32::try_from(value.len()).unwrap().to_le_bytes());
+            buf.extend_from_slice(value);
+        };
+        let box2i = |w: i32, h: i32| -> [u8; 16] {
+            let mut out = [0_u8; 16];
+            out[8..12].copy_from_slice(&(w - 1).to_le_bytes());
+            out[12..16].copy_from_slice(&(h - 1).to_le_bytes());
+            out
+        };
+
+        // DWAB compression (9) rejected before decoder.
+        let mut dwab = super::OPENEXR_MAGIC.to_vec();
+        dwab.extend_from_slice(&2_u32.to_le_bytes());
+        push_attr(&mut dwab, b"dataWindow", b"box2i", &box2i(64, 64));
+        push_attr(&mut dwab, b"compression", b"compression", &[9]);
+        dwab.push(0);
+        let err = super::validate_openexr_header(&mut Cursor::new(dwab)).unwrap_err();
+        assert!(err.to_string().contains("DWA/DWAB"), "{err}");
+
+        // Deep data flag (0x0800) rejected.
+        let mut deep = super::OPENEXR_MAGIC.to_vec();
+        deep.extend_from_slice(&(2_u32 | 0x0800).to_le_bytes());
+        deep.push(0);
+        let err = super::validate_openexr_header(&mut Cursor::new(deep)).unwrap_err();
+        assert!(err.to_string().contains("deep data"), "{err}");
+
+        // RipMap (levelMode = 2) with 1x1 tiles on 512x512 exceeds MAX_EXR_CHUNKS
+        // even though single-level 512*512 = 262_144 sits right at the limit.
+        let mut ripmap = super::OPENEXR_MAGIC.to_vec();
+        ripmap.extend_from_slice(&(2_u32 | 0x0200).to_le_bytes());
+        push_attr(&mut ripmap, b"dataWindow", b"box2i", &box2i(512, 512));
+        let mut tiledesc = [0_u8; 9];
+        tiledesc[0..4].copy_from_slice(&1_u32.to_le_bytes());
+        tiledesc[4..8].copy_from_slice(&1_u32.to_le_bytes());
+        tiledesc[8] = 2; // RIPMAP_LEVELS
+        push_attr(&mut ripmap, b"tiles", b"tiledesc", &tiledesc);
+        ripmap.push(0);
+        let err = super::validate_openexr_header(&mut Cursor::new(ripmap)).unwrap_err();
+        assert!(err.to_string().contains("chunk count"), "{err}");
+
+        // Multi-part EXR whose combined chunk count exceeds MAX_EXR_CHUNKS is rejected.
+        let mut multipart = super::OPENEXR_MAGIC.to_vec();
+        multipart.extend_from_slice(&(2_u32 | 0x1000).to_le_bytes());
+        let mut one_level_tile = [0_u8; 9];
+        one_level_tile[0..4].copy_from_slice(&1_u32.to_le_bytes());
+        one_level_tile[4..8].copy_from_slice(&1_u32.to_le_bytes());
+        for _ in 0..2 {
+            push_attr(&mut multipart, b"dataWindow", b"box2i", &box2i(400, 400));
+            push_attr(&mut multipart, b"tiles", b"tiledesc", &one_level_tile);
+            multipart.push(0);
+        }
+        multipart.push(0);
+        let err = super::validate_openexr_header(&mut Cursor::new(multipart)).unwrap_err();
+        assert!(err.to_string().contains("total chunk count"), "{err}");
+    }
+
+    #[test]
+    fn hdr_and_pnm_header_preflights_bound_header_bytes_and_dimensions() {
+        let mut huge_hdr_header = b"#?RADIANCE\n".to_vec();
+        huge_hdr_header.resize(super::MAX_TEXT_HEADER_BYTES + 128, b'a');
+        let err = super::validate_hdr_header(&mut Cursor::new(huge_hdr_header)).unwrap_err();
+        assert!(err.to_string().contains("HDR header"), "{err}");
+
+        let huge_hdr_dims = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 99999 +X 99999\n";
+        assert!(super::validate_hdr_header(&mut Cursor::new(&huge_hdr_dims[..])).is_err());
+
+        let mut huge_pam = b"P7\n".to_vec();
+        huge_pam.resize(super::MAX_TEXT_HEADER_BYTES + 128, b'#');
+        let err = super::validate_pnm_header(&mut Cursor::new(huge_pam)).unwrap_err();
+        assert!(err.to_string().contains("PAM header"), "{err}");
+
+        let huge_pam_dims = b"P7\nWIDTH 99999\nHEIGHT 99999\nDEPTH 4\nMAXVAL 255\nENDHDR\n";
+        assert!(super::validate_pnm_header(&mut Cursor::new(&huge_pam_dims[..])).is_err());
+
+        let mut huge_ppm_comment = b"P6\n# ".to_vec();
+        huge_ppm_comment.resize(super::MAX_TEXT_HEADER_BYTES + 128, b'c');
+        let err = super::validate_pnm_header(&mut Cursor::new(huge_ppm_comment)).unwrap_err();
+        assert!(err.to_string().contains("PNM header"), "{err}");
     }
 }

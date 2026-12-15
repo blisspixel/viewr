@@ -261,11 +261,17 @@ impl DecodedPages {
 
     #[must_use]
     fn index_matching(&self, width: u32, height: u32) -> usize {
-        if let Some(index) = self
-            .frames
-            .iter()
-            .position(|frame| frame.image.width == width && frame.image.height == height)
-        {
+        // ICO foreground decode uses `max_by_key`, which prefers the last entry
+        // when entries share dimensions (e.g. higher bit-depth stored last).
+        // Multi-page TIFF foreground decode renders IFD 0 (Page 1), so equal-size
+        // pages must stay on the first matching page.
+        let matching =
+            |frame: &PageFrame| frame.image.width == width && frame.image.height == height;
+        let index = match self.kind {
+            PageKind::Ico => self.frames.iter().rposition(matching),
+            PageKind::Tiff => self.frames.iter().position(matching),
+        };
+        if let Some(index) = index {
             return index;
         }
         self.frames
@@ -1160,5 +1166,32 @@ mod tests {
             edit_blocks_page_step_copy(),
             "Finish or discard the current edit before changing pages."
         );
+    }
+
+    #[test]
+    fn index_matching_prefers_last_entry_for_ico_and_first_page_for_tiff() {
+        let make = |r: u8| PageFrame {
+            image: std::sync::Arc::new(crate::decode::DecodedImage {
+                width: 16,
+                height: 16,
+                rgba: vec![r; 16 * 16 * 4],
+                color_profile: crate::decode::ColorProfileStatus::AssumedSrgb,
+                working_color: crate::color::WorkingColorEncoding::SRGB_RGBA8,
+                decode_proof: None,
+            }),
+        };
+        let mut ico_cursor = PageCursor::new(DecodedPages {
+            kind: PageKind::Ico,
+            frames: vec![make(10), make(20)],
+        });
+        ico_cursor.select_matching(16, 16);
+        assert_eq!(ico_cursor.index(), 1);
+
+        let mut tiff_cursor = PageCursor::new(DecodedPages {
+            kind: PageKind::Tiff,
+            frames: vec![make(10), make(20)],
+        });
+        tiff_cursor.select_matching(16, 16);
+        assert_eq!(tiff_cursor.index(), 0);
     }
 }

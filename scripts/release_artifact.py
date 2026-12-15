@@ -1032,7 +1032,11 @@ def build_release_artifact(
     archive_path = output_directory / archive_name
     sidecar_path = archive_path.with_suffix(archive_path.suffix + ".sha256")
     for output_path in (archive_path, sidecar_path):
-        if output_path.exists() and _is_reparse_point(output_path):
+        try:
+            is_link = _is_reparse_point(output_path)
+        except FileNotFoundError:
+            is_link = False
+        if is_link:
             raise ReleaseError(
                 f"release output must not be a link or reparse point: {output_path}"
             )

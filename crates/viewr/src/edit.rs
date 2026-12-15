@@ -724,8 +724,22 @@ fn encode_pixels_only(
         let mut rgb = Vec::new();
         rgb.try_reserve_exact(rgb_len)
             .map_err(|error| Error::Encode(format!("could not allocate RGB export: {error}")))?;
+        let decode = srgb_to_linear_table();
         for pixel in image.rgba.as_chunks::<4>().0 {
-            rgb.extend_from_slice(&pixel[..3]);
+            let [r, g, b, a] = *pixel;
+            if a == 255 {
+                rgb.extend_from_slice(&[r, g, b]);
+            } else if a == 0 {
+                // Composite fully transparent pixels over opaque white so masked-out
+                // hidden RGB values are never leaked into non-alpha exports.
+                rgb.extend_from_slice(&[255, 255, 255]);
+            } else {
+                let alpha = f32::from(a) / 255.0;
+                let bg = 1.0 - alpha;
+                rgb.push(linear_to_srgb_u8(decode[usize::from(r)] * alpha + bg));
+                rgb.push(linear_to_srgb_u8(decode[usize::from(g)] * alpha + bg));
+                rgb.push(linear_to_srgb_u8(decode[usize::from(b)] * alpha + bg));
+            }
         }
         image::write_buffer_with_format(
             &mut writer,
@@ -741,6 +755,33 @@ fn encode_pixels_only(
     writer
         .flush()
         .map_err(|_| Error::Encode("could not flush the temporary output".into()))
+}
+
+fn srgb_to_linear_table() -> &'static [f32; 256] {
+    static TABLE: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        std::array::from_fn(|index| {
+            let encoded = index as f32 / 255.0;
+            if encoded <= 0.040_45 {
+                encoded / 12.92
+            } else {
+                ((encoded + 0.055) / 1.055).powf(2.4)
+            }
+        })
+    })
+}
+
+fn linear_to_srgb_u8(linear: f32) -> u8 {
+    let clamped = linear.clamp(0.0, 1.0);
+    let encoded = if clamped <= 0.003_130_8 {
+        clamped * 12.92
+    } else {
+        1.055 * clamped.powf(1.0 / 2.4) - 0.055
+    };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    {
+        (encoded.clamp(0.0, 1.0) * 255.0).round() as u8
+    }
 }
 
 fn write_metadata_to_open_file(
@@ -1739,6 +1780,58 @@ mod tests {
             "could not save image: open source changed before metadata could be retained; nothing was saved"
         );
         assert!(!destination_path.exists());
+    }
+
+    #[test]
+    fn non_alpha_export_composites_transparency_over_white_without_leaking_hidden_rgb() {
+        let ws = TempWorkspace::new("edit_alpha_flatten").unwrap();
+        let ppm_output = ws.path().join("flattened.ppm");
+        // Pixel 0: fully transparent red (hidden RGB must not leak, becomes white).
+        // Pixel 1: fully opaque black (stays black).
+        // Pixel 2: 50% black over white (linear-light mid-gray ~188 sRGB).
+        let image = DecodedImage {
+            width: 3,
+            height: 1,
+            rgba: vec![
+                255, 0, 0, 0, // transparent secret red
+                0, 0, 0, 255, // opaque black
+                0, 0, 0, 128, // semi-transparent black
+            ],
+            color_profile: crate::decode::ColorProfileStatus::AssumedSrgb,
+            working_color: WorkingColorEncoding::SRGB_RGBA8,
+            decode_proof: None,
+        };
+        save(&image, &ppm_output).unwrap();
+        let decoded = image::open(&ppm_output).unwrap().to_rgb8();
+        assert_eq!(decoded.get_pixel(0, 0).0, [255, 255, 255]);
+        assert_eq!(decoded.get_pixel(1, 0).0, [0, 0, 0]);
+        let mid = decoded.get_pixel(2, 0).0;
+        assert_eq!(mid[0], mid[1]);
+        assert_eq!(mid[1], mid[2]);
+        assert!(
+            (180..=195).contains(&mid[0]),
+            "expected linear-composited mid-gray around 188, got {}",
+            mid[0]
+        );
+
+        let jpg_output = ws.path().join("flattened.jpg");
+        let solid_hidden = DecodedImage {
+            width: 8,
+            height: 8,
+            rgba: [255, 0, 0, 0].repeat(64),
+            color_profile: crate::decode::ColorProfileStatus::AssumedSrgb,
+            working_color: WorkingColorEncoding::SRGB_RGBA8,
+            decode_proof: None,
+        };
+        save(&solid_hidden, &jpg_output).unwrap();
+        let decoded_jpg = image::open(&jpg_output).unwrap().to_rgb8();
+        for pixel in decoded_jpg.pixels() {
+            assert!(
+                pixel.0.iter().all(|&c| c >= 250),
+                "transparent hidden red leaked into JPEG export: {:?}",
+                pixel.0
+            );
+        }
     }
 
     fn encode_and_stamp_description(img: &DecodedImage, path: &Path, text: &str) {

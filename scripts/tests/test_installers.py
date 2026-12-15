@@ -741,5 +741,18 @@ exec /bin/mv "$@"
         self.assertEqual(outside.read_text(encoding="utf-8"), "keep")
 
 
+class WindowsInstallerContractTests(unittest.TestCase):
+    """Static safety checks on install.ps1 that run on every OS."""
+
+    def test_uninstall_guards_null_or_empty_user_path_before_writing_registry(
+        self,
+    ) -> None:
+        ps1 = (REPOSITORY_ROOT / "install.ps1").read_text(encoding="utf-8")
+        marker = '$userPath = [Environment]::GetEnvironmentVariable("Path", "User")'
+        start = ps1.index(marker)
+        snippet = ps1[start : start + 420]
+        self.assertIn("IsNullOrEmpty($userPath)", snippet)
+
+
 if __name__ == "__main__":
     unittest.main()

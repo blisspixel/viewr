@@ -144,9 +144,21 @@ function Test-OwnedViewrDirectory([string]$Directory) {
 
 function Remove-ViewrInstallDirFromPath([string]$PathValue, [string]$Directory) {
     $target = $Directory.Trim().TrimEnd('\', '/')
-    $segments = @($PathValue -split ';' | ForEach-Object { $_.Trim() } | Where-Object {
-            -not [string]::IsNullOrWhiteSpace($_) -and $_.TrimEnd('\', '/') -ine $target
-        })
+    $found = $false
+    $segments = [Collections.Generic.List[string]]::new()
+    foreach ($raw in ($PathValue -split ';')) {
+        $trimmed = $raw.Trim()
+        if (-not [string]::IsNullOrWhiteSpace($trimmed) -and $trimmed.TrimEnd('\', '/') -ieq $target) {
+            $found = $true
+            continue
+        }
+        if (-not [string]::IsNullOrWhiteSpace($trimmed)) {
+            $segments.Add($trimmed)
+        }
+    }
+    if (-not $found) {
+        return $PathValue
+    }
     return ($segments -join ';')
 }
 
@@ -197,11 +209,13 @@ if ($Uninstall) {
         }
         else {
             $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-            $updatedPath = Remove-ViewrInstallDirFromPath $userPath $InstallDir
-            if ($updatedPath -cne $userPath) {
-                [Environment]::SetEnvironmentVariable("Path", $updatedPath, "User")
-                $env:Path = Remove-ViewrInstallDirFromPath $env:Path $InstallDir
-                $removed = $true
+            if (-not [string]::IsNullOrEmpty($userPath)) {
+                $updatedPath = Remove-ViewrInstallDirFromPath $userPath $InstallDir
+                if ($updatedPath -cne $userPath) {
+                    [Environment]::SetEnvironmentVariable("Path", $updatedPath, "User")
+                    $env:Path = Remove-ViewrInstallDirFromPath $env:Path $InstallDir
+                    $removed = $true
+                }
             }
         }
     }

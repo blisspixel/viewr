@@ -28,8 +28,9 @@ wait sentences, rating write failures, and the dock, rating, and Undo Trash copy
 the chrome projection produces, including its accessible names, crop and Save As
 recovery, reload wait reasons, edit-presentation failures, Image Information,
 folder sort, top-chrome busy status, Update, Save As overwrite confirmation,
-every top-chrome toast and navigation notice, every dialog, panel, and crop
-and collage control with their accessible names, and the appearance chooser.
+every top-chrome toast and navigation notice, every dialog, panel, crop,
+collage, and two-up compare control with their accessible names, and the
+appearance chooser.
 Technical detail that an operating system or decoder supplies, such
 as the text after "Save failed:", is inserted untranslated into a translated
 sentence. The roadmap keeps complete catalog coverage and native

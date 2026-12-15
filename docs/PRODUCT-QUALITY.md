@@ -33,11 +33,12 @@ fractions, JPEG end-marker checks, the rating disclosure name, charset-only
 user comments, filter anchors, pasted file URLs, and the collage decode cap
 shipped in v0.7.10. A kept RAW preview beside a file that cannot open keeps
 its filename, and a rating key on that failed open names the file and says
-to move to a photo. That behavior shipped in v0.7.11. On main, the
+to move to a photo. That behavior shipped in v0.7.11. Starting in v0.8.0, the
 default window also keeps the filename readable after a failed open in
-German, French, and Spanish. The rating notice uses the shorter
+German, French, and Spanish: the rating notice uses the shorter
 move-to-a-photo sentence when the full sentence does not fit in two
-lines. That layout is not in the v0.7.11 archives. Native review of the
+lines, and `viewr update` provides an explicit user-run release check.
+Two-Up Compare at linked zoom shipped in v0.8.1. Native review of the
 language catalogs remains open.
 
 ## Source of truth
@@ -46,9 +47,10 @@ Help, the first-run card, README essential controls, the Windows accessibility
 smoke test, and this matrix quote one covered catalog:
 
 - `crates/viewr/src/shortcuts.rs` owns empty-state copy and About shortcut groups.
-- About lists Open, Browse, View, Edit, and Mouse controls, including `[` / `]`, `F5`,
-  `T` `G` `I`, `Shift+G`, Space-to-fit, `F` / `F11`, Escape, Copy image, Save As,
-  and Undo Trash.
+- About and Help > Keyboard Shortcuts list Open, Browse, View, Edit, and Mouse
+  controls, including `[` / `]`, `F5`, `T` `G` `I`, `Up` / `Shift+G` (Full-Image
+  Collage), `Shift+C` (Two-Up Compare), Space-to-fit, `F` / `F11`, Escape, Copy
+  image, Save As, and Undo Trash.
 - The empty card heading distinguishes first-run, opening, and failure. First-run
   copy is:
 
@@ -109,10 +111,11 @@ runs.
    the archives with the final public documents, and gives every published asset
    its own checksum and provenance verification.
 
-This separates two claims cleanly. v0.6 proves the integrated product on exact
-candidate bytes before tagging. v0.8 later proves clean install, update,
-uninstall, rollback, and final artifact acceptance as a separate release-readiness
-gate.
+This separates two claims cleanly. The v0.6 hardware matrix proves the
+integrated product on exact candidate bytes before tagging. The v0.8 release-
+readiness scope covers clean install, update, uninstall, rollback, and artifact
+provenance checks (automated in CI from v0.8.0 onward, with interactive
+association and bundle rows carried forward into v0.9.0).
 
 ## Manual matrix
 
@@ -136,8 +139,9 @@ row open until the coverage exists.
 The v0.6 macOS hardware claim is explicitly Apple Silicon. The aarch64 archive
 must be the macOS record's artifact. The x86_64 macOS archive remains covered by
 native hosted build, tests, archive verification, checksums, and final release
-attestation, but Intel hardware acceptance is deferred to the v0.8 complete
-artifact matrix. Do not imply that the v0.6 record tested Intel hardware.
+attestation, while Intel hardware acceptance remains an open manual acceptance
+row alongside the Apple Silicon and original-M1 rows. Do not imply that the v0.6
+record tested Intel hardware.
 
 The install guide's intended baseline includes the original M1 and records
 the declared macOS floors. That statement does not complete this row.
@@ -215,8 +219,8 @@ Run the same workflow on every platform.
 | ID | Action | Required result |
 | --- | --- | --- |
 | PQ-AD-01 | `viewr doctor` | Reports binaries, worker protocol, windowing libraries, and graphics runtimes. A passing last line is not proof that a window opened. |
-| PQ-AD-02 | Inspect the installation contract in the candidate archive and open File > Default Image Viewer | README and INSTALL identify v0.8.1 as the preview and its immutable install target. The named modal states that file associations are opt in, provides the platform-specific PNG and JPEG route, and blocks background actions. No background updater runs, and no instruction disables platform security. Clean install, update, uninstall, association, and rollback acceptance remain the v0.8 gate. |
-| PQ-AD-03 | Help > Get latest release | The Update modal names the running version, refuses to check a network, and only the explicit button hands the release URL to the browser. In source after the v0.7.11 tag, `viewr update` is a separate user-run command. It is not in the published v0.7.11 archives. |
+| PQ-AD-02 | Inspect the installation contract in the candidate archive and open File > Default Image Viewer | README and INSTALL identify v0.8.1 as the preview and its immutable install target. The named modal states that file associations are opt in, provides the platform-specific PNG and JPEG route, and blocks background actions. No background updater runs, and no instruction disables platform security. Automated clean install, update, uninstall, and rollback checks run in CI; manual interactive association and bundle acceptance remain open for v0.9.0. |
+| PQ-AD-03 | Help > Get latest release | The Update modal names the running version, refuses to check a network, and only the explicit button hands the release URL to the browser. `viewr update` is a separate user-run command shipped since v0.8.0. |
 | PQ-AD-04 | Unsigned preview | OS trust warnings may appear. Docs do not tell anyone to disable platform security. |
 
 ### Failure recovery

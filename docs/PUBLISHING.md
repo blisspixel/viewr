@@ -296,8 +296,10 @@ exit evidence, never calendar forecasts or duration estimates.
 ## Pre-1.0 release procedure
 
 This is the procedure used for `v0.1.0` and repeated for each later tag. The
-next planned minor tag is `v0.8.0`, after its release-readiness gates close.
-v0.7.0 published with its representative-hardware and native
+next planned minor tag is `v0.9.0`, after its publisher-authentication and
+carried acceptance gates close (narrow patch tags on the `0.8.x` line follow the
+same candidate, tag-ready, and verification sequence).
+v0.7.0 and v0.8.x published with their representative-hardware and native
 assistive-technology rows disclosed as uncollected. An unsigned pre-1.0 release is acceptable only
 when its trust boundary is explicit.
 It must never be presented as signed, notarized, store-reviewed, or ready for every
@@ -323,10 +325,10 @@ production environment.
    exact clean `main` commit only after CI and fuzz pass there, and retain both
    run links.
 5. Dispatch one non-publishing `Release artifacts` run for that commit. Verify
-   all four archives and the fixture as one exact candidate. For v0.8.0, complete
-   the representative-hardware, native assistive-technology, install, update,
-   rollback, association, and provenance evidence assigned in the
-   [Roadmap](ROADMAP.md). The exact procedures remain in
+   all four archives and the fixture as one exact candidate. For v0.9.0, complete
+   the publisher-authentication, representative-hardware, native assistive-
+   technology, application-bundle, interactive association, and original-M1
+   evidence assigned in the [Roadmap](ROADMAP.md). The exact procedures remain in
    [Accessibility](ACCESSIBILITY.md) and [Product quality](PRODUCT-QUALITY.md).
 6. If a gate fails, correct the defect, repeat the complete automated validation,
    produce a replacement candidate, and repeat every affected evidence row. If
@@ -342,8 +344,8 @@ production environment.
    annotated tag:
 
    ```text
-   git tag -a v0.8.0 -m "viewr 0.8.0"
-   git push origin v0.8.0
+   git tag -a v0.9.0 -m "viewr 0.9.0"
+   git push origin v0.9.0
    ```
 
    Use `git tag -s` when a configured signing identity is available. Do not weaken
@@ -378,16 +380,16 @@ set in a new tag.
 Manual fallback after publication:
 
 ```text
-gh release view v0.6.1 --repo blisspixel/viewr
-gh release verify v0.6.1 --repo blisspixel/viewr
-gh release download v0.6.1 --repo blisspixel/viewr \
-  --pattern 'viewr-0.6.1-x86_64-pc-windows-msvc.zip'
-gh release verify-asset v0.6.1 viewr-0.6.1-x86_64-pc-windows-msvc.zip \
+gh release view v0.8.1 --repo blisspixel/viewr
+gh release verify v0.8.1 --repo blisspixel/viewr
+gh release download v0.8.1 --repo blisspixel/viewr \
+  --pattern 'viewr-0.8.1-x86_64-pc-windows-msvc.zip'
+gh release verify-asset v0.8.1 viewr-0.8.1-x86_64-pc-windows-msvc.zip \
   --repo blisspixel/viewr
-gh attestation verify viewr-0.6.1-x86_64-pc-windows-msvc.zip \
+gh attestation verify viewr-0.8.1-x86_64-pc-windows-msvc.zip \
   --repo blisspixel/viewr \
   --signer-workflow blisspixel/viewr/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.6.1 --deny-self-hosted-runners
+  --source-ref refs/tags/v0.8.1 --deny-self-hosted-runners
 ```
 
 `gh release verify` and `gh attestation` need GitHub CLI 2.49 or newer. Older

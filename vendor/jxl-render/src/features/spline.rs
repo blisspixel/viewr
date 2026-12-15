@@ -38,6 +38,7 @@ struct SplineArc {
 }
 
 const MAX_SPLINE_SAMPLES: usize = 1 << 20;
+const MAX_SPLINE_CONTROL_POINTS: usize = MAX_SPLINE_SAMPLES / 16;
 const MAX_SPLINES_PER_FRAME: usize = 1024;
 const MAX_SPLINE_PIXEL_WORK: u64 = 64_000_000;
 
@@ -112,6 +113,15 @@ impl Spline {
     }
 
     fn get_samples(&self, max_samples: usize) -> crate::Result<Vec<SplineArc>> {
+        if self.points.is_empty() {
+            return Err(jxl_bitstream::Error::ValidationFailed("empty spline").into());
+        }
+        if self.points.len() > MAX_SPLINE_CONTROL_POINTS {
+            return Err(jxl_bitstream::Error::ValidationFailed(
+                "spline control point count exceeds safety limit",
+            )
+            .into());
+        }
         let upsampled_points = self.get_upsampled_points();
         let Some(&first) = upsampled_points.first() else {
             return Err(jxl_bitstream::Error::ValidationFailed("empty spline").into());
@@ -270,6 +280,12 @@ pub fn render_spline(
         if remaining_samples == 0 {
             return Err(jxl_bitstream::Error::ValidationFailed(
                 "spline sample count exceeds safety limit",
+            )
+            .into());
+        }
+        if quant_spline.quant_points.len() > MAX_SPLINE_CONTROL_POINTS {
+            return Err(jxl_bitstream::Error::ValidationFailed(
+                "spline control point count exceeds safety limit",
             )
             .into());
         }
@@ -460,6 +476,18 @@ mod tests {
     fn get_samples_rejects_excessive_sample_count() {
         let spline = spline_with_points(vec![Point::new(0.0, 0.0), Point::new(50_000.0, 0.0)]);
         assert!(spline.get_samples(1_024).is_err());
+    }
+
+    #[test]
+    fn get_samples_rejects_excessive_control_points_before_upsampling() {
+        let points = vec![Point::new(0.0, 0.0); MAX_SPLINE_CONTROL_POINTS + 1];
+        let spline = spline_with_points(points);
+        assert!(spline.get_samples(MAX_SPLINE_SAMPLES).is_err());
+        assert!(
+            spline_with_points(Vec::new())
+                .get_samples(MAX_SPLINE_SAMPLES)
+                .is_err()
+        );
     }
 
     #[test]

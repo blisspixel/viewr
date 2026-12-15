@@ -2008,14 +2008,12 @@ fn write_rating_windows(
             Some(&verified),
         ));
     }
-    if std::fs::remove_file(&backup_path).is_err() {
-        return Err(rollback_after_verification_failure(
-            path,
-            &backup_path,
-            source,
-            &pristine,
-            Some(&verified),
-        ));
+    if let Err(error) = remove_windows_backup_after_commit(&backup_path) {
+        log::debug!(
+            "rating backup cleanup failed after verified commit: {:?}",
+            error.kind()
+        );
+        return Err(RatingWriteError::RecoveryFailed);
     }
     if let Some(error) = candidate_binding_error(&verified, path) {
         return Err(error);
@@ -2025,6 +2023,24 @@ fn write_rating_windows(
         source: verified,
         state: assignment.expected_state(),
     })
+}
+
+#[cfg(target_os = "windows")]
+fn remove_windows_backup_after_commit(backup_path: &Path) -> io::Result<()> {
+    for attempt in 0..4 {
+        match std::fs::remove_file(backup_path) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if attempt < 3 => {
+                // Antivirus or filesystem indexers can briefly hold the backup
+                // immediately after ReplaceFileW; retry briefly before failing.
+                let _ = error;
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 fn candidate_binding_error(source: &ImageSource, path: &Path) -> Option<RatingWriteError> {
@@ -3509,5 +3525,16 @@ mod tests {
             .filter_map(Result::ok)
             .collect();
         assert_eq!(entries.len(), 1, "no temporary rating files may be leaked");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_backup_cleanup_ignores_not_found_and_removes_existing_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let backup = dir.path().join("backup.tmp");
+        assert!(super::remove_windows_backup_after_commit(&backup).is_ok());
+        fs::write(&backup, b"backup").unwrap();
+        assert!(super::remove_windows_backup_after_commit(&backup).is_ok());
+        assert!(!backup.exists());
     }
 }

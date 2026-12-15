@@ -516,9 +516,18 @@ fn acquire_decode_permit_from(
         state.active_background += 1;
     }
     state.active += 1;
-    let active = state.active;
+    gate.peak_active.fetch_max(state.active, Ordering::AcqRel);
+    // When the last waiting foreground decode acquires a permit while spare
+    // background capacity still exists, wake parked background waiters that
+    // yielded solely for `waiting_foreground > 0`.
+    if priority == DecodePriority::Foreground
+        && state.waiting_foreground == 0
+        && state.active < gate.limit
+        && state.active_background < gate.background_limit
+    {
+        gate.available.notify_all();
+    }
     drop(state);
-    gate.peak_active.fetch_max(active, Ordering::AcqRel);
     DecodePermit { gate, priority }
 }
 
@@ -4713,6 +4722,77 @@ mod tests {
             !hook_ran.load(Ordering::Acquire),
             "superseded background decode must exit before acquiring a permit or running its hook"
         );
+    }
+
+    #[test]
+    fn decode_gate_wakes_background_when_last_foreground_waiter_acquires() {
+        let gate = std::sync::Arc::new(DecodeGate::new(3));
+        assert_eq!(gate.limit, 3);
+        assert_eq!(gate.background_limit, 2);
+
+        let fg1 =
+            acquire_decode_permit_from(std::sync::Arc::clone(&gate), DecodePriority::Foreground);
+        let fg2 =
+            acquire_decode_permit_from(std::sync::Arc::clone(&gate), DecodePriority::Foreground);
+        let fg3 =
+            acquire_decode_permit_from(std::sync::Arc::clone(&gate), DecodePriority::Foreground);
+
+        let (fg4_entered_tx, fg4_entered_rx) = std::sync::mpsc::channel();
+        let (fg4_release_tx, fg4_release_rx) = std::sync::mpsc::channel();
+        let fg4_gate = std::sync::Arc::clone(&gate);
+        let fg4_thread = std::thread::spawn(move || {
+            let permit = acquire_decode_permit_from(fg4_gate, DecodePriority::Foreground);
+            fg4_entered_tx.send(()).unwrap();
+            fg4_release_rx.recv().unwrap();
+            drop(permit);
+        });
+
+        // Wait until fg4 is parked as waiting_foreground == 1.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while gate.state.lock().unwrap().waiting_foreground == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "foreground waiter did not register"
+            );
+            std::thread::yield_now();
+        }
+
+        let (bg_entered_tx, bg_entered_rx) = std::sync::mpsc::channel();
+        let bg_gate = std::sync::Arc::clone(&gate);
+        let bg_thread = std::thread::spawn(move || {
+            let permit = acquire_decode_permit_from(bg_gate, DecodePriority::Background);
+            bg_entered_tx.send(()).unwrap();
+            drop(permit);
+        });
+
+        // Give the background thread a moment to observe the full gate and park.
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(bg_entered_rx.try_recv().is_err());
+
+        // Free two foreground slots so fg4 acquires while one spare slot remains
+        // for bg_thread even while fg3 and fg4 stay held.
+        drop(fg1);
+        drop(fg2);
+        fg4_entered_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("fg4 must acquire freed foreground permit");
+        bg_entered_rx.recv_timeout(Duration::from_secs(1)).expect(
+            "background waiter must wake once waiting_foreground drains with spare capacity",
+        );
+
+        bg_thread.join().unwrap();
+        fg4_release_tx.send(()).unwrap();
+        fg4_thread.join().unwrap();
+        drop(fg3);
+        assert_eq!(gate.state.lock().unwrap().active, 0);
+        assert_eq!(gate.state.lock().unwrap().active_background, 0);
+        assert_eq!(gate.peak_active.load(Ordering::Acquire), 3);
+
+        // Verify global gate helpers stay consistent.
+        assert!(super::max_background_file_decodes() >= 1);
+        assert!(super::max_background_file_decodes() <= super::max_concurrent_file_decodes());
+        super::reset_peak_active_file_decodes();
+        assert!(super::peak_active_file_decodes() <= super::max_concurrent_file_decodes());
     }
 
     #[test]

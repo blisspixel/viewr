@@ -1162,4 +1162,49 @@ mod tests {
         assert!(reset_poll.completions.is_empty());
         assert!(!schedule.has_terminal_failure(std::path::Path::new("folder-a.png")));
     }
+
+    #[test]
+    fn scanned_thumb_and_post_decode_cancellation_paths_behave_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scanned.png");
+        image::RgbImage::from_fn(40, 30, |_, _| image::Rgb([30, 120, 210]))
+            .save(&path)
+            .unwrap();
+        let scanned = crate::fs::scan_image_entries_while(dir.path(), || true).unwrap();
+        let provenance = scanned
+            .into_iter()
+            .find(|entry| entry.path().file_name() == path.file_name())
+            .map(|entry| entry.provenance())
+            .expect("scanned provenance");
+
+        let never = std::sync::atomic::AtomicU64::new(0);
+        let hook_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = Arc::clone(&hook_called);
+        let hook = move || flag.store(true, Ordering::Release);
+        let thumb = super::generate_scanned_thumb_with_hook(&path, provenance, &never, Some(&hook))
+            .unwrap()
+            .expect("scanned thumbnail");
+        assert!(hook_called.load(Ordering::Acquire));
+        assert_eq!(thumb.dimensions(), [40, 30]);
+
+        // Cancelling inside the permit hook stops before resizing or returning pixels.
+        let cancel = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let cancel_in_hook = Arc::clone(&cancel);
+        let cancel_hook = move || cancel_in_hook.store(1, Ordering::Release);
+        let cancelled =
+            super::generate_scanned_thumb_with_hook(&path, provenance, &cancel, Some(&cancel_hook))
+                .unwrap();
+        assert!(cancelled.is_none());
+
+        // Post-decode cancellation in finish_decoded_thumb also yields Ok(None).
+        let loaded = crate::decode::DecodedImage::load_if_current(&path, &never, 0)
+            .unwrap()
+            .expect("loaded image");
+        let already_cancelled = std::sync::atomic::AtomicU64::new(1);
+        assert!(
+            super::finish_decoded_thumb(Some(loaded), &already_cancelled)
+                .unwrap()
+                .is_none()
+        );
+    }
 }

@@ -8,8 +8,6 @@
 //!   opt-in probe state machine used by the standalone qualification example.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::fs::File;
-use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -38,14 +36,14 @@ pub const fn marker_rgb_for_id(id: u32) -> [u8; 3] {
     [r, g, b]
 }
 
-/// Generate a synthetic local JPEG with a visible marker patch for `id` and
+/// Encode a synthetic JPEG in memory with a visible marker patch for `id` and
 /// high-frequency texture across the remaining pixels so decode performs real
 /// Huffman, IDCT, and color conversion work.
 ///
 /// # Errors
-/// Returns [`Error::Decode`] if the dimensions are invalid or the JPEG cannot
-/// be written.
-pub fn write_marked_jpeg(path: &Path, width: u32, height: u32, id: u32) -> Result<(), Error> {
+/// Returns [`Error::Decode`] if the dimensions are invalid or JPEG encoding
+/// fails.
+pub fn encode_marked_jpeg(width: u32, height: u32, id: u32) -> Result<Vec<u8>, Error> {
     if width < 16 || height < 16 {
         return Err(Error::Decode(
             "marked JPEG dimensions must be at least 16x16".into(),
@@ -78,14 +76,12 @@ pub fn write_marked_jpeg(path: &Path, width: u32, height: u32, id: u32) -> Resul
             }
         }
     }
-    let file = File::create(path)
-        .map_err(|error| Error::Decode(format!("create marked JPEG failed: {error}")))?;
-    let mut writer = BufWriter::new(file);
-    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut writer, 90);
+    let mut out = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90);
     encoder
         .encode(&rgb, width, height, image::ExtendedColorType::Rgb8)
         .map_err(|error| Error::Decode(format!("encode marked JPEG failed: {error}")))?;
-    Ok(())
+    Ok(out)
 }
 
 /// Check whether `image` displays the visible color marker for `expected_id`.
@@ -248,7 +244,9 @@ impl WorkRendezvous {
                 break;
             }
         }
-        state.held_now = state.held_now.saturating_sub(1);
+        if state.epoch == epoch {
+            state.held_now = state.held_now.saturating_sub(1);
+        }
         self.changed.notify_all();
     }
 
@@ -287,6 +285,20 @@ impl WorkRendezvous {
         state.released = true;
         state.armed = false;
         self.changed.notify_all();
+    }
+
+    /// Release held workers only if `expected_epoch` is still the active epoch,
+    /// preventing a delayed timer from an earlier step from releasing a newer hold.
+    pub fn release_epoch(&self, expected_epoch: u64) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.epoch == expected_epoch {
+            state.released = true;
+            state.armed = false;
+            self.changed.notify_all();
+        }
     }
 
     /// Number of workers currently parked in the rendezvous.
@@ -492,6 +504,7 @@ pub(crate) enum BusyProbePhase {
     ArmingHold {
         started: Instant,
         min_held: usize,
+        epoch: u64,
     },
     WaitingStep {
         started: Instant,
@@ -588,72 +601,30 @@ impl BusyLatencyProbe {
         selected_is_loading: bool,
         current_image: Option<&DecodedImage>,
         now: Instant,
+        post_release_ready: bool,
     ) -> bool {
+        let mut frame_wrong_marker = false;
+        let mut frame_stale = false;
+
         // Every presented image must match the visible marker for its own path.
         if let (Some(path), Some(image)) = (presented_path, current_image)
             && let Some(&path_id) = self.config.path_ids.get(path)
             && !verify_decoded_marker(image, path_id)
         {
-            self.wrong_marker_frames = self.wrong_marker_frames.saturating_add(1);
-            self.stale_frames = self.stale_frames.saturating_add(1);
+            frame_wrong_marker = true;
+            frame_stale = true;
         }
 
-        match &mut self.phase {
-            BusyProbePhase::WaitingStep {
-                started,
-                target_path,
-                expected_id,
-                superseded_path,
-                presented_at_step_start,
-                forbidden_ids,
-                input_ack_recorded,
-                awaiting_c_index,
-                ..
-            } => {
-                if awaiting_c_index.is_some() {
-                    return false;
-                }
-                if !*input_ack_recorded {
-                    self.responsiveness_samples_us
-                        .push(duration_us(now.saturating_duration_since(*started)));
-                    *input_ack_recorded = true;
-                }
-                if let Some(superseded) = superseded_path.as_deref()
-                    && presented_path == Some(superseded)
-                    && presented_at_step_start.as_deref() != Some(superseded)
-                {
-                    self.stale_frames = self.stale_frames.saturating_add(1);
-                }
-                if let Some(image) = current_image
-                    && presented_path == Some(target_path.as_path())
-                {
-                    if verify_decoded_marker(image, *expected_id) {
-                        self.visible_samples_us
-                            .push(duration_us(now.saturating_duration_since(*started)));
-                        if let Some(proof) = image.decode_proof {
-                            self.decode_samples_us.push(duration_us(proof.duration));
-                        }
-                        return true;
-                    }
-                    self.wrong_marker_frames = self.wrong_marker_frames.saturating_add(1);
-                    self.stale_frames = self.stale_frames.saturating_add(1);
-                    return false;
-                }
-                if let Some(image) = current_image
-                    && !forbidden_ids.is_empty()
-                    && selected_path == Some(target_path.as_path())
-                    && !selected_is_loading
-                {
-                    let ids: Vec<u32> = forbidden_ids.iter().copied().collect();
-                    if identify_decoded_marker(image, &ids).is_some() {
-                        self.stale_frames = self.stale_frames.saturating_add(1);
-                    }
-                }
-                if !selected_is_loading && presented_path != Some(target_path.as_path()) {
-                    self.stalled_frames = self.stalled_frames.saturating_add(1);
-                }
-                false
-            }
+        let completed = match &mut self.phase {
+            BusyProbePhase::WaitingStep { .. } => self.observe_waiting_step(
+                presented_path,
+                selected_path,
+                selected_is_loading,
+                current_image,
+                now,
+                &mut frame_stale,
+                &mut frame_wrong_marker,
+            ),
             BusyProbePhase::VerifyingPostRelease {
                 target_path,
                 expected_id,
@@ -662,28 +633,109 @@ impl BusyLatencyProbe {
                 post_release_frame_seen,
                 ..
             } => {
-                if let Some(superseded) = superseded_path.as_deref()
-                    && presented_path == Some(superseded)
-                {
-                    self.stale_frames = self.stale_frames.saturating_add(1);
+                if superseded_path.as_deref() == presented_path && superseded_path.is_some() {
+                    frame_stale = true;
                 }
                 if presented_path != Some(target_path.as_path()) {
-                    self.stale_frames = self.stale_frames.saturating_add(1);
+                    frame_stale = true;
                 } else if let Some(image) = current_image {
                     if !verify_decoded_marker(image, *expected_id) {
-                        self.wrong_marker_frames = self.wrong_marker_frames.saturating_add(1);
-                        self.stale_frames = self.stale_frames.saturating_add(1);
+                        frame_wrong_marker = true;
+                        frame_stale = true;
                     }
                     let ids: Vec<u32> = forbidden_ids.iter().copied().collect();
                     if !ids.is_empty() && identify_decoded_marker(image, &ids).is_some() {
-                        self.stale_frames = self.stale_frames.saturating_add(1);
+                        frame_stale = true;
                     }
                 }
-                *post_release_frame_seen = true;
+                if post_release_ready {
+                    *post_release_frame_seen = true;
+                }
                 false
             }
             _ => false,
+        };
+
+        if frame_wrong_marker {
+            self.wrong_marker_frames = self.wrong_marker_frames.saturating_add(1);
         }
+        if frame_stale {
+            self.stale_frames = self.stale_frames.saturating_add(1);
+        }
+        completed
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "internal helper splitting WaitingStep checks out of observe_presented_frame"
+    )]
+    fn observe_waiting_step(
+        &mut self,
+        presented_path: Option<&Path>,
+        selected_path: Option<&Path>,
+        selected_is_loading: bool,
+        current_image: Option<&DecodedImage>,
+        now: Instant,
+        frame_stale: &mut bool,
+        frame_wrong_marker: &mut bool,
+    ) -> bool {
+        let BusyProbePhase::WaitingStep {
+            started,
+            target_path,
+            expected_id,
+            superseded_path,
+            presented_at_step_start,
+            forbidden_ids,
+            input_ack_recorded,
+            awaiting_c_index,
+            ..
+        } = &mut self.phase
+        else {
+            return false;
+        };
+        if awaiting_c_index.is_some() {
+            return false;
+        }
+        if !*input_ack_recorded {
+            self.responsiveness_samples_us
+                .push(duration_us(now.saturating_duration_since(*started)));
+            *input_ack_recorded = true;
+        }
+        if let Some(superseded) = superseded_path.as_deref()
+            && presented_path == Some(superseded)
+            && presented_at_step_start.as_deref() != Some(superseded)
+        {
+            *frame_stale = true;
+        }
+        if let Some(image) = current_image
+            && presented_path == Some(target_path.as_path())
+        {
+            if verify_decoded_marker(image, *expected_id) {
+                self.visible_samples_us
+                    .push(duration_us(now.saturating_duration_since(*started)));
+                if let Some(proof) = image.decode_proof {
+                    self.decode_samples_us.push(duration_us(proof.duration));
+                }
+                return true;
+            }
+            *frame_wrong_marker = true;
+            *frame_stale = true;
+            return false;
+        }
+        if let Some(image) = current_image
+            && !forbidden_ids.is_empty()
+            && selected_path == Some(target_path.as_path())
+            && !selected_is_loading
+        {
+            let ids: Vec<u32> = forbidden_ids.iter().copied().collect();
+            if identify_decoded_marker(image, &ids).is_some() {
+                *frame_stale = true;
+            }
+        }
+        if !selected_is_loading && presented_path != Some(target_path.as_path()) {
+            self.stalled_frames = self.stalled_frames.saturating_add(1);
+        }
+        false
     }
 
     /// Build the final path-free report.
@@ -723,31 +775,33 @@ impl BusyLatencyProbe {
 mod tests {
     use std::collections::{HashMap, HashSet};
     use std::path::PathBuf;
-    use std::sync::Arc;
     use std::sync::atomic::Ordering;
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
     use super::{
         BusyLatencyConfig, BusyLatencyMode, BusyLatencyProbe, BusyProbePhase, LatencySummary,
-        MARKER_MAX_ID, WorkRendezvous, identify_decoded_marker, marker_rgb_for_id,
-        verify_decoded_marker, write_marked_jpeg,
+        MARKER_MAX_ID, WorkRendezvous, encode_marked_jpeg, identify_decoded_marker, json_escape,
+        marker_rgb_for_id, verify_decoded_marker,
     };
     use crate::decode::DecodedImage;
-    use crate::ephemeral::TempWorkspace;
     use crate::performance::GpuAdapterReport;
     use crate::prefetch::{PrefetchDestination, PrefetchSchedule, prefetch_destination};
     use crate::session::Session;
     use crate::thumbs::ThumbnailSchedule;
     use crate::work_currency::selected_work_is_current;
 
+    // Serialize tests that deliberately park permits on the process-global DecodeGate.
+    static RENDEZVOUS_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn marked_jpeg_round_trips_distinct_visible_markers_for_stable_ids() {
-        let ws = TempWorkspace::new("marked-jpeg").unwrap();
+        let dir = tempfile::tempdir().unwrap();
         let ids = [0_u32, 1, 7, 19, 42, MARKER_MAX_ID];
         let mut decoded_images = Vec::new();
         for &id in &ids {
-            let path = ws.path().join(format!("photo-{id:03}.jpg"));
-            write_marked_jpeg(&path, 256, 256, id).unwrap();
+            let path = dir.path().join(format!("photo-{id:03}.jpg"));
+            std::fs::write(&path, encode_marked_jpeg(256, 256, id).unwrap()).unwrap();
             let decoded = DecodedImage::load(&path).unwrap();
             assert!(
                 verify_decoded_marker(&decoded, id),
@@ -768,7 +822,18 @@ mod tests {
             }
         }
         assert_ne!(marker_rgb_for_id(0), marker_rgb_for_id(1));
-        assert!(write_marked_jpeg(&ws.path().join("tiny.jpg"), 8, 8, 0).is_err());
+        assert!(encode_marked_jpeg(8, 8, 0).is_err());
+
+        // Tiny decoded images (< 8 px) fail marker verification cleanly.
+        let mut tiny_png = Vec::new();
+        image::RgbaImage::new(4, 4)
+            .write_to(
+                &mut std::io::Cursor::new(&mut tiny_png),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        let tiny = DecodedImage::load_from_memory(&tiny_png).unwrap();
+        assert!(!verify_decoded_marker(&tiny, 0));
     }
 
     #[test]
@@ -801,13 +866,13 @@ mod tests {
     }
 
     #[test]
-    fn work_rendezvous_holds_workers_and_releases_cleanly() {
+    fn work_rendezvous_holds_workers_respects_epochs_and_times_out_cleanly() {
         let rendezvous = Arc::new(WorkRendezvous::new_disarmed());
         // Disarmed rendezvous passes through without blocking.
         rendezvous.enter();
         assert_eq!(rendezvous.held_now(), 0);
 
-        rendezvous.arm();
+        let epoch1 = rendezvous.arm();
         let mut handles = Vec::new();
         for _ in 0..3 {
             let rv = Arc::clone(&rendezvous);
@@ -817,22 +882,64 @@ mod tests {
         }
         assert_eq!(rendezvous.wait_until_held(3, Duration::from_secs(2)), 3);
         assert_eq!(rendezvous.entered_total(), 3);
-        rendezvous.release();
+
+        // Wrong epoch release must not disturb active hold.
+        rendezvous.release_epoch(epoch1.wrapping_add(1));
+        assert_eq!(rendezvous.held_now(), 3);
+
+        // Matching epoch release unblocks every worker.
+        rendezvous.release_epoch(epoch1);
         for handle in handles {
             handle.join().unwrap();
         }
         assert_eq!(rendezvous.held_now(), 0);
+
+        // Re-arm and exercise timeout paths in both wait_until_held and enter_with_timeout.
+        let _epoch2 = rendezvous.arm();
+        assert_eq!(rendezvous.wait_until_held(1, Duration::from_millis(10)), 0);
+        rendezvous.enter_with_timeout(Duration::from_millis(10));
+        assert_eq!(rendezvous.held_now(), 0);
+        rendezvous.release();
+    }
+
+    #[test]
+    fn mode_helpers_and_json_escape_cover_all_variants() {
+        assert_eq!(BusyLatencyMode::Idle.as_str(), "idle");
+        assert_eq!(BusyLatencyMode::BusyNatural.as_str(), "busy_natural");
+        assert_eq!(BusyLatencyMode::BusyHeld.as_str(), "busy_held");
+        assert_eq!(BusyLatencyMode::FastAbc.as_str(), "fast_abc");
+        assert_eq!(BusyLatencyMode::FolderSwitch.as_str(), "folder_switch");
+
+        assert!(!BusyLatencyMode::Idle.filmstrip_open());
+        assert!(BusyLatencyMode::BusyNatural.filmstrip_open());
+        assert!(BusyLatencyMode::BusyHeld.filmstrip_open());
+        assert!(BusyLatencyMode::FastAbc.filmstrip_open());
+        assert!(BusyLatencyMode::FolderSwitch.filmstrip_open());
+
+        assert!(!BusyLatencyMode::Idle.uses_rendezvous());
+        assert!(!BusyLatencyMode::BusyNatural.uses_rendezvous());
+        assert!(BusyLatencyMode::BusyHeld.uses_rendezvous());
+        assert!(BusyLatencyMode::FastAbc.uses_rendezvous());
+        assert!(BusyLatencyMode::FolderSwitch.uses_rendezvous());
+
+        assert_eq!(
+            json_escape("a\"b\\c\nd\re\tf\u{0007}"),
+            "\"a\\\"b\\\\c\\nd\\re\\tf\\u0007\""
+        );
     }
 
     #[test]
     fn fast_abc_late_completion_with_rendezvous_cannot_replace_selected_image() {
-        let ws = TempWorkspace::new("fast-abc-rendezvous").unwrap();
-        let path_a = ws.path().join("photo-a.jpg");
-        let path_b = ws.path().join("photo-b.jpg");
-        let path_c = ws.path().join("photo-c.jpg");
-        write_marked_jpeg(&path_a, 256, 256, 1).unwrap();
-        write_marked_jpeg(&path_b, 256, 256, 2).unwrap();
-        write_marked_jpeg(&path_c, 256, 256, 3).unwrap();
+        let _guard = RENDEZVOUS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = tempfile::tempdir().unwrap();
+        let path_a = dir.path().join("photo-a.jpg");
+        let path_b = dir.path().join("photo-b.jpg");
+        let path_c = dir.path().join("photo-c.jpg");
+        std::fs::write(&path_a, encode_marked_jpeg(256, 256, 1).unwrap()).unwrap();
+        std::fs::write(&path_b, encode_marked_jpeg(256, 256, 2).unwrap()).unwrap();
+        std::fs::write(&path_c, encode_marked_jpeg(256, 256, 3).unwrap()).unwrap();
 
         let mut session = Session {
             selected_path: Some(path_a.clone()),
@@ -909,22 +1016,22 @@ mod tests {
 
     #[test]
     fn folder_switch_with_held_thumbnails_and_prefetch_cannot_leak_old_folder() {
-        let ws = TempWorkspace::new("folder-switch-rendezvous").unwrap();
-        let folder_a = ws.path().join("folder-a");
-        let folder_b = ws.path().join("folder-b");
-        std::fs::create_dir(&folder_a).unwrap();
-        std::fs::create_dir(&folder_b).unwrap();
+        let _guard = RENDEZVOUS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let folder_a = tempfile::tempdir().unwrap();
+        let folder_b = tempfile::tempdir().unwrap();
 
         // Overlapping filenames across folders with completely distinct markers.
         let a_paths: Vec<PathBuf> = (0..4)
             .map(|i| {
-                let p = folder_a.join(format!("photo-{i:03}.jpg"));
-                write_marked_jpeg(&p, 256, 256, i + 1).unwrap();
+                let p = folder_a.path().join(format!("photo-{i:03}.jpg"));
+                std::fs::write(&p, encode_marked_jpeg(256, 256, i + 1).unwrap()).unwrap();
                 p
             })
             .collect();
-        let b_zero = folder_b.join("photo-000.jpg");
-        write_marked_jpeg(&b_zero, 256, 256, 40).unwrap();
+        let b_zero = folder_b.path().join("photo-000.jpg");
+        std::fs::write(&b_zero, encode_marked_jpeg(256, 256, 40).unwrap()).unwrap();
 
         let thumb_rv = Arc::new(WorkRendezvous::new_disarmed());
         thumb_rv.arm();
@@ -944,9 +1051,12 @@ mod tests {
             );
             assert!(scheduled);
         }
+        let min_held = crate::decode::max_background_file_decodes()
+            .min(a_paths.len())
+            .max(1);
         assert!(
-            thumb_rv.wait_until_held(2, Duration::from_secs(5)) >= 2,
-            "Folder A thumbnails must be held in flight"
+            thumb_rv.wait_until_held(min_held, Duration::from_secs(5)) >= min_held,
+            "Folder A thumbnails must saturate available background permits"
         );
 
         let mut prefetch = PrefetchSchedule::default();
@@ -1007,32 +1117,32 @@ mod tests {
         assert!(!verify_decoded_marker(&loaded_b.image, 1));
     }
 
-    #[test]
-    fn busy_probe_detects_stale_and_wrong_marker_frames_and_serializes_report() {
-        let ws = TempWorkspace::new("probe-check").unwrap();
-        let p_a = ws.path().join("a.jpg");
-        let p_b = ws.path().join("b.jpg");
-        let p_c = ws.path().join("c.jpg");
-        write_marked_jpeg(&p_a, 128, 128, 1).unwrap();
-        write_marked_jpeg(&p_b, 128, 128, 2).unwrap();
-        write_marked_jpeg(&p_c, 128, 128, 3).unwrap();
-        let img_a = DecodedImage::load(&p_a).unwrap();
-        let img_b = DecodedImage::load(&p_b).unwrap();
-        let img_c = DecodedImage::load(&p_c).unwrap();
+    fn write_test_jpegs(dir: &std::path::Path) -> [(PathBuf, DecodedImage); 3] {
+        [1_u32, 2, 3].map(|id| {
+            let path = dir.join(format!("img-{id}.jpg"));
+            std::fs::write(&path, encode_marked_jpeg(128, 128, id).unwrap()).unwrap();
+            let image = DecodedImage::load(&path).unwrap();
+            (path, image)
+        })
+    }
 
-        let mut path_ids = HashMap::new();
-        path_ids.insert(p_a.clone(), 1);
-        path_ids.insert(p_b.clone(), 2);
-        path_ids.insert(p_c.clone(), 3);
-
-        let started = Instant::now();
-        let mut probe = BusyLatencyProbe::new(
+    fn make_fast_abc_probe(
+        p_a: &std::path::Path,
+        p_b: &std::path::Path,
+        p_c: &std::path::Path,
+        started: Instant,
+    ) -> BusyLatencyProbe {
+        BusyLatencyProbe::new(
             BusyLatencyConfig {
                 mode: BusyLatencyMode::FastAbc,
                 cache_condition: "first_launch_new_files".into(),
-                initial_path: p_a.clone(),
+                initial_path: p_a.to_path_buf(),
                 initial_id: 1,
-                path_ids,
+                path_ids: HashMap::from([
+                    (p_a.to_path_buf(), 1),
+                    (p_b.to_path_buf(), 2),
+                    (p_c.to_path_buf(), 3),
+                ]),
                 navigation_indices: Vec::new(),
                 fast_abc_pairs: vec![(1, 2)],
                 folder_switch_target: None,
@@ -1040,12 +1150,15 @@ mod tests {
                 timeout: Duration::from_secs(10),
             },
             started,
-        );
-        assert!(BusyLatencyMode::BusyHeld.filmstrip_open());
-        assert!(BusyLatencyMode::BusyHeld.uses_rendezvous());
-        assert!(!BusyLatencyMode::Idle.filmstrip_open());
-        assert!(!BusyLatencyMode::BusyNatural.uses_rendezvous());
+        )
+    }
 
+    #[test]
+    fn busy_probe_detects_stale_and_wrong_marker_frames() {
+        let dir = tempfile::tempdir().unwrap();
+        let [(p_a, img_a), (p_b, img_b), (p_c, img_c)] = write_test_jpegs(dir.path());
+        let started = Instant::now();
+        let mut probe = make_fast_abc_probe(&p_a, &p_b, &p_c, started);
         probe.phase = BusyProbePhase::WaitingStep {
             started,
             target_path: p_c.clone(),
@@ -1054,55 +1167,58 @@ mod tests {
             presented_at_step_start: Some(p_a.clone()),
             forbidden_ids: [1].into_iter().collect(),
             input_ack_recorded: false,
-            awaiting_c_index: None,
-            b_sent_at: None,
+            awaiting_c_index: Some(2),
+            b_sent_at: Some(started),
         };
+        let t = |ms| started + Duration::from_millis(ms);
+        let obs = |p: &mut BusyLatencyProbe, pres, sel, loading, img, ms| {
+            p.observe_presented_frame(Some(pres), Some(sel), loading, Some(img), t(ms), false)
+        };
+        assert!(!obs(&mut probe, &p_a, &p_b, true, &img_a, 1));
+        assert_eq!(probe.responsiveness_samples_us.len(), 0);
 
-        // Truthful loading state while A is still displayed does not count as stale.
-        assert!(!probe.observe_presented_frame(
-            Some(&p_a),
-            Some(&p_c),
-            true,
-            Some(&img_a),
-            started + Duration::from_millis(2),
-        ));
-        assert_eq!(probe.stale_frames, 0);
-        assert_eq!(probe.responsiveness_samples_us.len(), 1);
-
-        // Wrong pixels shown under C's name must be flagged as both wrong marker and stale.
-        assert!(!probe.observe_presented_frame(
-            Some(&p_c),
-            Some(&p_c),
-            false,
-            Some(&img_b),
-            started + Duration::from_millis(4),
-        ));
-        assert!(probe.wrong_marker_frames >= 1);
-        assert!(probe.stale_frames >= 1);
-
-        // Correct C pixels complete the step cleanly.
-        assert!(probe.observe_presented_frame(
-            Some(&p_c),
-            Some(&p_c),
-            false,
-            Some(&img_c),
-            started + Duration::from_millis(10),
-        ));
-        assert_eq!(probe.visible_samples_us.len(), 1);
-        assert_eq!(probe.decode_samples_us.len(), 1);
+        if let BusyProbePhase::WaitingStep {
+            awaiting_c_index,
+            b_sent_at,
+            ..
+        } = &mut probe.phase
+        {
+            *awaiting_c_index = None;
+            *b_sent_at = None;
+        }
+        assert!(!obs(&mut probe, &p_a, &p_c, true, &img_a, 2));
+        assert_eq!(
+            (probe.stale_frames, probe.responsiveness_samples_us.len()),
+            (0, 1)
+        );
+        assert!(!obs(&mut probe, &p_b, &p_c, true, &img_b, 3));
+        assert_eq!((probe.stale_frames, probe.wrong_marker_frames), (1, 0));
+        assert!(!obs(&mut probe, &p_c, &p_c, false, &img_b, 4));
+        assert_eq!((probe.wrong_marker_frames, probe.stale_frames), (1, 2));
+        assert!(!obs(&mut probe, &p_a, &p_c, false, &img_a, 5));
+        assert_eq!((probe.stale_frames, probe.stalled_frames), (3, 1));
+        assert!(obs(&mut probe, &p_c, &p_c, false, &img_c, 10));
+        assert_eq!(
+            (
+                probe.visible_samples_us.len(),
+                probe.decode_samples_us.len()
+            ),
+            (1, 1)
+        );
 
         probe.sample_activity(4, 3);
-        let report = probe.build_report(
-            GpuAdapterReport {
-                backend: "dx12".into(),
-                name: "Test GPU".into(),
-                device_type: "discrete-gpu".into(),
-                driver: "1.0".into(),
-            },
-            6,
-            5,
-        );
-        let json = report.to_json();
+        let json = probe
+            .build_report(
+                GpuAdapterReport {
+                    backend: "dx12".into(),
+                    name: "Test GPU".into(),
+                    device_type: "discrete-gpu".into(),
+                    driver: "1.0".into(),
+                },
+                6,
+                5,
+            )
+            .to_json();
         assert!(json.contains("\"mode\":\"fast_abc\""));
         assert!(json.contains("\"cache_condition\":\"first_launch_new_files\""));
         assert!(json.contains("\"peak_active_thumbnails\":4"));
@@ -1110,13 +1226,14 @@ mod tests {
     }
 
     #[test]
-    fn busy_probe_detects_post_release_overwrite_by_superseded_path() {
-        let ws = TempWorkspace::new("probe-post-release").unwrap();
-        let p_b = ws.path().join("b.jpg");
-        let p_c = ws.path().join("c.jpg");
-        write_marked_jpeg(&p_b, 128, 128, 2).unwrap();
-        write_marked_jpeg(&p_c, 128, 128, 3).unwrap();
+    fn busy_probe_post_release_requires_ready_frame_and_flags_overwrites() {
+        let dir = tempfile::tempdir().unwrap();
+        let p_b = dir.path().join("b.jpg");
+        let p_c = dir.path().join("c.jpg");
+        std::fs::write(&p_b, encode_marked_jpeg(128, 128, 2).unwrap()).unwrap();
+        std::fs::write(&p_c, encode_marked_jpeg(128, 128, 3).unwrap()).unwrap();
         let img_b = DecodedImage::load(&p_b).unwrap();
+        let img_c = DecodedImage::load(&p_c).unwrap();
         let started = Instant::now();
         let mut probe = BusyLatencyProbe::new(
             BusyLatencyConfig {
@@ -1137,17 +1254,77 @@ mod tests {
             target_path: p_c.clone(),
             expected_id: 3,
             superseded_path: Some(p_b.clone()),
-            forbidden_ids: HashSet::new(),
+            forbidden_ids: [2].into_iter().collect(),
             wait_until: started + Duration::from_millis(20),
             post_release_frame_seen: false,
         };
-        let _ = probe.observe_presented_frame(
+        // A clean frame before post-release readiness must not satisfy post_release_frame_seen.
+        assert!(!probe.observe_presented_frame(
+            Some(&p_c),
+            Some(&p_c),
+            false,
+            Some(&img_c),
+            started + Duration::from_millis(10),
+            false,
+        ));
+        assert!(matches!(
+            probe.phase,
+            BusyProbePhase::VerifyingPostRelease {
+                post_release_frame_seen: false,
+                ..
+            }
+        ));
+        assert_eq!(probe.stale_frames, 0);
+
+        // Superseded B replacing C counts once as stale.
+        assert!(!probe.observe_presented_frame(
             Some(&p_b),
             Some(&p_c),
             false,
             Some(&img_b),
             started + Duration::from_millis(12),
-        );
-        assert!(probe.stale_frames >= 1);
+            false,
+        ));
+        assert_eq!(probe.stale_frames, 1);
+
+        // Wrong marker under C's path counts once as both wrong marker and stale.
+        assert!(!probe.observe_presented_frame(
+            Some(&p_c),
+            Some(&p_c),
+            false,
+            Some(&img_b),
+            started + Duration::from_millis(15),
+            false,
+        ));
+        assert_eq!(probe.wrong_marker_frames, 1);
+        assert_eq!(probe.stale_frames, 2);
+
+        // Once post_release_ready is true, a clean frame marks post_release_frame_seen.
+        assert!(!probe.observe_presented_frame(
+            Some(&p_c),
+            Some(&p_c),
+            false,
+            Some(&img_c),
+            started + Duration::from_millis(25),
+            true,
+        ));
+        assert!(matches!(
+            probe.phase,
+            BusyProbePhase::VerifyingPostRelease {
+                post_release_frame_seen: true,
+                ..
+            }
+        ));
+
+        // Done phase ignores frames cleanly.
+        probe.phase = BusyProbePhase::Done;
+        assert!(!probe.observe_presented_frame(
+            Some(&p_c),
+            Some(&p_c),
+            false,
+            Some(&img_c),
+            started + Duration::from_millis(30),
+            true,
+        ));
     }
 }

@@ -198,7 +198,7 @@ To qualify selected-photo latency under busy filmstrip thumbnails separately
 from deterministic `cargo test` correctness assertions:
 
 ```text
-cargo run --release --locked --example qualify_busy_latency
+cargo run --release --locked --example qualify_busy_latency -- [--mode <mode>] [--warmed]
 ```
 
 This standalone harness generates temporary local JPEGs with distinct visible

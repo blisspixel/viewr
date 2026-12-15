@@ -7508,12 +7508,7 @@ impl App {
             self.thumbnail_schedule.cancel_off_window(&HashSet::new());
             return;
         }
-        let mut blocked = self.pending_source_removal_paths();
-        // A thumbnail decode must not race a rating write's atomic replacement.
-        if let Some(worker) = self.rating_write_worker.as_ref() {
-            blocked.insert(worker.path.clone());
-        }
-        let paths = exclude_blocked_neighbors(self.visible_filmstrip_paths(), &blocked);
+        let paths = self.visible_eligible_filmstrip_paths();
         let visible = paths.iter().cloned().collect::<HashSet<_>>();
         self.thumb_textures.retain(|path, _| visible.contains(path));
         self.thumbnail_schedule.retain_visible_failures(&visible);
@@ -7547,6 +7542,15 @@ impl App {
         }
     }
 
+    fn visible_eligible_filmstrip_paths(&self) -> Vec<PathBuf> {
+        let mut blocked = self.pending_source_removal_paths();
+        // A thumbnail decode must not race a rating write's atomic replacement.
+        if let Some(worker) = self.rating_write_worker.as_ref() {
+            blocked.insert(worker.path.clone());
+        }
+        exclude_blocked_neighbors(self.visible_filmstrip_paths(), &blocked)
+    }
+
     fn visible_filmstrip_paths(&self) -> Vec<PathBuf> {
         let Some(playlist) = &self.playlist else {
             return Vec::new();
@@ -7560,7 +7564,7 @@ impl App {
 
     fn poll_thumbnails(&mut self) {
         let visible = if self.filmstrip_is_visible_now() {
-            self.visible_filmstrip_paths()
+            self.visible_eligible_filmstrip_paths()
                 .into_iter()
                 .collect::<HashSet<_>>()
         } else {
@@ -9400,7 +9404,11 @@ impl App {
             BusyProbePhase::ReadyForNextStep => {
                 self.prepare_next_busy_probe_step(event_loop);
             }
-            BusyProbePhase::ArmingHold { started, min_held } => {
+            BusyProbePhase::ArmingHold {
+                started,
+                min_held,
+                epoch,
+            } => {
                 let held_now = self
                     .busy_latency_probe
                     .as_ref()
@@ -9435,7 +9443,7 @@ impl App {
                         .name("viewr-busy-hold-release".into())
                         .spawn(move || {
                             std::thread::park_timeout(hold);
-                            rv.release();
+                            rv.release_epoch(epoch);
                             let _ = proxy.send_event(UserEvent::Wake);
                         });
                 }
@@ -9552,6 +9560,7 @@ impl App {
                 self.busy_latency_probe.as_mut().unwrap().phase = BusyProbePhase::ArmingHold {
                     started: Instant::now(),
                     min_held: 0,
+                    epoch: 0,
                 };
                 self.request_redraw();
             }
@@ -9572,7 +9581,7 @@ impl App {
                     .max(1);
                 let rv = Arc::clone(&self.busy_latency_probe.as_ref().unwrap().rendezvous);
                 self.thumb_textures.clear();
-                rv.arm();
+                let epoch = rv.arm();
                 self.request_thumbs_for_filmstrip();
                 let proxy = self.event_proxy.clone();
                 let _ = std::thread::Builder::new()
@@ -9584,6 +9593,7 @@ impl App {
                 self.busy_latency_probe.as_mut().unwrap().phase = BusyProbePhase::ArmingHold {
                     started: Instant::now(),
                     min_held,
+                    epoch,
                 };
                 self.request_redraw();
             }
@@ -11197,12 +11207,19 @@ impl ApplicationHandler<UserEvent> for App {
                     } else {
                         None
                     };
+                    let post_release_ready = matches!(
+                        probe.phase,
+                        crate::busy_latency::BusyProbePhase::VerifyingPostRelease { wait_until, .. }
+                            if now >= wait_until
+                    ) && probe.rendezvous.held_now() == 0
+                        && self.thumbnail_schedule.is_idle();
                     let step_done = probe.observe_presented_frame(
                         presented,
                         self.session.selected_path.as_deref(),
                         self.session.is_loading() || self.preview_job.is_some(),
                         self.current_image.as_deref(),
                         now,
+                        post_release_ready,
                     );
                     if step_done {
                         let mode = probe.config.mode;
@@ -11726,6 +11743,9 @@ impl ApplicationHandler<UserEvent> for App {
                             wait_until,
                             ..
                         } => wait_until.min(probe.deadline),
+                        crate::busy_latency::BusyProbePhase::WaitingBackgroundDrain {
+                            deadline,
+                        } => deadline.min(probe.deadline),
                         _ => probe.deadline,
                     })
             });

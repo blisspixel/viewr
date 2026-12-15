@@ -1767,6 +1767,313 @@ pub(crate) fn enforce_embedded_metadata_limits(mut reader: impl Read + Seek) -> 
     if signature_len >= 2 && signature[..2] == [0xff, 0xd8] {
         return enforce_jpeg_metadata_limit(&mut reader);
     }
+    if signature_len >= 4
+        && matches!(
+            &signature[..4],
+            b"II\x2a\x00" | b"MM\x00\x2a" | b"II\x2b\x00" | b"MM\x00\x2b"
+        )
+    {
+        return enforce_tiff_metadata_limits(&mut reader);
+    }
+    Ok(())
+}
+
+const MAX_TIFF_IFDS: usize = 1_024;
+const MAX_TIFF_ENTRIES_PER_IFD: usize = 1_024;
+const MAX_TIFF_ENTRIES_TOTAL: usize = 8_192;
+const MAX_TIFF_SCALAR_TAG_BYTES: u64 = 64;
+const MAX_TIFF_TAG_BYTES: u64 = 16 * 1024 * 1024;
+
+fn tiff_type_byte_size(field_type: u16) -> Option<u64> {
+    match field_type {
+        1 | 2 | 6 | 7 => Some(1),
+        3 | 8 => Some(2),
+        4 | 9 | 11 | 13 => Some(4),
+        5 | 10 | 12 | 16..=18 => Some(8),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TiffHeaderInfo {
+    little_endian: bool,
+    is_bigtiff: bool,
+    first_ifd_offset: u64,
+}
+
+impl TiffHeaderInfo {
+    fn read_u16(self, buf: [u8; 2]) -> u16 {
+        if self.little_endian {
+            u16::from_le_bytes(buf)
+        } else {
+            u16::from_be_bytes(buf)
+        }
+    }
+
+    fn read_u32(self, buf: [u8; 4]) -> u32 {
+        if self.little_endian {
+            u32::from_le_bytes(buf)
+        } else {
+            u32::from_be_bytes(buf)
+        }
+    }
+
+    fn read_u64(self, buf: [u8; 8]) -> u64 {
+        if self.little_endian {
+            u64::from_le_bytes(buf)
+        } else {
+            u64::from_be_bytes(buf)
+        }
+    }
+}
+
+fn read_tiff_header_info(
+    reader: &mut (impl Read + Seek),
+    file_len: u64,
+) -> Result<Option<TiffHeaderInfo>, Error> {
+    if file_len < 8 {
+        return Ok(None);
+    }
+    let mut magic = [0_u8; 4];
+    if reader.read_exact(&mut magic).is_err() {
+        let _ = reader.rewind();
+        return Ok(None);
+    }
+    let (little_endian, is_bigtiff) = match &magic {
+        b"II\x2a\x00" => (true, false),
+        b"MM\x00\x2a" => (false, false),
+        b"II\x2b\x00" => (true, true),
+        b"MM\x00\x2b" => (false, true),
+        _ => {
+            let _ = reader.rewind();
+            return Ok(None);
+        }
+    };
+    let mut info = TiffHeaderInfo {
+        little_endian,
+        is_bigtiff,
+        first_ifd_offset: 0,
+    };
+    info.first_ifd_offset = if is_bigtiff {
+        if file_len < 16 {
+            return Err(Error::Decode("BigTIFF header is truncated".into()));
+        }
+        let mut big_hdr = [0_u8; 12];
+        reader
+            .read_exact(&mut big_hdr)
+            .map_err(|_| Error::Decode("BigTIFF header is truncated".into()))?;
+        let offset_size = info.read_u16([big_hdr[0], big_hdr[1]]);
+        let reserved = info.read_u16([big_hdr[2], big_hdr[3]]);
+        if offset_size != 8 || reserved != 0 {
+            return Err(Error::Decode(
+                "BigTIFF header parameters are invalid".into(),
+            ));
+        }
+        info.read_u64([
+            big_hdr[4],
+            big_hdr[5],
+            big_hdr[6],
+            big_hdr[7],
+            big_hdr[8],
+            big_hdr[9],
+            big_hdr[10],
+            big_hdr[11],
+        ])
+    } else {
+        let mut offset_bytes = [0_u8; 4];
+        reader
+            .read_exact(&mut offset_bytes)
+            .map_err(|_| Error::Decode("TIFF header is truncated".into()))?;
+        u64::from(info.read_u32(offset_bytes))
+    };
+    Ok(Some(info))
+}
+
+fn validate_tiff_ifd_entry(
+    reader: &mut impl Read,
+    info: TiffHeaderInfo,
+    file_len: u64,
+    max_icc: u64,
+) -> Result<(), Error> {
+    let inline_limit = if info.is_bigtiff { 8_u64 } else { 4_u64 };
+    let (tag, field_type, count, value_or_offset) = if info.is_bigtiff {
+        let mut entry = [0_u8; 20];
+        reader
+            .read_exact(&mut entry)
+            .map_err(|_| Error::Decode("BigTIFF IFD entry is truncated".into()))?;
+        (
+            info.read_u16([entry[0], entry[1]]),
+            info.read_u16([entry[2], entry[3]]),
+            info.read_u64([
+                entry[4], entry[5], entry[6], entry[7], entry[8], entry[9], entry[10], entry[11],
+            ]),
+            info.read_u64([
+                entry[12], entry[13], entry[14], entry[15], entry[16], entry[17], entry[18],
+                entry[19],
+            ]),
+        )
+    } else {
+        let mut entry = [0_u8; 12];
+        reader
+            .read_exact(&mut entry)
+            .map_err(|_| Error::Decode("TIFF IFD entry is truncated".into()))?;
+        (
+            info.read_u16([entry[0], entry[1]]),
+            info.read_u16([entry[2], entry[3]]),
+            u64::from(info.read_u32([entry[4], entry[5], entry[6], entry[7]])),
+            u64::from(info.read_u32([entry[8], entry[9], entry[10], entry[11]])),
+        )
+    };
+
+    let Some(elem_size) = tiff_type_byte_size(field_type) else {
+        if info.is_bigtiff {
+            // `tiff` 0.11 skips only 8 bytes on unknown types even in BigTIFF,
+            // desynchronizing the 20-byte IFD stream if allowed through.
+            return Err(Error::Decode(
+                "BigTIFF IFD entry has an unknown type".into(),
+            ));
+        }
+        return Ok(());
+    };
+    let byte_len = count
+        .checked_mul(elem_size)
+        .ok_or_else(|| Error::Decode("TIFF tag byte length overflowed".into()))?;
+    if matches!(tag, 258 | 274 | 277 | 338 | 339) && byte_len > MAX_TIFF_SCALAR_TAG_BYTES {
+        return Err(Error::Decode(
+            "TIFF channel or orientation tag exceeds safety limit".into(),
+        ));
+    }
+    if tag == 34_675 && byte_len > max_icc {
+        return Err(Error::Decode(
+            "TIFF ICC profile exceeds safety limit".into(),
+        ));
+    }
+    // Tag 37724 (`ImageSourceData`) stores Photoshop layer data that neither
+    // `tiff` nor viewr materializes; still check its file bounds below so
+    // tiny crafted files cannot declare fabricated payloads.
+    if tag != 37_724 && byte_len > MAX_TIFF_TAG_BYTES {
+        return Err(Error::Decode(
+            "TIFF tag payload exceeds safety limit".into(),
+        ));
+    }
+    if byte_len > inline_limit
+        && value_or_offset
+            .checked_add(byte_len)
+            .is_none_or(|end| end > file_len)
+    {
+        return Err(Error::Decode(
+            "TIFF tag payload is truncated (exceeds file bounds)".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Bound Classic TIFF and `BigTIFF` IFD chains and external tag value sizes before
+/// handing untrusted bytes to `tiff::decoder::Decoder`.
+///
+/// The upstream `tiff` decoder reads tag arrays like `SampleFormat` and
+/// `IccProfile` into heap allocations sized from header counts without always
+/// checking against file length first; a 200-byte crafted TIFF can claim a
+/// multi-hundred-megabyte tag payload.
+pub(crate) fn enforce_tiff_metadata_limits(reader: &mut (impl Read + Seek)) -> Result<(), Error> {
+    let file_len = reader
+        .seek(SeekFrom::End(0))
+        .map_err(|error| Error::Decode(format!("could not inspect TIFF metadata: {error}")))?;
+    reader
+        .seek(SeekFrom::Start(0))
+        .map_err(|error| Error::Decode(format!("could not inspect TIFF metadata: {error}")))?;
+    let Some(info) = read_tiff_header_info(reader, file_len)? else {
+        return Ok(());
+    };
+
+    let mut ifd_offset = info.first_ifd_offset;
+    let mut visited = std::collections::BTreeSet::new();
+    let mut ifd_count = 0_usize;
+    let mut total_entries = 0_usize;
+    let entry_size = if info.is_bigtiff { 20_u64 } else { 12_u64 };
+    let count_size = if info.is_bigtiff { 8_u64 } else { 2_u64 };
+    let next_ptr_size = if info.is_bigtiff { 8_u64 } else { 4_u64 };
+    let max_icc = u64::try_from(MAX_ICC_PROFILE_BYTES).unwrap_or(u64::MAX);
+
+    while ifd_offset != 0 {
+        if ifd_count >= MAX_TIFF_IFDS {
+            return Err(Error::Decode("TIFF IFD count exceeds safety limit".into()));
+        }
+        if !visited.insert(ifd_offset) {
+            return Err(Error::Decode("TIFF IFD chain contains a cycle".into()));
+        }
+        if ifd_offset
+            .checked_add(count_size)
+            .is_none_or(|end| end > file_len)
+        {
+            return Err(Error::Decode(
+                "TIFF IFD is truncated (offset exceeds file bounds)".into(),
+            ));
+        }
+        reader
+            .seek(SeekFrom::Start(ifd_offset))
+            .map_err(|error| Error::Decode(format!("could not seek TIFF IFD: {error}")))?;
+
+        let entry_count = if info.is_bigtiff {
+            let mut raw = [0_u8; 8];
+            reader
+                .read_exact(&mut raw)
+                .map_err(|_| Error::Decode("BigTIFF IFD entry count is truncated".into()))?;
+            usize::try_from(info.read_u64(raw))
+                .map_err(|_| Error::Decode("BigTIFF IFD entry count exceeds safety limit".into()))?
+        } else {
+            let mut raw = [0_u8; 2];
+            reader
+                .read_exact(&mut raw)
+                .map_err(|_| Error::Decode("TIFF IFD entry count is truncated".into()))?;
+            usize::from(info.read_u16(raw))
+        };
+        if entry_count > MAX_TIFF_ENTRIES_PER_IFD {
+            return Err(Error::Decode(
+                "TIFF IFD entry count exceeds safety limit".into(),
+            ));
+        }
+        total_entries = total_entries
+            .checked_add(entry_count)
+            .ok_or_else(|| Error::Decode("TIFF total IFD entry count overflowed".into()))?;
+        if total_entries > MAX_TIFF_ENTRIES_TOTAL {
+            return Err(Error::Decode(
+                "TIFF total IFD entry count exceeds safety limit".into(),
+            ));
+        }
+        let table_bytes = u64::try_from(entry_count)
+            .ok()
+            .and_then(|count| count.checked_mul(entry_size))
+            .and_then(|bytes| bytes.checked_add(count_size))
+            .and_then(|bytes| bytes.checked_add(next_ptr_size))
+            .and_then(|bytes| ifd_offset.checked_add(bytes));
+        if table_bytes.is_none_or(|end| end > file_len) {
+            return Err(Error::Decode("TIFF IFD table is truncated".into()));
+        }
+
+        for _ in 0..entry_count {
+            validate_tiff_ifd_entry(reader, info, file_len, max_icc)?;
+        }
+
+        ifd_offset = if info.is_bigtiff {
+            let mut raw = [0_u8; 8];
+            reader
+                .read_exact(&mut raw)
+                .map_err(|_| Error::Decode("BigTIFF next IFD offset is truncated".into()))?;
+            info.read_u64(raw)
+        } else {
+            let mut raw = [0_u8; 4];
+            reader
+                .read_exact(&mut raw)
+                .map_err(|_| Error::Decode("TIFF next IFD offset is truncated".into()))?;
+            u64::from(info.read_u32(raw))
+        };
+        ifd_count += 1;
+    }
+
+    reader
+        .rewind()
+        .map_err(|error| Error::Decode(format!("could not rewind TIFF stream: {error}")))?;
     Ok(())
 }
 
@@ -2163,7 +2470,15 @@ fn enforce_webp_icc_limit(reader: &mut (impl Read + Seek)) -> Result<(), Error> 
         let Some(next) = position.checked_add(padded) else {
             return Err(Error::Decode("WebP chunk length overflowed".into()));
         };
-        if kind == b"ANMF" {
+        if kind == b"VP8L" {
+            if end > file_len {
+                return Err(Error::Decode("WebP VP8L frame is truncated".into()));
+            }
+            validate_webp_vp8l_chunk(reader, length, None)?;
+            if next > file_len {
+                return Ok(());
+            }
+        } else if kind == b"ANMF" {
             if end > file_len {
                 return Err(Error::Decode("WebP animation frame is truncated".into()));
             }
@@ -2233,7 +2548,7 @@ fn validate_webp_anmf_chunk(reader: &mut (impl Read + Seek), anmf_len: u64) -> R
 
     match &sub_kind {
         b"VP8 " => validate_webp_vp8_dimensions(reader, sub_len, frame_width, frame_height),
-        b"VP8L" => validate_webp_vp8l_dimensions(reader, sub_len, frame_width, frame_height),
+        b"VP8L" => validate_webp_vp8l_chunk(reader, sub_len, Some((frame_width, frame_height))),
         b"ALPH" => {
             if sub_padded.saturating_add(16) > remaining {
                 return Err(Error::Decode(
@@ -2310,33 +2625,49 @@ fn validate_webp_vp8_dimensions(
     Ok(())
 }
 
-fn validate_webp_vp8l_dimensions(
+/// Bound a lossless WebP (`VP8L`) chunk before handing it to `image-webp`.
+///
+/// Validates the 5-byte VP8L header (signature, zero version bits, and safe
+/// dimensions) and caps the bitstream byte length relative to the decoded pixel
+/// count to stop tiny-frame Huffman / bitstream bombs. Large-dimension
+/// `image-webp` meta-Huffman allocation tracking remains an upstream limit.
+fn validate_webp_vp8l_chunk(
     reader: &mut impl Read,
     chunk_len: u64,
-    expected_width: u32,
-    expected_height: u32,
+    expected_dimensions: Option<(u32, u32)>,
 ) -> Result<(), Error> {
     if chunk_len < 5 {
-        return Err(Error::Decode(
-            "WebP animation VP8L frame is truncated".into(),
-        ));
+        return Err(Error::Decode("WebP VP8L frame is truncated".into()));
     }
     let mut hdr = [0_u8; 5];
     reader
         .read_exact(&mut hdr)
-        .map_err(|_| Error::Decode("WebP animation VP8L frame is truncated".into()))?;
+        .map_err(|_| Error::Decode("WebP VP8L frame is truncated".into()))?;
     if hdr[0] != 0x2f {
-        return Err(Error::Decode(
-            "WebP animation VP8L frame header is invalid".into(),
-        ));
+        return Err(Error::Decode("WebP VP8L frame header is invalid".into()));
     }
     let bits = u32::from_le_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]);
+    let version = (bits >> 29) & 0x7;
+    if version != 0 {
+        return Err(Error::Decode("WebP VP8L version is unsupported".into()));
+    }
     let width = (bits & 0x3fff) + 1;
     let height = ((bits >> 14) & 0x3fff) + 1;
-    if width != expected_width || height != expected_height {
+    validate_dimensions(width, height)?;
+    if let Some((expected_width, expected_height)) = expected_dimensions
+        && (width != expected_width || height != expected_height)
+    {
         return Err(Error::Decode(
             "WebP animation frame dimensions do not match VP8L bitstream".into(),
         ));
+    }
+    let max_chunk_bytes = 262_144_u64.max(
+        u64::from(width)
+            .saturating_mul(u64::from(height))
+            .saturating_mul(8),
+    );
+    if chunk_len > max_chunk_bytes {
+        return Err(Error::Decode("WebP VP8L chunk exceeds safety limit".into()));
     }
     Ok(())
 }
@@ -2409,12 +2740,18 @@ fn validate_jxl_loaded_frames(image: &jxl_oxide::JxlImage) -> Result<(), Error> 
         };
         let header = frame.header();
         validate_dimensions(header.width, header.height)?;
-        let frame_pixels = u64::from(header.width).saturating_mul(u64::from(header.height));
-        if (header.flags.splines() || header.flags.patches())
-            && frame_pixels > MAX_JXL_UNTRACKED_FEATURE_FRAME_PIXELS
-        {
+        // `jxl-frame` 0.13.3 `Patches::parse` has an untracked u32 wraparound
+        // plus LZ77 multi-GiB heap allocation even on tiny (e.g. 8x4) frames;
+        // block patches unconditionally until upstream fixes #371.
+        if header.flags.patches() {
             return Err(Error::Decode(
-                "JXL splines or patches on large frames exceed safety limits".into(),
+                "JXL patches feature is disabled for safety".into(),
+            ));
+        }
+        let frame_pixels = u64::from(header.width).saturating_mul(u64::from(header.height));
+        if header.flags.splines() && frame_pixels > MAX_JXL_UNTRACKED_FEATURE_FRAME_PIXELS {
+            return Err(Error::Decode(
+                "JXL splines on large frames exceed safety limits".into(),
             ));
         }
     }
@@ -2925,6 +3262,7 @@ fn parse_openexr_channels_bpp(value: &[u8]) -> Result<u64, Error> {
 
 fn check_openexr_part_limits(
     data_window: Option<(u64, u64)>,
+    display_window: Option<(u64, u64)>,
     tile_desc: Option<ExrTileDesc>,
     is_tiled: bool,
     channel_bytes_per_pixel: Option<u64>,
@@ -2932,6 +3270,19 @@ fn check_openexr_part_limits(
 ) -> Result<(u64, u64), Error> {
     let (width, height) =
         data_window.ok_or_else(|| Error::Decode("OpenEXR header is missing dataWindow".into()))?;
+    if let Some((display_w, display_h)) = display_window {
+        let display_pixels = display_w
+            .checked_mul(display_h)
+            .ok_or_else(|| Error::Decode("OpenEXR displayWindow overflowed".into()))?;
+        if display_w > u64::from(MAX_DECODE_DIMENSION)
+            || display_h > u64::from(MAX_DECODE_DIMENSION)
+            || display_pixels > viewr_protocol::MAX_DECODE_PIXELS
+        {
+            return Err(Error::Decode(
+                "OpenEXR displayWindow exceeds safety limits".into(),
+            ));
+        }
+    }
     let scanlines_per_block = exr_scanlines_per_block(compression)?;
     let pixels = width
         .checked_mul(height)
@@ -2995,16 +3346,117 @@ fn check_openexr_part_limits(
     Ok((chunks, max_layer_bytes))
 }
 
+#[derive(Default)]
+struct OpenExrPartHeader<'a> {
+    data_window: Option<(u64, u64)>,
+    display_window: Option<(u64, u64)>,
+    tile_desc: Option<ExrTileDesc>,
+    channel_bytes_per_pixel: Option<u64>,
+    compression: Option<u8>,
+    part_type: Option<&'a [u8]>,
+}
+
+impl<'a> OpenExrPartHeader<'a> {
+    fn record_attribute(
+        &mut self,
+        name: &[u8],
+        attr_type: &[u8],
+        value: &'a [u8],
+    ) -> Result<(), Error> {
+        match name {
+            b"dataWindow" => {
+                if self.data_window.is_some() {
+                    return Err(Error::Decode(
+                        "OpenEXR header contains duplicate dataWindow attribute".into(),
+                    ));
+                }
+                if attr_type != b"box2i" || value.len() != 16 {
+                    return Err(Error::Decode(
+                        "OpenEXR dataWindow attribute is invalid".into(),
+                    ));
+                }
+                self.data_window = Some(parse_openexr_box2i_size(value)?);
+            }
+            b"displayWindow" => {
+                if self.display_window.is_some() {
+                    return Err(Error::Decode(
+                        "OpenEXR header contains duplicate displayWindow attribute".into(),
+                    ));
+                }
+                if attr_type != b"box2i" || value.len() != 16 {
+                    return Err(Error::Decode(
+                        "OpenEXR displayWindow attribute is invalid".into(),
+                    ));
+                }
+                self.display_window = Some(parse_openexr_box2i_size(value)?);
+            }
+            b"tiles" => {
+                if self.tile_desc.is_some() {
+                    return Err(Error::Decode(
+                        "OpenEXR header contains duplicate tiles attribute".into(),
+                    ));
+                }
+                if attr_type != b"tiledesc" || value.len() != 9 {
+                    return Err(Error::Decode("OpenEXR tiles attribute is invalid".into()));
+                }
+                let tw = u64::from(u32::from_le_bytes([value[0], value[1], value[2], value[3]]));
+                let th = u64::from(u32::from_le_bytes([value[4], value[5], value[6], value[7]]));
+                self.tile_desc = Some(ExrTileDesc {
+                    width: tw,
+                    height: th,
+                    level_mode: value[8] & 0x0f,
+                    rounding_mode: value[8] >> 4,
+                });
+            }
+            b"channels" => {
+                if self.channel_bytes_per_pixel.is_some() {
+                    return Err(Error::Decode(
+                        "OpenEXR header contains duplicate channels attribute".into(),
+                    ));
+                }
+                if attr_type != b"chlist" {
+                    return Err(Error::Decode(
+                        "OpenEXR channels attribute is invalid".into(),
+                    ));
+                }
+                self.channel_bytes_per_pixel = Some(parse_openexr_channels_bpp(value)?);
+            }
+            b"compression" => {
+                if self.compression.is_some() {
+                    return Err(Error::Decode(
+                        "OpenEXR header contains duplicate compression attribute".into(),
+                    ));
+                }
+                if attr_type != b"compression" || value.len() != 1 {
+                    return Err(Error::Decode(
+                        "OpenEXR compression attribute is invalid".into(),
+                    ));
+                }
+                self.compression = Some(value[0]);
+            }
+            b"type" => {
+                if self.part_type.is_some() {
+                    return Err(Error::Decode(
+                        "OpenEXR header contains duplicate type attribute".into(),
+                    ));
+                }
+                if attr_type != b"string" {
+                    return Err(Error::Decode("OpenEXR type attribute is invalid".into()));
+                }
+                self.part_type = Some(value);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
 fn validate_openexr_part_header(
     bytes: &[u8],
     mut offset: usize,
     is_single_layer_tiled: bool,
 ) -> Result<(usize, u64, u64), Error> {
-    let mut data_window: Option<(u64, u64)> = None;
-    let mut tile_desc: Option<ExrTileDesc> = None;
-    let mut channel_bytes_per_pixel: Option<u64> = None;
-    let mut compression: Option<u8> = None;
-    let mut part_type: Option<&[u8]> = None;
+    let mut part = OpenExrPartHeader::default();
 
     for _ in 0..MAX_EXR_ATTRIBUTES_PER_PART {
         let Some(&first) = bytes.get(offset) else {
@@ -3013,7 +3465,7 @@ fn validate_openexr_part_header(
             ));
         };
         if first == 0 {
-            let is_tiled = match part_type {
+            let is_tiled = match part.part_type {
                 None => is_single_layer_tiled,
                 Some(b"tiledimage") => true,
                 Some(b"deepscanline" | b"deeptile") => {
@@ -3024,11 +3476,12 @@ fn validate_openexr_part_header(
                 Some(_) => false,
             };
             let (chunks, layer_bytes) = check_openexr_part_limits(
-                data_window,
-                tile_desc,
+                part.data_window,
+                part.display_window,
+                part.tile_desc,
                 is_tiled,
-                channel_bytes_per_pixel,
-                compression,
+                part.channel_bytes_per_pixel,
+                part.compression,
             )?;
             return Ok((offset + 1, chunks, layer_bytes));
         }
@@ -3056,25 +3509,7 @@ fn validate_openexr_part_header(
             .get(value_start..value_end)
             .ok_or_else(|| Error::Decode("OpenEXR attribute payload is truncated".into()))?;
 
-        if name == b"dataWindow" && attr_type == b"box2i" && value.len() == 16 {
-            data_window = Some(parse_openexr_box2i_size(value)?);
-        } else if name == b"tiles" && attr_type == b"tiledesc" && value.len() == 9 {
-            let tw = u64::from(u32::from_le_bytes([value[0], value[1], value[2], value[3]]));
-            let th = u64::from(u32::from_le_bytes([value[4], value[5], value[6], value[7]]));
-            tile_desc = Some(ExrTileDesc {
-                width: tw,
-                height: th,
-                level_mode: value[8] & 0x0f,
-                rounding_mode: value[8] >> 4,
-            });
-        } else if name == b"channels" && attr_type == b"chlist" {
-            channel_bytes_per_pixel = Some(parse_openexr_channels_bpp(value)?);
-        } else if name == b"compression" && attr_type == b"compression" && value.len() == 1 {
-            compression = Some(value[0]);
-        } else if name == b"type" && attr_type == b"string" {
-            part_type = Some(value);
-        }
-
+        part.record_attribute(name, attr_type, value)?;
         offset = value_end;
     }
 
@@ -5746,6 +6181,7 @@ mod tests {
         };
         let err = super::check_openexr_part_limits(
             Some((1, 1)),
+            None,
             Some(huge_tile),
             true,
             Some(16),
@@ -5763,6 +6199,7 @@ mod tests {
         };
         let err = super::check_openexr_part_limits(
             Some((512, 256)),
+            None,
             Some(large_rle_tile),
             true,
             Some(16),
@@ -5781,6 +6218,7 @@ mod tests {
         };
         let err = super::check_openexr_part_limits(
             Some((65_535, 1)),
+            None,
             Some(dummy_small_tile),
             false,
             Some(256),
@@ -5798,6 +6236,7 @@ mod tests {
         };
         assert!(
             super::check_openexr_part_limits(
+                Some((256, 256)),
                 Some((256, 256)),
                 Some(small_rle_tile),
                 true,
@@ -5881,5 +6320,197 @@ mod tests {
         let err =
             super::enforce_jpeg_metadata_limit(&mut Cursor::new(baseline_multiscan)).unwrap_err();
         assert!(err.to_string().contains("ICC profile"), "{err}");
+    }
+
+    #[test]
+    fn openexr_preflight_rejects_duplicate_padded_and_oversized_display_window_attrs() {
+        let push_attr = |buf: &mut Vec<u8>, name: &[u8], kind: &[u8], value: &[u8]| {
+            buf.extend_from_slice(name);
+            buf.push(0);
+            buf.extend_from_slice(kind);
+            buf.push(0);
+            buf.extend_from_slice(&i32::try_from(value.len()).unwrap().to_le_bytes());
+            buf.extend_from_slice(value);
+        };
+        let box2i = |w: i32, h: i32| -> [u8; 16] {
+            let mut out = [0_u8; 16];
+            out[8..12].copy_from_slice(&(w - 1).to_le_bytes());
+            out[12..16].copy_from_slice(&(h - 1).to_le_bytes());
+            out
+        };
+
+        // Duplicate `compression` attribute must fail closed.
+        let mut dup = super::OPENEXR_MAGIC.to_vec();
+        dup.extend_from_slice(&2_u32.to_le_bytes());
+        push_attr(&mut dup, b"dataWindow", b"box2i", &box2i(16, 16));
+        push_attr(&mut dup, b"compression", b"compression", &[0]);
+        push_attr(&mut dup, b"compression", b"compression", &[9]);
+        dup.push(0);
+        let err = super::validate_openexr_header(&mut Cursor::new(dup)).unwrap_err();
+        assert!(err.to_string().contains("duplicate compression"), "{err}");
+
+        // Padded 2-byte `compression` attribute must fail closed instead of being skipped.
+        let mut padded = super::OPENEXR_MAGIC.to_vec();
+        padded.extend_from_slice(&2_u32.to_le_bytes());
+        push_attr(&mut padded, b"dataWindow", b"box2i", &box2i(16, 16));
+        push_attr(&mut padded, b"compression", b"compression", &[9, 0]);
+        padded.push(0);
+        let err = super::validate_openexr_header(&mut Cursor::new(padded)).unwrap_err();
+        assert!(
+            err.to_string().contains("compression attribute is invalid"),
+            "{err}"
+        );
+
+        // Oversized `displayWindow` behind a tiny `dataWindow` must fail closed.
+        let mut big_display = super::OPENEXR_MAGIC.to_vec();
+        big_display.extend_from_slice(&2_u32.to_le_bytes());
+        push_attr(&mut big_display, b"dataWindow", b"box2i", &box2i(16, 16));
+        push_attr(
+            &mut big_display,
+            b"displayWindow",
+            b"box2i",
+            &box2i(100_000, 100_000),
+        );
+        big_display.push(0);
+        let err = super::validate_openexr_header(&mut Cursor::new(big_display)).unwrap_err();
+        assert!(err.to_string().contains("displayWindow"), "{err}");
+    }
+
+    #[test]
+    fn tiff_and_bigtiff_preflight_bounds_ifd_cycles_and_oversized_tags() {
+        // Classic LE TIFF claiming a 256 MiB SampleFormat (tag 339) in a ~26-byte file.
+        let mut sample_format_bomb = Vec::new();
+        sample_format_bomb.extend_from_slice(b"II\x2a\x00");
+        sample_format_bomb.extend_from_slice(&8_u32.to_le_bytes());
+        sample_format_bomb.extend_from_slice(&1_u16.to_le_bytes()); // 1 IFD entry
+        sample_format_bomb.extend_from_slice(&339_u16.to_le_bytes()); // SampleFormat
+        sample_format_bomb.extend_from_slice(&3_u16.to_le_bytes()); // SHORT (2 bytes)
+        sample_format_bomb.extend_from_slice(&(128_u32 * 1024 * 1024).to_le_bytes());
+        sample_format_bomb.extend_from_slice(&0_u32.to_le_bytes());
+        sample_format_bomb.extend_from_slice(&0_u32.to_le_bytes()); // next IFD = 0
+        let err =
+            super::enforce_embedded_metadata_limits(Cursor::new(sample_format_bomb)).unwrap_err();
+        assert!(err.to_string().contains("safety limit"), "{err}");
+
+        // Classic BE TIFF with oversized ICC profile tag (34675).
+        let mut icc_bomb = Vec::new();
+        icc_bomb.extend_from_slice(b"MM\x00\x2a");
+        icc_bomb.extend_from_slice(&8_u32.to_be_bytes());
+        icc_bomb.extend_from_slice(&1_u16.to_be_bytes());
+        icc_bomb.extend_from_slice(&34_675_u16.to_be_bytes()); // ICC profile
+        icc_bomb.extend_from_slice(&7_u16.to_be_bytes()); // UNDEFINED
+        icc_bomb.extend_from_slice(&(20_u32 * 1024 * 1024).to_be_bytes());
+        icc_bomb.extend_from_slice(&0_u32.to_be_bytes());
+        icc_bomb.extend_from_slice(&0_u32.to_be_bytes());
+        let err = super::enforce_embedded_metadata_limits(Cursor::new(icc_bomb)).unwrap_err();
+        assert!(err.to_string().contains("ICC profile"), "{err}");
+
+        // Classic LE TIFF with an IFD cycle (IFD at 8 points back to 8).
+        let mut cycle = Vec::new();
+        cycle.extend_from_slice(b"II\x2a\x00");
+        cycle.extend_from_slice(&8_u32.to_le_bytes());
+        cycle.extend_from_slice(&0_u16.to_le_bytes());
+        cycle.extend_from_slice(&8_u32.to_le_bytes());
+        let err = super::enforce_embedded_metadata_limits(Cursor::new(cycle)).unwrap_err();
+        assert!(err.to_string().contains("cycle"), "{err}");
+
+        // BigTIFF with external tag offset pointing past EOF.
+        let mut bigtiff_oob = Vec::new();
+        bigtiff_oob.extend_from_slice(b"II\x2b\x00");
+        bigtiff_oob.extend_from_slice(&8_u16.to_le_bytes()); // offset byte size
+        bigtiff_oob.extend_from_slice(&0_u16.to_le_bytes()); // reserved
+        bigtiff_oob.extend_from_slice(&16_u64.to_le_bytes()); // first IFD at 16
+        bigtiff_oob.extend_from_slice(&1_u64.to_le_bytes()); // 1 entry
+        bigtiff_oob.extend_from_slice(&270_u16.to_le_bytes()); // ImageDescription
+        bigtiff_oob.extend_from_slice(&2_u16.to_le_bytes()); // ASCII
+        bigtiff_oob.extend_from_slice(&4096_u64.to_le_bytes()); // > 8 inline, exceeds EOF
+        bigtiff_oob.extend_from_slice(&64_u64.to_le_bytes());
+        bigtiff_oob.extend_from_slice(&0_u64.to_le_bytes()); // next IFD = 0
+        let err = super::enforce_embedded_metadata_limits(Cursor::new(bigtiff_oob)).unwrap_err();
+        assert!(err.to_string().contains("file bounds"), "{err}");
+
+        // BigTIFF with unknown field_type (0) must be rejected so `tiff` 0.11 cannot desync.
+        let mut bigtiff_unknown_type = Vec::new();
+        bigtiff_unknown_type.extend_from_slice(b"II\x2b\x00");
+        bigtiff_unknown_type.extend_from_slice(&8_u16.to_le_bytes());
+        bigtiff_unknown_type.extend_from_slice(&0_u16.to_le_bytes());
+        bigtiff_unknown_type.extend_from_slice(&16_u64.to_le_bytes());
+        bigtiff_unknown_type.extend_from_slice(&1_u64.to_le_bytes());
+        bigtiff_unknown_type.extend_from_slice(&270_u16.to_le_bytes());
+        bigtiff_unknown_type.extend_from_slice(&0_u16.to_le_bytes()); // unknown type
+        bigtiff_unknown_type.extend_from_slice(&0_u64.to_le_bytes());
+        bigtiff_unknown_type.extend_from_slice(&0_u64.to_le_bytes());
+        bigtiff_unknown_type.extend_from_slice(&0_u64.to_le_bytes());
+        let err =
+            super::enforce_embedded_metadata_limits(Cursor::new(bigtiff_unknown_type)).unwrap_err();
+        assert!(err.to_string().contains("unknown type"), "{err}");
+
+        // Classic TIFF using LONG8 (type 16, 8 bytes/elem) with count=4 = 32 external bytes
+        // pointing past EOF must be rejected rather than treated as 4 inline bytes.
+        let mut classic_long8 = Vec::new();
+        classic_long8.extend_from_slice(b"II\x2a\x00");
+        classic_long8.extend_from_slice(&8_u32.to_le_bytes());
+        classic_long8.extend_from_slice(&1_u16.to_le_bytes());
+        classic_long8.extend_from_slice(&270_u16.to_le_bytes());
+        classic_long8.extend_from_slice(&16_u16.to_le_bytes()); // LONG8 (8 bytes)
+        classic_long8.extend_from_slice(&4_u32.to_le_bytes());
+        classic_long8.extend_from_slice(&64_u32.to_le_bytes());
+        classic_long8.extend_from_slice(&0_u32.to_le_bytes());
+        let err = super::enforce_embedded_metadata_limits(Cursor::new(classic_long8)).unwrap_err();
+        assert!(err.to_string().contains("file bounds"), "{err}");
+
+        // Valid synthetic 2-page TIFF passes preflight and rewinds cleanly.
+        let mut valid_tiff = Cursor::new(Vec::new());
+        {
+            let mut encoder = tiff::encoder::TiffEncoder::new(&mut valid_tiff).unwrap();
+            let pixels = [255_u8; 4 * 4 * 4];
+            encoder
+                .write_image::<tiff::encoder::colortype::RGBA8>(4, 4, &pixels)
+                .unwrap();
+            encoder
+                .write_image::<tiff::encoder::colortype::RGBA8>(4, 4, &pixels)
+                .unwrap();
+        }
+        let mut cursor = Cursor::new(valid_tiff.into_inner());
+        super::enforce_tiff_metadata_limits(&mut cursor).unwrap();
+        assert_eq!(cursor.position(), 0);
+    }
+
+    #[test]
+    fn webp_vp8l_preflight_rejects_bad_version_and_oversized_chunk() {
+        let wrap_vp8l = |payload: &[u8]| -> Vec<u8> {
+            let mut webp = b"RIFF".to_vec();
+            let padded = payload.len() + (payload.len() % 2);
+            let riff_len = u32::try_from(4 + 8 + padded).unwrap();
+            webp.extend_from_slice(&riff_len.to_le_bytes());
+            webp.extend_from_slice(b"WEBP");
+            webp.extend_from_slice(b"VP8L");
+            webp.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_le_bytes());
+            webp.extend_from_slice(payload);
+            if !payload.len().is_multiple_of(2) {
+                webp.push(0);
+            }
+            webp
+        };
+
+        // Non-zero VP8L version bits (bits 29..32 = 1) must be rejected.
+        let mut bad_ver = vec![0x2f];
+        let bits = (1_u32 << 29) | 7 | (7 << 14);
+        bad_ver.extend_from_slice(&bits.to_le_bytes());
+        let err =
+            super::enforce_embedded_metadata_limits(Cursor::new(wrap_vp8l(&bad_ver))).unwrap_err();
+        assert!(err.to_string().contains("VP8L version"), "{err}");
+
+        // Tiny 2x2 VP8L frame with > 256 KiB bitstream must be rejected.
+        let mut huge_vp8l = vec![0x2f];
+        let tiny_bits = 1_u32 | (1_u32 << 14); // 2x2, version 0
+        huge_vp8l.extend_from_slice(&tiny_bits.to_le_bytes());
+        huge_vp8l.resize(300_000, 0);
+        let err = super::enforce_embedded_metadata_limits(Cursor::new(wrap_vp8l(&huge_vp8l)))
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("VP8L chunk exceeds safety limit"),
+            "{err}"
+        );
     }
 }

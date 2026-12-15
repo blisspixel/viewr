@@ -28,7 +28,7 @@ pub(crate) struct WorkerKiller {
     #[cfg(windows)]
     job: std::sync::Arc<windows::JobHandle>,
     #[cfg(unix)]
-    process_group: i32,
+    process_group: std::sync::Arc<std::sync::Mutex<Option<i32>>>,
 }
 
 impl WorkerGuard {
@@ -43,9 +43,18 @@ impl WorkerKiller {
     pub(crate) fn terminate(&self) -> std::io::Result<()> {
         #[cfg(unix)]
         {
+            let pgid_slot = self
+                .process_group
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(pgid) = *pgid_slot else {
+                return Ok(());
+            };
             // SAFETY: the child is placed in a private process group whose id is
-            // its PID before exec. A negative id targets only that group.
-            if unsafe { libc::kill(-self.process_group, libc::SIGKILL) } != 0 {
+            // its PID before exec. Holding `process_group` until `terminate()`
+            // reaps the child and clears the slot prevents signaling a recycled
+            // PGID from a concurrent deadline thread.
+            if unsafe { libc::kill(-pgid, libc::SIGKILL) } != 0 {
                 let error = std::io::Error::last_os_error();
                 if error.raw_os_error() != Some(libc::ESRCH) {
                     return Err(error);
@@ -79,7 +88,9 @@ pub(crate) fn harden_child(child: &Child) -> std::io::Result<WorkerGuard> {
         let process_group = i32::try_from(child.id())
             .map_err(|_| std::io::Error::other("worker process id is not representable"))?;
         Ok(WorkerGuard {
-            killer: WorkerKiller { process_group },
+            killer: WorkerKiller {
+                process_group: std::sync::Arc::new(std::sync::Mutex::new(Some(process_group))),
+            },
         })
     }
 
@@ -175,13 +186,62 @@ mod unix {
     }
 }
 
+/// Check whether a pooled worker is still running, disarming its Unix process-group
+/// killer atomically if `try_wait` reaps the child.
+pub(crate) fn is_alive(child: &mut Child, guard: &WorkerGuard) -> bool {
+    #[cfg(unix)]
+    {
+        let mut pgid_slot = guard
+            .killer
+            .process_group
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match child.try_wait() {
+            Ok(None) => true,
+            Ok(Some(_)) => {
+                *pgid_slot = None;
+                false
+            }
+            Err(_) => false,
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _ = guard;
+        child.try_wait().is_ok_and(|status| status.is_none())
+    }
+}
+
 /// Best-effort kill of a worker containment unit we are discarding.
 pub(crate) fn terminate(child: &mut Child, guard: &WorkerGuard) {
-    let _ = guard.killer.terminate();
-    // Direct-handle fallback covers a platform containment failure without a
-    // PID lookup and therefore cannot target an unrelated process.
-    let _ = child.kill();
-    let _ = child.wait();
+    #[cfg(unix)]
+    {
+        let mut pgid_slot = guard
+            .killer
+            .process_group
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(pgid) = *pgid_slot {
+            // SAFETY: `pgid` is still an unreaped child owned by `child` because
+            // this lock serializes signaling with `child.wait()` and clearing.
+            let _ = unsafe { libc::kill(-pgid, libc::SIGKILL) };
+        }
+        // Direct-handle fallback covers a platform containment failure without a
+        // PID lookup and therefore cannot target an unrelated process.
+        let _ = child.kill();
+        let _ = child.wait();
+        *pgid_slot = None;
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _ = guard.killer.terminate();
+        // Direct-handle fallback covers a platform containment failure without a
+        // PID lookup and therefore cannot target an unrelated process.
+        let _ = child.kill();
+        let _ = child.wait();
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -352,10 +412,26 @@ mod tests {
         configure_command(&mut command).unwrap();
         let mut child = command.spawn().unwrap();
         let guard = harden_child(&child).unwrap();
+        let killer = guard.killer();
 
         std::thread::sleep(Duration::from_millis(100));
-        guard.killer().terminate().unwrap();
-        assert!(!child.wait().unwrap().success());
+        assert!(super::is_alive(&mut child, &guard));
+        super::terminate(&mut child, &guard);
+        assert!(!super::is_alive(&mut child, &guard));
+        #[cfg(unix)]
+        {
+            assert!(
+                killer
+                    .process_group
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_none()
+            );
+            // Subsequent deadline-thread calls must be a safe no-op after reap.
+            killer.terminate().unwrap();
+        }
+        #[cfg(not(unix))]
+        let _ = killer;
     }
 
     #[test]
@@ -448,7 +524,25 @@ mod tests {
             .stderr(Stdio::null());
         configure_command(&mut command).unwrap();
         let mut child = command.spawn().unwrap();
-        let _guard = harden_child(&child).unwrap();
+        let guard = harden_child(&child).unwrap();
+        // Poll via `is_alive` so natural child exit disarms the retained Unix PGID.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while super::is_alive(&mut child, &guard) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "group escape child did not exit within 10s"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            guard
+                .killer()
+                .process_group
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_none()
+        );
+        guard.killer().terminate().unwrap();
         assert!(child.wait().unwrap().success());
     }
 

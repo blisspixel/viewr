@@ -138,9 +138,10 @@ impl DecodedPages {
     }
 
     fn decode_tiff(
-        file: impl Read + Seek,
+        mut file: impl Read + Seek,
         is_current: &impl Fn() -> bool,
     ) -> Result<Option<Self>, Error> {
+        crate::decode::enforce_tiff_metadata_limits(&mut file)?;
         let mut decoder = tiff::decoder::Decoder::new(BufReader::new(file))
             .map_err(|error| page_decode_error(&error.to_string()))?
             .with_limits(tiff_limits());

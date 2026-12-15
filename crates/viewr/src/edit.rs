@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use image::{ColorType, ExtendedColorType, ImageEncoder as _, ImageFormat};
 use little_exif::exif_tag::ExifTag;
 use little_exif::filetype::FileExtension;
+use little_exif::ifd::ExifTagGroup;
 use little_exif::metadata::Metadata;
 
 use crate::color::WorkingColorEncoding;
@@ -929,19 +930,31 @@ pub fn path_supports_exif(path: &Path) -> bool {
 
 /// Normalize tags whose meaning changes after Viewr has decoded, oriented, or
 /// cropped the pixels. Descriptive, camera, and GPS metadata remains intact.
+///
+/// Strips orientation, dimension, thumbnail, and strip tags across every EXIF
+/// IFD group so pre-crop thumbnails or misgrouped dimensions cannot survive
+/// export inside sub-IFDs.
 fn normalize_export_metadata(metadata: &mut Metadata, width: u32, height: u32) {
-    for tag in [
-        ExifTag::Orientation(Vec::new()),
-        ExifTag::ImageWidth(Vec::new()),
-        ExifTag::ImageHeight(Vec::new()),
-        ExifTag::ExifImageWidth(Vec::new()),
-        ExifTag::ExifImageHeight(Vec::new()),
-        ExifTag::ThumbnailOffset(Vec::new(), Vec::new()),
-        ExifTag::ThumbnailLength(Vec::new()),
-        ExifTag::StripOffsets(Vec::new(), Vec::new()),
-        ExifTag::StripByteCounts(Vec::new()),
+    const STRIPPED_HEX_TAGS: [u16; 9] = [
+        0x0112, // Orientation
+        0x0100, // ImageWidth
+        0x0101, // ImageHeight
+        0xa002, // ExifImageWidth
+        0xa003, // ExifImageHeight
+        0x0201, // ThumbnailOffset
+        0x0202, // ThumbnailLength
+        0x0111, // StripOffsets
+        0x0117, // StripByteCounts
+    ];
+    for group in [
+        ExifTagGroup::GENERIC,
+        ExifTagGroup::EXIF,
+        ExifTagGroup::GPS,
+        ExifTagGroup::INTEROP,
     ] {
-        metadata.remove_tag(tag);
+        for hex in STRIPPED_HEX_TAGS {
+            metadata.remove_tag_by_hex_group(hex, group);
+        }
     }
 
     metadata.set_tag(ExifTag::Orientation(vec![1]));
@@ -2051,5 +2064,42 @@ mod tests {
                 _ => None,
             })
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn normalize_export_metadata_strips_sub_ifd_thumbnails_and_strips() {
+        let mut metadata = Metadata::new();
+        metadata.set_tag(ExifTag::UnknownINT32U(
+            vec![128],
+            0x0201,
+            little_exif::ifd::ExifTagGroup::EXIF,
+        ));
+        metadata.set_tag(ExifTag::UnknownINT32U(
+            vec![64],
+            0x0202,
+            little_exif::ifd::ExifTagGroup::EXIF,
+        ));
+        metadata.set_tag(ExifTag::UnknownINT32U(
+            vec![256],
+            0x0111,
+            little_exif::ifd::ExifTagGroup::INTEROP,
+        ));
+        metadata.set_tag(ExifTag::UnknownINT32U(
+            vec![32],
+            0x0117,
+            little_exif::ifd::ExifTagGroup::INTEROP,
+        ));
+        metadata.set_tag(ExifTag::ImageDescription("keep me".to_string()));
+
+        super::normalize_export_metadata(&mut metadata, 320, 240);
+
+        let remaining_hexes: Vec<u16> = metadata.into_iter().map(ExifTag::as_u16).collect();
+        assert!(!remaining_hexes.contains(&0x0201));
+        assert!(!remaining_hexes.contains(&0x0202));
+        assert!(!remaining_hexes.contains(&0x0111));
+        assert!(!remaining_hexes.contains(&0x0117));
+        assert_eq!(tag_u16(&metadata, 0x0112), vec![1]);
+        assert_eq!(tag_u32(&metadata, 0x0100), vec![320]);
+        assert_eq!(tag_u32(&metadata, 0x0101), vec![240]);
     }
 }

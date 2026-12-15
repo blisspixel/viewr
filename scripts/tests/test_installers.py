@@ -183,9 +183,10 @@ elif len(sys.argv) == 3 and sys.argv[1] == "-Zl":
             mode = stat.filemode(mode_bits)
             total_uncomp += info.file_size
             total_comp += info.compress_size
+            method = "stor" if info.compress_type == zipfile.ZIP_STORED else "defN"
             print(
                 f"{mode}  2.0 unx {info.file_size:8d} b- {info.compress_size:8d} "
-                f"stor 26-Dec-07 00:00 {info.filename}"
+                f"{method} 26-Dec-07 00:00 {info.filename}"
             )
         noun = "file" if len(infos) == 1 else "files"
         print(
@@ -753,26 +754,30 @@ class WindowsInstallerContractTests(unittest.TestCase):
         snippet = ps1[start : start + 420]
         self.assertIn("IsNullOrEmpty($userPath)", snippet)
 
-    def test_network_requests_set_timeouts_and_extraction_counts_real_bytes(
+    def test_network_requests_enforce_https_redirects_and_extraction_counts_real_bytes(
         self,
     ) -> None:
         ps1 = (REPOSITORY_ROOT / "install.ps1").read_text(encoding="utf-8")
-        self.assertIn("TimeoutSec         = 60", ps1)
-        self.assertIn("MaximumRedirection = 5", ps1)
-        self.assertIn("OperationTimeoutSeconds", ps1)
-        for line in ps1.splitlines():
-            stripped = line.strip()
-            if stripped.startswith(
-                (
-                    "Invoke-RestMethod ",
-                    "$release = Invoke-RestMethod ",
-                    "Invoke-WebRequest ",
-                )
-            ):
-                self.assertIn("@webParams", stripped)
+        self.assertIn("function Invoke-HttpsRequest", ps1)
+        self.assertIn("$request.AllowAutoRedirect = $false", ps1)
+        self.assertIn("$request.Timeout = $TimeoutMs", ps1)
+        self.assertIn("$request.ReadWriteTimeout = $TimeoutMs", ps1)
+        self.assertIn('$nextUri.Scheme -cne "https"', ps1)
+        self.assertNotIn("Invoke-RestMethod", ps1)
+        self.assertNotIn("Invoke-WebRequest", ps1)
         self.assertNotIn("ExtractToDirectory(", ps1)
         self.assertIn("$extractedBytes += [int64]$read", ps1)
         self.assertIn("$extractedBytes -gt $maxUncompressedBytes", ps1)
+
+    def test_unix_installer_hardens_ifs_staging_and_stored_zip_check(self) -> None:
+        sh = INSTALLER.read_text(encoding="utf-8")
+        self.assertIn("IFS=$(printf ' \\t\\nx')", sh)
+        self.assertIn("IFS=${IFS%x}", sh)
+        self.assertIn('mktemp -d "$releases_dir/.installing-$tag-XXXXXX"', sh)
+        self.assertNotIn(".installing-$tag-$$", sh)
+        self.assertNotIn(".backup-$tag-$$", sh)
+        self.assertNotIn(".viewr-link-$$", sh)
+        self.assertIn('$7 != "stor"', sh)
 
     def test_directory_deletes_retry_transient_windows_file_locks(self) -> None:
         ps1 = (REPOSITORY_ROOT / "install.ps1").read_text(encoding="utf-8")

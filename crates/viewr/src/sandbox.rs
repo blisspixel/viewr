@@ -570,7 +570,7 @@ fn get_worker() -> Result<DaemonWorker, Error> {
     let pool = WORKER_POOL.get_or_init(|| Mutex::new(Vec::new()));
     if let Ok(mut workers) = pool.lock() {
         while let Some(mut worker) = workers.pop() {
-            if worker.child.try_wait().is_ok_and(|status| status.is_none()) {
+            if worker_limit::is_alive(&mut worker.child, &worker.guard) {
                 return Ok(worker);
             }
         }

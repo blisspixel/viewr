@@ -1994,12 +1994,22 @@ fn write_rating_windows(
     let backup_path = vacant_transaction_path(parent, ".viewr-rating-backup-")
         .map_err(|error| map_io_error(&error))?;
     let work_path = work.into_temp_path();
-    if let Err(error) = crate::fs::replace_file(path, &work_path, Some(&backup_path)) {
-        let recovery = reconcile_failed_replace(path, &backup_path, source, &pristine, &error);
-        if recovery == RatingWriteError::RecoveryFailed {
-            let _ = work_path.keep();
-        }
-        return Err(recovery);
+    if let Err(error) =
+        crate::fs::replace_file_no_follow_with_backup(path, &work_path, &backup_path, source)
+    {
+        return match error {
+            crate::fs::ReplaceWithBackupError::SourceChanged => {
+                Err(RatingWriteError::SourceChanged)
+            }
+            crate::fs::ReplaceWithBackupError::Io(io_error) => {
+                let recovery =
+                    reconcile_failed_replace(path, &backup_path, source, &pristine, &io_error);
+                if recovery == RatingWriteError::RecoveryFailed {
+                    let _ = work_path.keep();
+                }
+                Err(recovery)
+            }
+        };
     }
 
     if !source.same_object_at_path(&backup_path)
@@ -2094,7 +2104,7 @@ fn write_rating_windows(
             Some(&verified),
         ));
     }
-    if let Err(error) = remove_windows_backup_after_commit(&backup_path) {
+    if let Err(error) = remove_windows_backup_after_commit(&backup_path, source) {
         log::debug!(
             "rating backup cleanup failed after verified commit: {:?}",
             error.kind()
@@ -2112,18 +2122,25 @@ fn write_rating_windows(
 }
 
 #[cfg(target_os = "windows")]
-fn remove_windows_backup_after_commit(backup_path: &Path) -> io::Result<()> {
+fn remove_windows_backup_after_commit(backup_path: &Path, source: &ImageSource) -> io::Result<()> {
     for attempt in 0..4 {
-        match std::fs::remove_file(backup_path) {
-            Ok(()) => return Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(error) if attempt < 3 => {
+        match crate::fs::delete_regular_file_if_same_object(backup_path, source, false) {
+            Ok(()) | Err(crate::fs::HandleDeleteError::Missing) => return Ok(()),
+            Err(crate::fs::HandleDeleteError::OperationFailed(error)) if attempt < 3 => {
                 // Antivirus or filesystem indexers can briefly hold the backup
-                // immediately after ReplaceFileW; retry briefly before failing.
+                // immediately after replacement; retry briefly before failing.
                 let _ = error;
                 std::thread::sleep(std::time::Duration::from_millis(15));
             }
-            Err(error) => return Err(error),
+            Err(crate::fs::HandleDeleteError::OperationFailed(error)) => return Err(error),
+            Err(
+                crate::fs::HandleDeleteError::Changed | crate::fs::HandleDeleteError::Unsupported,
+            ) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "rating backup changed before cleanup",
+                ));
+            }
         }
     }
     Ok(())
@@ -2495,10 +2512,9 @@ fn reconcile_failed_replace(
     replace_error: &io::Error,
 ) -> RatingWriteError {
     if source.same_object_at_path(target) {
-        if backup.exists()
-            && (!source.same_object_at_path(backup) || std::fs::remove_file(backup).is_err())
-        {
-            return RatingWriteError::RecoveryFailed;
+        match crate::fs::delete_regular_file_if_same_object(backup, source, false) {
+            Ok(()) | Err(crate::fs::HandleDeleteError::Missing) => {}
+            Err(_) => return RatingWriteError::RecoveryFailed,
         }
         return match accepted_matches_snapshot(source, pristine) {
             Ok(true) => map_io_error(replace_error),
@@ -2545,9 +2561,6 @@ fn restore_retained_source(
             let Some(replacement) = replacement else {
                 return RestoreSourceOutcome::UnsupportedTarget;
             };
-            if !replacement.same_object_at_path(target) {
-                return RestoreSourceOutcome::IdentityMismatch;
-            }
             let Ok(parent) = rating_parent_dir(target) else {
                 return RestoreSourceOutcome::OperationFailed(None);
             };
@@ -2557,24 +2570,59 @@ fn restore_retained_source(
                     return RestoreSourceOutcome::OperationFailed(error.raw_os_error());
                 }
             };
-            if let Err(error) = std::fs::rename(target, &displaced) {
-                return RestoreSourceOutcome::OperationFailed(error.raw_os_error());
+            match crate::fs::rename_regular_file_if_same_object(target, &displaced, replacement) {
+                Ok(()) => {}
+                Err(crate::fs::HandleRenameError::IdentityMismatch) => {
+                    return RestoreSourceOutcome::IdentityMismatch;
+                }
+                Err(crate::fs::HandleRenameError::UnsupportedTarget) => {
+                    return RestoreSourceOutcome::UnsupportedTarget;
+                }
+                Err(crate::fs::HandleRenameError::Io(error)) => {
+                    return RestoreSourceOutcome::OperationFailed(error.raw_os_error());
+                }
             }
-            if !replacement.same_object_at_path(&displaced) {
-                let _ = std::fs::rename(&displaced, target);
-                return RestoreSourceOutcome::IdentityMismatch;
+            match crate::fs::rename_regular_file_if_same_object(backup, target, source) {
+                Ok(()) => {}
+                Err(error) => {
+                    let _ = crate::fs::rename_regular_file_if_same_object(
+                        &displaced,
+                        target,
+                        replacement,
+                    );
+                    return match error {
+                        crate::fs::HandleRenameError::IdentityMismatch => {
+                            RestoreSourceOutcome::BackupMismatch
+                        }
+                        crate::fs::HandleRenameError::UnsupportedTarget => {
+                            RestoreSourceOutcome::UnsupportedTarget
+                        }
+                        crate::fs::HandleRenameError::Io(io_error) => {
+                            RestoreSourceOutcome::OperationFailed(io_error.raw_os_error())
+                        }
+                    };
+                }
             }
-            if let Err(error) = std::fs::rename(backup, target) {
-                let _ = std::fs::rename(&displaced, target);
-                return RestoreSourceOutcome::OperationFailed(error.raw_os_error());
-            }
-            if std::fs::remove_file(&displaced).is_err() {
+            if crate::fs::delete_regular_file_if_same_object(&displaced, replacement, false)
+                .is_err()
+            {
                 return RestoreSourceOutcome::OperationFailed(None);
             }
             Ok(())
         }
         Ok(_) => return RestoreSourceOutcome::UnsupportedTarget,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => std::fs::rename(backup, target),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            match crate::fs::rename_regular_file_if_same_object(backup, target, source) {
+                Ok(()) => Ok(()),
+                Err(crate::fs::HandleRenameError::IdentityMismatch) => {
+                    return RestoreSourceOutcome::BackupMismatch;
+                }
+                Err(crate::fs::HandleRenameError::UnsupportedTarget) => {
+                    return RestoreSourceOutcome::UnsupportedTarget;
+                }
+                Err(crate::fs::HandleRenameError::Io(io_error)) => Err(io_error),
+            }
+        }
         Err(error) => return RestoreSourceOutcome::OperationFailed(error.raw_os_error()),
     };
     if let Err(error) = restored {
@@ -3661,9 +3709,18 @@ mod tests {
     fn windows_backup_cleanup_ignores_not_found_and_removes_existing_backup() {
         let dir = tempfile::tempdir().unwrap();
         let backup = dir.path().join("backup.tmp");
-        assert!(super::remove_windows_backup_after_commit(&backup).is_ok());
+        let other = dir.path().join("other.tmp");
+        fs::write(&other, b"other").unwrap();
+        let other_source = ImageSource::open_regular(&other).unwrap();
+        assert!(super::remove_windows_backup_after_commit(&backup, &other_source).is_ok());
+
         fs::write(&backup, b"backup").unwrap();
-        assert!(super::remove_windows_backup_after_commit(&backup).is_ok());
+        // Mismatched source identity must refuse to delete the backup.
+        assert!(super::remove_windows_backup_after_commit(&backup, &other_source).is_err());
+        assert!(backup.exists());
+
+        let backup_source = ImageSource::open_regular(&backup).unwrap();
+        assert!(super::remove_windows_backup_after_commit(&backup, &backup_source).is_ok());
         assert!(!backup.exists());
     }
 }

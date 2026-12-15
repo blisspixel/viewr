@@ -508,6 +508,13 @@ pub(crate) fn run_documented_installer(windows_command: &str, unix_command: &str
 /// Putting `-q` first disables `~/.curlrc` so a local config file cannot inject
 /// unexpected curl options; explicit HTTPS-only protocol, TLS 1.2+, timeouts,
 /// and redirect bounds prevent plaintext downgrades and hangs.
+#[cfg_attr(
+    windows,
+    allow(
+        dead_code,
+        reason = "Windows spawns powershell; Unix builds and the tests use this helper"
+    )
+)]
 pub(crate) fn hardened_unix_installer_command(unix_command: &str) -> String {
     if let Some(rest) = unix_command.strip_prefix("curl -fsSL ") {
         format!(
@@ -521,6 +528,13 @@ pub(crate) fn hardened_unix_installer_command(unix_command: &str) -> String {
 /// Harden the Windows installer command when executed by `viewr update` on
 /// Windows PowerShell 5.1 by pinning TLS 1.2/1.3, bounding redirects and
 /// timeouts on `irm`, and stopping on download errors.
+#[cfg_attr(
+    not(windows),
+    allow(
+        dead_code,
+        reason = "Unix spawns bash; Windows builds and the tests use this helper"
+    )
+)]
 pub(crate) fn hardened_windows_installer_command(windows_command: &str) -> String {
     let command = if let Some(rest) = windows_command.strip_prefix("irm ") {
         format!("irm -TimeoutSec 60 -MaximumRedirection 5 {rest}")

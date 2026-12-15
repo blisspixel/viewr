@@ -35,13 +35,13 @@ all-c = ["avif", "heic", "raw"]
 [dependencies]
 viewr-protocol = { path = "../viewr-protocol" }
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
-libavif-image = { version = "0.14", optional = true }
-libavif-sys = { version = "0.17", optional = true }
+libavif-image = { version = "0.15", optional = true }
+libavif-sys = { version = "0.18", optional = true }
 # Ubuntu 26.04, the pinned Linux C-decoder validation host, provides libheif
 # 1.21. The wrapper stays on the v1.17 API floor so a build against that older
 # line still compiles. The newer default `latest` feature stays off here.
 libheif-rs = {
-    version = "2.7",
+    version = "3.0",
     optional = true,
     default-features = false,
     features = ["v1_17"],

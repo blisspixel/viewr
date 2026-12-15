@@ -5,6 +5,7 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+- Upgrade `resvg` to 0.51.0, `trash` to 5.4.2 (with explicit `freedesktop` support), optional C-decoder wrappers (`libavif-image` 0.15, `libavif-sys` 0.18, `libheif-rs` 3.0), `arbitrary` 1.5.0, compatible lockfile patches, and pinned `taiki-e/install-action` v2.91.1.
 - Reject links when opening installer markers and limit preference paths to the three supported file names.
 
 ## 0.8.1 - 2026-12-08

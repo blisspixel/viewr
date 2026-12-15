@@ -153,8 +153,9 @@ Four version states must not be conflated:
    currently v0.8.3.
 2. **Workspace version:** the semantic version compiled into `viewr`, used in
    archive names, and recorded in `Cargo.toml` and `Cargo.lock`. It is currently
-   `0.8.3`, the published security, reliability, accessibility, localization,
-   and quality patch. The changelog records that work under 0.8.3.
+   `0.8.4`, prepared for the security, reliability, accessibility, localization,
+   and quality patch over v0.8.3. The changelog records that work under
+   Unreleased until the tag-ready change.
 3. **Candidate identity:** the full commit SHA plus one non-publishing
    `Release artifacts` workflow run. A candidate is not a public release, even
    when its workspace version matches the public version. Never identify it by
@@ -310,6 +311,22 @@ installers until the tag-ready change. Open representative-hardware, native
 assistive-technology, original-M1, and native catalog rows remain open and are
 disclosed in `docs/releases/v0.8.3.md`.
 
+The v0.8.4 preparation advances the workspace version for the security,
+reliability, accessibility, localization, and quality patch over v0.8.3. It
+includes the `egui` 0.38.1 family and workflow hardening (#382), OpenEXR, JXL
+`patches()`, Classic/BigTIFF, WebP `VP8L`, ICC `curv`, EXIF sub-IFD, Unix
+worker PGID, Windows handle-bound fs, and HTTPS-only installer redirect
+hardening (#383), Compare/Collage preview and GPU limits, Undo Trash mode
+preservation, crop drag/progress, auxiliary sequence, animation/page
+pre-validation, RAII wake, and Windows case-rename fixes (#384), and modal
+disabling, 640x480 layout, Compare read-only ratings, Tools High Contrast and
+shortcuts, macOS Option crop fine-tune and AppleDouble filtering, ES/FR/DE
+grammar/calque/typography polish, DNG/ARW format detection, CLI help/`--`
+parsing, and sandbox manifest synchronization (#385). README and INSTALL stay
+on the published v0.8.3 installers until the tag-ready change. Open
+representative-hardware, native assistive-technology, original-M1, and native
+catalog rows remain open and are disclosed in `docs/releases/v0.8.4.md`.
+
 Application source, dependencies, workflows, packaging, or user-facing behavior
 instructions changed after a candidate run invalidate that candidate and all
 evidence affected by it. Evidence records, actual release dates, public
@@ -347,7 +364,7 @@ production environment.
    validator when the required platform records are available:
 
    ```text
-   python -B scripts/product_quality_evidence.py gate docs/release-evidence/product-quality/v0.8.3
+   python -B scripts/product_quality_evidence.py gate docs/release-evidence/product-quality/v0.8.4
    ```
 
 2. On a feature branch, make the single version transition described in

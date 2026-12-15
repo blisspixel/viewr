@@ -19,8 +19,8 @@ Two rules hold across every phase:
 | Item | State |
 | --- | --- |
 | Published install target | Immutable [v0.8.3](https://github.com/blisspixel/viewr/releases/tag/v0.8.3), the security, reliability, accessibility, localization, and quality patch, with its uncollected acceptance rows disclosed |
-| Workspace version | `0.8.3`, the published security, reliability, accessibility, localization, and quality patch |
-| Source after that tag | Status-only publication record for `v0.8.3` |
+| Workspace version | `0.8.4`, prepared for the security, reliability, accessibility, localization, and quality patch over `v0.8.3` |
+| Source after that tag | Candidate preparation for `v0.8.4` (`docs/releases/v0.8.4.md`, [Unreleased](../CHANGELOG.md)); `README.md` and `docs/INSTALL.md` stay on `v0.8.3` until tag-ready |
 | Active milestone | **v0.9.0** publisher authentication (Windows Authenticode, macOS Developer ID signing and notarization, verified Linux package) plus remaining representative-hardware and assistive-technology acceptance rows |
 | Next version update | Advance to v0.9.0 only in a reviewed release-preparation change after signing credentials and acceptance gates are ready |
 | Next tag allowed | **v0.9.0** after publisher authentication and remaining acceptance gates close (narrow patch tags or post-v0.8 feature work stay on `main` first) |
@@ -155,6 +155,9 @@ v0.8.2  Security, concurrency, QoL patch  [released, acceptance rows open]
    |
    v
 v0.8.3  Security, a11y, l10n, QoL patch   [released, acceptance rows open]
+   |
+   v
+v0.8.4  Security, a11y, l10n, QoL patch   [candidate, acceptance rows open]
    |
    v
 v0.9.0  Publisher-authenticated RC        [next]

@@ -37,6 +37,8 @@ Start with the document that matches the task.
 
 - [Roadmap](ROADMAP.md): the current release dashboard, version update points,
   ordered next steps, completed phases, and explicit non-goals.
+- [v0.8.4 release notes](releases/v0.8.4.md): candidate security, reliability,
+  accessibility, localization, and quality patch notes and explicit preview limits.
 - [v0.8.3 release notes](releases/v0.8.3.md): published security, reliability,
   accessibility, localization, and quality patch notes and explicit preview limits.
 - [v0.8.2 release notes](releases/v0.8.2.md): published security, concurrency,

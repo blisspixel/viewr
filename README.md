@@ -41,17 +41,17 @@ docked panels, appearance presets, collage, and Two-Up Compare, see
 
 ## Install
 
-v0.8.1 is the preview described here. Its portable archives are checksummed and
+v0.8.2 is the preview described here. Its portable archives are checksummed and
 attested, but they are not Authenticode-signed on Windows or notarized on macOS.
 Normal operating-system trust warnings may appear; do not disable platform
 security controls to launch viewr. The representative-hardware and
 assistive-technology matrices remain open and are recorded in the
-[v0.8.1 release notes](docs/releases/v0.8.1.md).
+[v0.8.2 release notes](docs/releases/v0.8.2.md).
 
 ### Windows 10 or 11, x64
 
 ```powershell
-irm https://github.com/blisspixel/viewr/releases/download/v0.8.1/install.ps1 | iex
+irm https://github.com/blisspixel/viewr/releases/download/v0.8.2/install.ps1 | iex
 ```
 
 Installs for the current user under `%LOCALAPPDATA%\Programs\viewr`, adds it to
@@ -61,16 +61,16 @@ background updater.
 ### macOS or Linux
 
 ```sh
-curl -fsSL https://github.com/blisspixel/viewr/releases/download/v0.8.1/install.sh | sh
+curl -fsSL https://github.com/blisspixel/viewr/releases/download/v0.8.2/install.sh | sh
 ```
 
 Installs under `~/.local` on Apple Silicon macOS, Intel macOS, and x86-64 glibc
 Linux (built on Ubuntu 24.04; measured GLIBC floor is 2.39, using desktop ID
 `io.github.blisspixel.viewr`).
 
-Both commands fetch the immutable v0.8.1 installer script, which verifies the
+Both commands fetch the immutable v0.8.2 installer script, which verifies the
 SHA-256 sidecar and internal per-file manifest before installing the newest
-stable release (pin with `VIEWR_VERSION=0.8.1` or `-Version 0.8.1`). For
+stable release (pin with `VIEWR_VERSION=0.8.2` or `-Version 0.8.2`). For
 review-first install, manual verification, `viewr update`, file associations,
 uninstall, Linux identity migration, or source builds, see
 [Installing viewr](docs/INSTALL.md).
@@ -145,11 +145,11 @@ only when you run them):
 
 ## Project status and development
 
-v0.8.1 is the current security, two-up compare, and quality patch on the v0.8
-line in [Roadmap](docs/ROADMAP.md#order-of-operations-to-10): v0.8 release
-readiness, v0.9 publisher authentication (Authenticode and Apple notarization),
-then v1.0. Open acceptance gaps (representative hardware, screen readers, original-M1
-receipt, and native catalog review) are tracked in
+v0.8.2 is the current security, concurrency, compare-accessibility, and quality
+patch on the v0.8 line in [Roadmap](docs/ROADMAP.md#order-of-operations-to-10):
+v0.8 release readiness, v0.9 publisher authentication (Authenticode and Apple
+notarization), then v1.0. Open acceptance gaps (representative hardware, screen
+readers, original-M1 receipt, and native catalog review) are tracked in
 [Roadmap](docs/ROADMAP.md), [Product quality](docs/PRODUCT-QUALITY.md), and
 [Publishing](docs/PUBLISHING.md).
 

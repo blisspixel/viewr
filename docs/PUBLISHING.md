@@ -140,10 +140,11 @@ Four version states must not be conflated:
    currently v0.8.1.
 2. **Workspace version:** the semantic version compiled into `viewr`, used in
    archive names, and recorded in `Cargo.toml` and `Cargo.lock`. It is currently
-   `0.8.2`, prepared for the security, concurrency, compare-accessibility, and
-   quality patch candidate while `README.md` and `docs/INSTALL.md` stay on the
-   published v0.8.1 installers. The changelog records candidate work under
-   Unreleased until the tag-ready change.
+   `0.8.2`, verified candidate and tag-ready for the security, concurrency,
+   compare-accessibility, and quality patch. The changelog dates `0.8.2` on
+   `2026-12-15`, and `README.md` and `docs/INSTALL.md` point to the intended
+   immutable `v0.8.2` URLs. Those assets do not exist until the tag is
+   published.
 3. **Candidate identity:** the full commit SHA plus one non-publishing
    `Release artifacts` workflow run. A candidate is not a public release, even
    when its workspace version matches the public version. Never identify it by
@@ -1235,6 +1236,37 @@ self-test in 0.25 ms, in memory, no network; worker IPC probe passed). The
 archive was not installed. Representative-hardware, native screen-reader,
 macOS bundle, Windows/macOS interactive file-association, original-M1, and
 native catalog review rows remain open.
+
+For v0.8.2, [main CI run 49469980626](https://github.com/blisspixel/viewr/actions/runs/49469980626),
+[fuzz run 49469980644](https://github.com/blisspixel/viewr/actions/runs/49469980644),
+and [CodeQL run 49469979231](https://github.com/blisspixel/viewr/actions/runs/49469979231)
+passed on candidate commit `1ff4d2067e35b3be34cd630ff198c5b2bd386742`.
+One non-publishing [candidate run 49472677149](https://github.com/blisspixel/viewr/actions/runs/49472677149)
+repeated the complete quality and fuzz gates and built all four archives.
+Publication stayed skipped. All four downloads passed their sidecars and the
+official manifest verifier (`scripts/release_artifact.py verify`). Each archive
+includes the v0.8.2 notes. The Linux manifest records GLIBC floor 2.39. The
+complete fixture set verified against checksum-manifest SHA-256
+`0ca94fd40b372c94fcdf45d7c530829cb2345b597725db7bbbfacc1b07fc12a2`, unchanged
+from v0.8.1.
+
+| Candidate target | Archive SHA-256 |
+| --- | --- |
+| Windows x64 | `737c7f0f82b38a76afab3bc708887ea8fe274c8af9a00f5c1dd1c76aa0cdc3bc` |
+| macOS Intel | `95691affba3f7fe670bc469f87ff23da32d218403de48a623e3e594cd4e9faf1` |
+| macOS Apple Silicon | `0817c33ca62f472c121057769d434cb78cb83710f9a1068518860f54f3320b1e` |
+| Linux x64 | `505beeb1c9f8a9335a5667614c69713b306d5b426397bd39953644d3708e695b` |
+
+The extracted Windows candidate reports `viewr 0.8.2`, and its doctor report
+passed every critical check without opening a window (64x48 PNG decode self-test
+in 0.23 ms, in memory, no network; worker IPC probe passed). The archive was
+not installed. The tag-ready follow-up changes release status, changelog
+dating, immutable links, and doc assertions only. Application source,
+dependencies, workflows, and packaging remain identical to the verified
+candidate. Representative-hardware and native screen-reader acceptance, macOS
+application-bundle installation, interactive Windows and macOS file-association
+acceptance, an original-M1 receipt, and native catalog review remain open.
+Unsigned archives remain unsigned. This candidate is not yet a public release.
 
 ## Required before a broadly recommended 1.0
 

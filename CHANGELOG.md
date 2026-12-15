@@ -5,6 +5,8 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+## 0.8.2 - 2026-12-15
+
 - Upgrade `resvg` to 0.51.0, `trash` to 5.4.2 (with explicit `freedesktop` support), optional C-decoder wrappers (`libavif-image` 0.15, `libavif-sys` 0.18, `libheif-rs` 3.0), `arbitrary` 1.5.0, compatible lockfile patches, and pinned `taiki-e/install-action` v2.91.1.
 - Harden EXIF/TIFF preflight (reject duplicate sub-IFD pointers and `little_exif` panic-prone `INT16U`-to-`INT8U` and empty-string `GPSAltitudeRef` inputs), `jxl-render` spline count and pixel-work budgets, OpenEXR deep/DWA/DWAB/RipMap/multi-part limits, animated WebP `ANMF` sub-chunk dimension checks, Radiance HDR and PNM/PAM header bounds, JPEG header metadata limits, and Linux `aarch64`/`riscv64` seccomp builds.
 - Harden `install.sh` (`--help`/`-h`, `viewr update` closing note, absolute `XDG_DATA_HOME`, symlink-safe backup and legacy desktop cleanup), `install.ps1` (reject `Programs\` root, 256 MiB uncompressed ZIP cap, `-Force` reparse checks, `viewr update` closing note), `release_artifact.py` (dangling symlink check), `update_offer` no-follow marker reads, and `open_with` Linux D-Bus portal pre-subscription.

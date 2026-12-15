@@ -210,7 +210,7 @@ const _: () = crate::locale::assert_cataloged(EXTERNAL_EDIT_WITH_DETAIL);
 pub(crate) const CURRENT_GONE: &str =
     "This file is no longer at its selected path. The last good image remains visible.";
 /// Status copy when a folder refresh followed the presented object to a new name.
-pub(crate) const RENAMED: &str = "This file was renamed. The last good image remains visible";
+pub(crate) const RENAMED: &str = "This file was renamed. The last good image remains visible.";
 
 #[cfg(test)]
 const ALL_COPY: &[&str] = &[

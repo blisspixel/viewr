@@ -5,45 +5,73 @@
 //! that path when its owning value is dropped. An existing path is never reused
 //! or deleted.
 
-use std::path::{Path, PathBuf};
+use std::io;
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
+
+enum OwnedWorkspace {
+    Managed(tempfile::TempDir),
+    #[cfg(test)]
+    Exact(PathBuf),
+}
 
 /// A uniquely created directory under the process temp root.
 pub struct TempWorkspace {
-    path: PathBuf,
+    inner: OwnedWorkspace,
 }
 
 impl TempWorkspace {
     /// Create a uniquely named empty directory for short-lived work.
     ///
     /// # Errors
-    /// Returns an I/O error if the directory cannot be created. A name collision
-    /// fails without changing the existing path.
-    pub fn new(prefix: &str) -> std::io::Result<Self> {
-        let path = std::env::temp_dir().join(format!(
-            "viewr_{prefix}_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |duration| duration.as_nanos())
-        ));
-        Self::create(path)
+    /// Returns an I/O error if `prefix` is invalid or the directory cannot be
+    /// created. A name collision fails without changing the existing path.
+    pub fn new(prefix: &str) -> io::Result<Self> {
+        if prefix.is_empty()
+            || prefix.len() > 64
+            || !prefix
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "ephemeral workspace prefix must be 1..=64 ASCII letters, digits, '_' or '-'",
+            ));
+        }
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("viewr_{prefix}_"))
+            .tempdir()?;
+        Ok(Self {
+            inner: OwnedWorkspace::Managed(dir),
+        })
     }
 
-    fn create(path: PathBuf) -> std::io::Result<Self> {
+    #[cfg(test)]
+    fn create(path: PathBuf) -> io::Result<Self> {
         std::fs::create_dir(&path)?;
-        Ok(Self { path })
+        Ok(Self {
+            inner: OwnedWorkspace::Exact(path),
+        })
     }
 
     /// Borrow the workspace path.
     #[must_use]
     pub fn path(&self) -> &Path {
-        &self.path
+        match &self.inner {
+            OwnedWorkspace::Managed(dir) => dir.path(),
+            #[cfg(test)]
+            OwnedWorkspace::Exact(path) => path.as_path(),
+        }
     }
 }
 
+#[cfg(test)]
 impl Drop for TempWorkspace {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
+        if let OwnedWorkspace::Exact(path) = &self.inner {
+            let _ = std::fs::remove_dir_all(path);
+        }
     }
 }
 
@@ -51,7 +79,7 @@ impl Drop for TempWorkspace {
 mod tests {
     use super::TempWorkspace;
     use std::fs;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::io;
 
     #[test]
     fn drop_removes_owned_directory() {
@@ -67,16 +95,33 @@ mod tests {
     }
 
     #[test]
+    fn new_rejects_unsafe_prefixes() {
+        let too_long = "a".repeat(65);
+        for prefix in ["", "../escape", "a/b", r"a\b", "a.b", too_long.as_str()] {
+            let error = TempWorkspace::new(prefix)
+                .err()
+                .expect("unsafe prefix must be rejected");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{prefix:?}");
+        }
+    }
+
+    #[test]
+    fn exact_create_and_drop_removes_owned_directory() {
+        let parent = tempfile::tempdir().unwrap();
+        let path = parent.path().join("exact_workspace");
+        {
+            let workspace = TempWorkspace::create(path.clone()).unwrap();
+            assert_eq!(workspace.path(), path.as_path());
+            fs::write(workspace.path().join("x.txt"), b"x").unwrap();
+            assert!(path.is_dir());
+        }
+        assert!(!path.exists(), "exact workspace must be gone after drop");
+    }
+
+    #[test]
     fn creation_collision_preserves_existing_directory() {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "viewr_collision_test_{}_{}",
-            std::process::id(),
-            nonce
-        ));
+        let parent = tempfile::tempdir().unwrap();
+        let path = parent.path().join("collision_target");
         fs::create_dir(&path).unwrap();
         let sentinel = path.join("keep.txt");
         fs::write(&sentinel, b"keep").unwrap();
@@ -84,10 +129,8 @@ mod tests {
         let result = TempWorkspace::create(path.clone());
         assert!(matches!(
             result,
-            Err(ref error) if error.kind() == std::io::ErrorKind::AlreadyExists
+            Err(ref error) if error.kind() == io::ErrorKind::AlreadyExists
         ));
         assert_eq!(fs::read(&sentinel).unwrap(), b"keep");
-
-        fs::remove_dir_all(path).unwrap();
     }
 }

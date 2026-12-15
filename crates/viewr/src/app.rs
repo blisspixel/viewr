@@ -70,12 +70,12 @@ use crate::job::{JobPoll, OneShotJob};
 #[cfg(test)]
 use crate::keyboard_route::route_consumed_keyboard_key;
 use crate::keyboard_route::{
-    DeletionShortcut, EscapeAction, EscapeContext, compare_key_reaches_app, deletion_shortcut,
-    escape_action, escape_press_reaches_app, is_fullscreen_toggle_key, is_space_key,
-    is_trash_shortcut_key, mosaic_key_reaches_app, rating_assignment_for_key, rating_keys_apply,
-    repeated_viewer_action_allowed, route_consumed_keyboard_key_with_modifiers,
-    single_key_shortcut_allowed, space_press_starts_hold, space_release_must_unwind,
-    space_tap_fits, widget_popup_owns_event,
+    DeletionShortcut, EscapeAction, EscapeContext, compare_key_reaches_app,
+    compare_tab_switches_pane, deletion_shortcut, escape_action, escape_press_reaches_app,
+    is_fullscreen_toggle_key, is_space_key, is_trash_shortcut_key, mosaic_key_reaches_app,
+    rating_assignment_for_key, rating_keys_apply, repeated_viewer_action_allowed,
+    route_consumed_keyboard_key_with_modifiers, single_key_shortcut_allowed,
+    space_press_starts_hold, space_release_must_unwind, space_tap_fits, widget_popup_owns_event,
 };
 use crate::locale::{Language, Localized, tr};
 use crate::playlist::{
@@ -3368,10 +3368,7 @@ impl App {
     }
 
     fn sequence_presentation_suspended(&self) -> bool {
-        self.transform.is_cropping
-            || self.heal.active
-            || self.mosaic.is_active()
-            || self.compare.is_active()
+        self.sequence_edit_blocked() || self.mosaic.is_active() || self.compare.is_active()
     }
 
     fn advance_animation(&mut self, now: Instant) {
@@ -4355,7 +4352,7 @@ impl App {
             }
             #[cfg(not(target_os = "windows"))]
             {
-                crate::open_with::show_open_with_dialog(path)
+                crate::open_with::show_open_with_dialog(path, self.language)
             }
         };
         match outcome {
@@ -4890,7 +4887,11 @@ impl App {
             return;
         }
         self.is_fullscreen = !self.is_fullscreen;
-        self.fit_to_view();
+        if self.compare.is_active() {
+            self.compare_fit();
+        } else {
+            self.fit_to_view();
+        }
         let renderer = self.renderer.as_ref().expect("fullscreen has a renderer");
         if self.is_fullscreen {
             renderer
@@ -5359,7 +5360,12 @@ impl App {
             self.session.selected_path = Some(path.clone());
             if self.session.presented_path.as_deref() == Some(path.as_path()) {
                 self.session.clear_load_error();
-                self.start_auxiliary_load(&path);
+                if !self.unsaved_crop
+                    && !self.heal.history.can_undo()
+                    && !self.heal.history.can_redo()
+                {
+                    self.start_auxiliary_load(&path);
+                }
             } else {
                 self.transform = Transform::default();
                 self.spawn_image_load_with_cached(path.clone(), cached_target, false, false);
@@ -8449,15 +8455,18 @@ impl App {
             return;
         }
         let safe_name = prefetch::privacy_safe_file_name(&path).replace('"', "?");
-        let confirmed = rfd::MessageDialog::new()
+        let mut dialog = rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Warning)
             .set_title(self.language.text(tr!("Permanently delete?")))
             .set_description(permanent_delete_description(self.language, &safe_name))
             .set_buttons(rfd::MessageButtons::OkCancelCustom(
                 permanent_delete_action(self.language).to_owned(),
                 self.language.text(tr!("Cancel")).to_owned(),
-            ))
-            .show();
+            ));
+        if let Some(renderer) = &self.renderer {
+            dialog = dialog.set_parent(renderer.window().as_ref());
+        }
+        let confirmed = dialog.show();
         let confirmed_label = match &confirmed {
             rfd::MessageDialogResult::Custom(label) => Some(label.as_str()),
             _ => None,
@@ -9134,14 +9143,22 @@ impl App {
         let Some(file_name) = save_path.file_name() else {
             return;
         };
-        let Some(save_path) = rfd::FileDialog::new()
+        let mut dialog = rfd::FileDialog::new()
             .set_file_name(file_name.to_string_lossy())
             .add_filter("JPEG", &["jpg", "jpeg"])
             .add_filter("PNG", &["png"])
             .add_filter("WebP", &["webp"])
-            .add_filter("BMP", &["bmp"])
-            .save_file()
-        else {
+            .add_filter("BMP", &["bmp"]);
+        if let Some(parent) = save_path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            dialog = dialog.set_directory(parent);
+        }
+        if let Some(renderer) = &self.renderer {
+            dialog = dialog.set_parent(renderer.window().as_ref());
+        }
+        let Some(save_path) = dialog.save_file() else {
             self.show_save_picker_fallback();
             return;
         };
@@ -9306,6 +9323,56 @@ impl App {
             );
             return;
         }
+        let transform = crate::edit::PixelTransform::new(
+            self.transform.rotation_steps,
+            self.transform.flip_h,
+            self.transform.flip_v,
+        );
+        self.start_clipboard_copy(image, transform);
+    }
+
+    fn copy_compare_focused_image(&mut self) {
+        if self.copy_job.is_some() {
+            return;
+        }
+        if self.crop_recovery_unsettled {
+            self.show_status_toast(
+                self.language
+                    .localize(tr!("Wait for the edit to finish before copying.")),
+            );
+            return;
+        }
+        let Some(path) = self.compare.focused_uploaded_path().map(Path::to_owned) else {
+            self.show_status_toast(self.language.localize(tr!("Could not copy this image.")));
+            return;
+        };
+        let is_presented = self.session.presented_path.as_deref() == Some(path.as_path());
+        let image = if is_presented {
+            self.current_image.clone()
+        } else {
+            self.prefetch.get_shared(&path)
+        };
+        let Some(image) = image else {
+            self.show_status_toast(self.language.localize(tr!("Could not copy this image.")));
+            return;
+        };
+        let transform = if is_presented {
+            crate::edit::PixelTransform::new(
+                self.transform.rotation_steps,
+                self.transform.flip_h,
+                self.transform.flip_v,
+            )
+        } else {
+            crate::edit::PixelTransform::new(0, false, false)
+        };
+        self.start_clipboard_copy(image, transform);
+    }
+
+    fn start_clipboard_copy(
+        &mut self,
+        image: Arc<DecodedImage>,
+        transform: crate::edit::PixelTransform,
+    ) {
         if image.width == 0 || image.height == 0 {
             self.show_status_toast(self.language.localize(tr!("Could not copy this image.")));
             return;
@@ -9318,11 +9385,6 @@ impl App {
             );
             return;
         }
-        let transform = crate::edit::PixelTransform::new(
-            self.transform.rotation_steps,
-            self.transform.flip_h,
-            self.transform.flip_v,
-        );
         let event_proxy = self.event_proxy.clone();
         let (completion, job) = OneShotJob::new((), move || {
             let _ = event_proxy.send_event(UserEvent::Wake);
@@ -10863,6 +10925,8 @@ impl ApplicationHandler<UserEvent> for App {
                         || (self.compare.is_active()
                             && !text_input_owns_event
                             && event.state == winit::event::ElementState::Pressed
+                            && (!matches!(&event.logical_key, Key::Named(NamedKey::Tab))
+                                || compare_tab_switches_pane(self.modifiers))
                             && compare_key_reaches_app(&event.logical_key))
                         || crate::keyboard_route::shortcuts_panel_takes_key(
                             self.show_keyboard_shortcuts,
@@ -10884,16 +10948,37 @@ impl ApplicationHandler<UserEvent> for App {
                             egui_popup_open,
                             self.context_menu_pos.is_some(),
                             text_input_owns_event,
-                        ]) && route_consumed_keyboard_key_with_modifiers(
-                            &event.logical_key,
-                            self.escape_context(),
-                            primary_modifier_pressed(self.modifiers),
-                        ))
+                        ]) && (!matches!(&event.logical_key, Key::Named(NamedKey::Tab))
+                            || !self.compare.is_active()
+                            || compare_tab_switches_pane(self.modifiers))
+                            && route_consumed_keyboard_key_with_modifiers(
+                                &event.logical_key,
+                                self.escape_context(),
+                                primary_modifier_pressed(self.modifiers),
+                            ))
                 }
                 WindowEvent::MouseInput { .. }
                 | WindowEvent::MouseWheel { .. }
+                | WindowEvent::PinchGesture { .. }
                 | WindowEvent::CursorMoved { .. }
                     if self.compare.is_active()
+                        && !application_shortcuts_blocked([
+                            self.show_about,
+                            self.show_keyboard_shortcuts,
+                            self.show_update,
+                            self.show_preferences,
+                            self.show_file_associations,
+                            self.pending_save.is_some(),
+                            self.pending_rating_write.is_some(),
+                            egui_popup_open,
+                            self.context_menu_pos.is_some(),
+                            text_input_owns_event,
+                        ]) =>
+                {
+                    true
+                }
+                WindowEvent::PinchGesture { .. }
+                    if !self.mosaic.is_active()
                         && !application_shortcuts_blocked([
                             self.show_about,
                             self.show_keyboard_shortcuts,
@@ -10926,6 +11011,7 @@ impl ApplicationHandler<UserEvent> for App {
                 WindowEvent::CursorMoved { .. }
                     | WindowEvent::MouseInput { .. }
                     | WindowEvent::MouseWheel { .. }
+                    | WindowEvent::PinchGesture { .. }
             )
         {
             return;
@@ -10973,6 +11059,27 @@ impl ApplicationHandler<UserEvent> for App {
                     return;
                 }
                 self.open_path_request(path);
+            }
+            WindowEvent::PinchGesture { delta, .. } => {
+                if !application_shortcuts_blocked([
+                    self.show_about,
+                    self.show_keyboard_shortcuts,
+                    self.show_update,
+                    self.show_preferences,
+                    self.show_file_associations,
+                    self.pending_save.is_some(),
+                    self.pending_rating_write.is_some(),
+                    egui_popup_open,
+                    self.context_menu_pos.is_some(),
+                    text_input_owns_event,
+                ]) && let Some(factor) = crate::view::pinch_zoom_factor(delta)
+                {
+                    if self.compare.is_active() {
+                        self.compare_zoom_at_cursor(factor);
+                    } else {
+                        self.zoom_at_cursor(factor);
+                    }
+                }
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let steps = match delta {
@@ -11144,12 +11251,18 @@ impl ApplicationHandler<UserEvent> for App {
                         {
                             self.last_click = None;
                         }
-                        let image_size = self.renderer.as_ref().and_then(|renderer| {
+                        let source_size = self.renderer.as_ref().and_then(|renderer| {
                             renderer
                                 .mosaic_image_size(side.slot())
-                                .or_else(|| renderer.mosaic_image_size(side.other().slot()))
+                                .map(|size| (side.slot(), size))
+                                .or_else(|| {
+                                    renderer
+                                        .mosaic_image_size(side.other().slot())
+                                        .map(|size| (side.other().slot(), size))
+                                })
                         });
-                        if let Some(image_size) = image_size {
+                        if let Some((source_slot, raw_size)) = source_size {
+                            let image_size = self.compare_slot_display_size(source_slot, raw_size);
                             self.compare.camera.pan_by_physical_delta(
                                 dx as f32,
                                 dy as f32,
@@ -11389,13 +11502,31 @@ impl ApplicationHandler<UserEvent> for App {
                     match logical_key {
                         Key::Character(c)
                             if c.eq_ignore_ascii_case("c")
+                                && primary_modifier_pressed(self.modifiers)
+                                && !self.modifiers.shift_key() =>
+                        {
+                            self.copy_compare_focused_image();
+                        }
+                        Key::Character(c)
+                            if c.eq_ignore_ascii_case("c")
                                 && self.modifiers.shift_key()
                                 && !primary_modifier_pressed(self.modifiers) =>
                         {
                             self.leave_two_up_compare();
                         }
-                        Key::Named(NamedKey::Tab) => self.toggle_compare_focus(),
-                        Key::Named(NamedKey::Enter) => self.open_focused_compare_photo(),
+                        Key::Character(c)
+                            if c.eq_ignore_ascii_case("g")
+                                && self.modifiers.shift_key()
+                                && !primary_modifier_pressed(self.modifiers) =>
+                        {
+                            self.toggle_full_image_mosaic();
+                        }
+                        Key::Named(NamedKey::Tab) if compare_tab_switches_pane(self.modifiers) => {
+                            self.toggle_compare_focus();
+                        }
+                        Key::Named(NamedKey::Enter | NamedKey::ArrowDown) => {
+                            self.open_focused_compare_photo();
+                        }
                         Key::Named(NamedKey::ArrowRight | NamedKey::PageDown) => {
                             self.step_compare_focused(1);
                         }
@@ -11435,7 +11566,12 @@ impl ApplicationHandler<UserEvent> for App {
                             self.undo_trash();
                         }
                         Key::Character(c)
-                            if (c.eq_ignore_ascii_case("c") || c.eq_ignore_ascii_case("j"))
+                            if (c.eq_ignore_ascii_case("c")
+                                || c.eq_ignore_ascii_case("j")
+                                || c.eq_ignore_ascii_case("r")
+                                || c.eq_ignore_ascii_case("l")
+                                || c.eq_ignore_ascii_case("h")
+                                || c.eq_ignore_ascii_case("v"))
                                 && single_key_shortcut_allowed(self.modifiers) =>
                         {
                             self.show_toast(

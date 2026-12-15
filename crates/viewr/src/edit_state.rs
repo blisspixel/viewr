@@ -203,7 +203,7 @@ mod tests {
         );
         assert_eq!(
             edit_transaction_failure_message(Language::French, EditAction::Redo, &error, false),
-            "Rétablir n\u{2019}a pas pu être appliqué. L\u{2019}image et l\u{2019}historique d\u{2019}édition sont inchangés."
+            "Impossible d\u{2019}appliquer l\u{2019}action (Rétablir). L\u{2019}image et l\u{2019}historique d\u{2019}édition sont inchangés."
         );
         assert_eq!(
             edit_transaction_failure_message(Language::German, EditAction::SpotHeal, &error, false),

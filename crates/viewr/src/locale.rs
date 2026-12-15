@@ -671,7 +671,7 @@ const MESSAGES: &[Message] = &[
     },
     Message {
         english: "Follow the operating-system language, or choose a language for viewr.",
-        spanish: "Usa el idioma del sistema operativo o elige un idioma para viewr.",
+        spanish: "Use el idioma del sistema operativo o elija un idioma para viewr.",
         french: "Utilisez la langue du système ou choisissez une langue pour viewr.",
         german: "Die Systemsprache verwenden oder eine Sprache für viewr auswählen.",
     },
@@ -679,7 +679,7 @@ const MESSAGES: &[Message] = &[
         english: "Default folder sort",
         spanish: "Orden predeterminado de carpetas",
         french: "Tri par défaut des dossiers",
-        german: "Standardordnersortierung",
+        german: "Standard-Ordnersortierung",
     },
     Message {
         english: "Default image viewer",
@@ -714,7 +714,7 @@ const MESSAGES: &[Message] = &[
     Message {
         english: "Copy image",
         spanish: "Copiar imagen",
-        french: "Copier l'image",
+        french: "Copier l’image",
         german: "Bild kopieren",
     },
     Message {
@@ -731,13 +731,13 @@ const MESSAGES: &[Message] = &[
     },
     Message {
         english: "Open an image before copying.",
-        spanish: "Abre una imagen antes de copiar.",
+        spanish: "Abra una imagen antes de copiar.",
         french: "Ouvrez une image avant de copier.",
         german: "Öffnen Sie ein Bild, bevor Sie es kopieren.",
     },
     Message {
         english: "Wait for the edit to finish before copying.",
-        spanish: "Espera a que termine la edición antes de copiar.",
+        spanish: "Espere a que termine la edición antes de copiar.",
         french: "Attendez la fin de la modification avant de copier.",
         german: "Warten Sie, bis die Bearbeitung fertig ist, bevor Sie kopieren.",
     },
@@ -780,12 +780,12 @@ const MESSAGES: &[Message] = &[
     Message {
         english: "Image or folder path",
         spanish: "Ruta de imagen o carpeta",
-        french: "Chemin d'image ou de dossier",
+        french: "Chemin d’image ou de dossier",
         german: "Bild- oder Ordnerpfad",
     },
     Message {
         english: "No path selected. Use Open Path in the File menu, Paste Path, or drop an image or folder.",
-        spanish: "No se seleccionó una ruta. Usa Abrir ruta en el menú Archivo, Pegar ruta o arrastra una imagen o carpeta.",
+        spanish: "No se seleccionó una ruta. Use Abrir ruta en el menú Archivo, Pegar ruta o arrastre una imagen o carpeta.",
         french: "Aucun chemin sélectionné. Utilisez Ouvrir un chemin dans le menu Fichier, Coller le chemin ou déposez une image ou un dossier.",
         german: "Kein Pfad ausgewählt. Verwenden Sie Pfad öffnen im Menü Datei, Pfad einfügen oder ziehen Sie ein Bild oder einen Ordner hierher.",
     },
@@ -809,14 +809,14 @@ const MESSAGES: &[Message] = &[
     },
     Message {
         english: "No path selected. Use Save Path in the File menu to type a destination.",
-        spanish: "No se seleccionó una ruta. Usa Guardar ruta en el menú Archivo para escribir un destino.",
+        spanish: "No se seleccionó una ruta. Use Guardar ruta en el menú Archivo para escribir un destino.",
         french: "Aucun chemin sélectionné. Utilisez Enregistrer un chemin dans le menu Fichier pour saisir une destination.",
         german: "Kein Pfad ausgewählt. Verwenden Sie Pfad speichern im Menü Datei, um ein Ziel einzugeben.",
     },
     Message {
         english: "Type a destination when no file chooser is available. The original stays unchanged.",
-        spanish: "Escribe un destino cuando no hay un selector de archivos. El original no cambia.",
-        french: "Saisissez une destination lorsqu'aucun sélecteur de fichiers n'est disponible. L'original reste inchangé.",
+        spanish: "Escriba un destino cuando no hay un selector de archivos. El original no cambia.",
+        french: "Saisissez une destination lorsqu’aucun sélecteur de fichiers n’est disponible. L’original reste inchangé.",
         german: "Geben Sie ein Ziel ein, wenn kein Dateiauswahldialog verfügbar ist. Die Originaldatei bleibt unverändert.",
     },
     Message {
@@ -1134,7 +1134,7 @@ const MESSAGES: &[Message] = &[
     },
     Message {
         english: "Drag to pan",
-        spanish: "Arrastra para desplazar",
+        spanish: "Arrastrar para desplazar",
         french: "Glisser pour déplacer",
         german: "Ziehen zum Verschieben",
     },
@@ -1143,6 +1143,36 @@ const MESSAGES: &[Message] = &[
         spanish: "Rueda o panel táctil para ampliar",
         french: "Molette ou pavé tactile pour zoomer",
         german: "Mausrad oder Touchpad zum Zoomen",
+    },
+    Message {
+        english: "Pinch on trackpad to zoom",
+        spanish: "Pellizcar en el panel táctil para ampliar",
+        french: "Pincer sur le pavé tactile pour zoomer",
+        german: "Auf dem Touchpad zum Zoomen zusammenziehen oder spreizen",
+    },
+    Message {
+        english: "Right-drag to resize Spot Heal brush",
+        spanish: "Arrastrar con el botón derecho para cambiar el pincel de corrección puntual",
+        french: "Glisser avec le bouton droit pour redimensionner le pinceau de correction ponctuelle",
+        german: "Mit gedrückter rechter Maustaste ziehen, um den Bereichsreparatur-Pinsel anzupassen",
+    },
+    Message {
+        english: "Switch compared photo",
+        spanish: "Cambiar de foto comparada",
+        french: "Changer de photo comparée",
+        german: "Verglichenes Foto wechseln",
+    },
+    Message {
+        english: "Open selected collage or compare photo",
+        spanish: "Abrir la foto seleccionada del collage o de la comparación",
+        french: "Ouvrir la photo sélectionnée de la mosaïque ou de la comparaison",
+        german: "Ausgewähltes Collage- oder Vergleichsfoto öffnen",
+    },
+    Message {
+        english: "Swap crop aspect ratio",
+        spanish: "Invertir la relación de aspecto del recorte",
+        french: "Inverser le rapport d’aspect du recadrage",
+        german: "Seitenverhältnis des Zuschnitts tauschen",
     },
     Message {
         english: "Double-click for Fit / Actual Size",
@@ -1417,13 +1447,13 @@ const MESSAGES: &[Message] = &[
     },
     Message {
         english: "Reload or open another image before moving it to Trash",
-        spanish: "Vuelva a cargar u abra otra imagen antes de moverla a la papelera",
+        spanish: "Vuelva a cargar o abra otra imagen antes de moverla a la papelera",
         french: "Rechargez ou ouvrez une autre image avant de la mettre à la corbeille",
         german: "Laden Sie das Bild neu oder öffnen Sie ein anderes, bevor Sie es in den Papierkorb verschieben",
     },
     Message {
         english: "Reload or open another image before permanently deleting it",
-        spanish: "Vuelva a cargar u abra otra imagen antes de eliminarla permanentemente",
+        spanish: "Vuelva a cargar o abra otra imagen antes de eliminarla permanentemente",
         french: "Rechargez ou ouvrez une autre image avant de la supprimer définitivement",
         german: "Laden Sie das Bild neu oder öffnen Sie ein anderes, bevor Sie es endgültig löschen",
     },
@@ -2104,7 +2134,7 @@ const MESSAGES: &[Message] = &[
     },
     Message {
         english: "Reload or open another image before assigning a rating.",
-        spanish: "Vuelva a cargar u abra otra imagen antes de asignar una valoración.",
+        spanish: "Vuelva a cargar o abra otra imagen antes de asignar una valoración.",
         french: "Rechargez ou ouvrez une autre image avant d’attribuer une note.",
         german: "Laden Sie das Bild neu oder öffnen Sie ein anderes, bevor Sie eine Bewertung vergeben.",
     },
@@ -2271,10 +2301,10 @@ const MESSAGES: &[Message] = &[
         german: "Diese Datei liegt nicht mehr am ausgewählten Pfad. Das letzte gültige Bild bleibt sichtbar.",
     },
     Message {
-        english: "This file was renamed. The last good image remains visible",
-        spanish: "Este archivo fue renombrado. La última imagen válida permanece visible",
-        french: "Ce fichier a été renommé. La dernière image valide reste visible",
-        german: "Diese Datei wurde umbenannt. Das letzte gültige Bild bleibt sichtbar",
+        english: "This file was renamed. The last good image remains visible.",
+        spanish: "Este archivo fue renombrado. La última imagen válida permanece visible.",
+        french: "Ce fichier a été renommé. La dernière image valide reste visible.",
+        german: "Diese Datei wurde umbenannt. Das letzte gültige Bild bleibt sichtbar.",
     },
     Message {
         english: "Wait for the selected folder to finish opening before saving a copy",
@@ -2345,13 +2375,13 @@ const MESSAGES: &[Message] = &[
     Message {
         english: "{action} could not be applied. The image and edit history are unchanged.",
         spanish: "No se pudo aplicar {action}. La imagen y el historial de edición no cambiaron.",
-        french: "{action} n’a pas pu être appliqué. L’image et l’historique d’édition sont inchangés.",
+        french: "Impossible d’appliquer l’action ({action}). L’image et l’historique d’édition sont inchangés.",
         german: "{action} konnte nicht angewendet werden. Das Bild und der Bearbeitungsverlauf sind unverändert.",
     },
     Message {
         english: "{action} was not applied because the display could not update. Try again.",
         spanish: "No se aplicó {action} porque la pantalla no pudo actualizarse. Inténtelo de nuevo.",
-        french: "{action} n’a pas été appliqué parce que l’affichage n’a pas pu se mettre à jour. Réessayez.",
+        french: "L’action ({action}) n’a pas été appliquée parce que l’affichage n’a pas pu se mettre à jour. Réessayez.",
         german: "{action} wurde nicht angewendet, weil die Anzeige nicht aktualisiert werden konnte. Versuchen Sie es erneut.",
     },
     Message {
@@ -3161,7 +3191,7 @@ const MESSAGES: &[Message] = &[
     Message {
         english: "The selected image is no longer available, and no remaining image matches the rating filter.",
         spanish: "La imagen seleccionada ya no está disponible y ninguna imagen restante coincide con el filtro de valoración.",
-        french: "L’image sélectionnée n’est plus disponible et aucune image restante ne correspond au filtre de note.",
+        french: "L’image sélectionnée n’est plus disponible et aucune image restante ne correspond au filtre de notes.",
         german: "Das ausgewählte Bild ist nicht mehr verfügbar, und kein verbleibendes Bild entspricht dem Bewertungsfilter.",
     },
     Message {
@@ -3819,16 +3849,76 @@ const MESSAGES: &[Message] = &[
         german: "{status}  |  Left/Right wählt  |  Down/Enter öffnet  |  Page Up/Down wechselt die Gruppe  |  Esc kehrt zurück",
     },
     Message {
+        english: "Open With",
+        spanish: "Abrir con",
+        french: "Ouvrir avec",
+        german: "Öffnen mit",
+    },
+    Message {
+        english: "Choose the application that should open this image.",
+        spanish: "Elija la aplicación con la que desea abrir esta imagen.",
+        french: "Choisissez l’application qui doit ouvrir cette image.",
+        german: "Wählen Sie die App aus, mit der dieses Bild geöffnet werden soll.",
+    },
+    Message {
+        english: "Commands copied to clipboard.",
+        spanish: "Comandos copiados al portapapeles.",
+        french: "Commandes copiées dans le presse-papiers.",
+        german: "Befehle in die Zwischenablage kopiert.",
+    },
+    Message {
+        english: "Full-image collage photos",
+        spanish: "Fotos del collage de imágenes completas",
+        french: "Photos de la mosaïque d’images complètes",
+        german: "Fotos der Collage vollständiger Bilder",
+    },
+    Message {
+        english: "Full-image collage  0 of {target} photos ready",
+        spanish: "Collage de imágenes completas  0 de {target} fotos listas",
+        french: "Mosaïque d’images complètes  0 photo prête sur {target}",
+        german: "Collage vollständiger Bilder  0 von {target} Fotos bereit",
+    },
+    Message {
+        english: "Full-image collage  1 of {target} photos ready",
+        spanish: "Collage de imágenes completas  1 de {target} fotos lista",
+        french: "Mosaïque d’images complètes  1 photo prête sur {target}",
+        german: "Collage vollständiger Bilder  1 von {target} Fotos bereit",
+    },
+    Message {
         english: "Full-image collage  {ready} of {target} photos ready",
         spanish: "Collage de imágenes completas  {ready} de {target} fotos listas",
         french: "Mosaïque d’images complètes  {ready} photos prêtes sur {target}",
         german: "Collage vollständiger Bilder  {ready} von {target} Fotos bereit",
     },
     Message {
+        english: "Full-image collage  0 of {target} photos fit the 640 MiB memory limit",
+        spanish: "Collage de imágenes completas  0 de {target} fotos caben en el límite de memoria de 640 MiB",
+        french: "Mosaïque d’images complètes  0 photo sur {target} tient dans la limite de mémoire de 640 MiB",
+        german: "Collage vollständiger Bilder  0 von {target} Fotos passen in das Speicherlimit von 640 MiB",
+    },
+    Message {
+        english: "Full-image collage  1 of {target} photos fits the 640 MiB memory limit",
+        spanish: "Collage de imágenes completas  1 de {target} fotos cabe en el límite de memoria de 640 MiB",
+        french: "Mosaïque d’images complètes  1 photo sur {target} tient dans la limite de mémoire de 640 MiB",
+        german: "Collage vollständiger Bilder  1 von {target} Fotos passt in das Speicherlimit von 640 MiB",
+    },
+    Message {
         english: "Full-image collage  {ready} of {target} photos fit the 640 MiB memory limit",
         spanish: "Collage de imágenes completas  {ready} de {target} fotos caben en el límite de memoria de 640 MiB",
-        french: "Mosaïque d’images complètes  {ready} photos sur {target} tiennent dans la limite de mémoire de 640 Mio",
+        french: "Mosaïque d’images complètes  {ready} photos sur {target} tiennent dans la limite de mémoire de 640 MiB",
         german: "Collage vollständiger Bilder  {ready} von {target} Fotos passen in das Speicherlimit von 640 MiB",
+    },
+    Message {
+        english: "Full-image collage  0 of {target} photos meet full-image display limits",
+        spanish: "Collage de imágenes completas  0 de {target} fotos cumplen los límites de visualización completa",
+        french: "Mosaïque d’images complètes  0 photo sur {target} respecte les limites d’affichage complet",
+        german: "Collage vollständiger Bilder  0 von {target} Fotos erfüllen die Grenzen für vollständige Anzeige",
+    },
+    Message {
+        english: "Full-image collage  1 of {target} photos meets full-image display limits",
+        spanish: "Collage de imágenes completas  1 de {target} fotos cumple los límites de visualización completa",
+        french: "Mosaïque d’images complètes  1 photo sur {target} respecte les limites d’affichage complet",
+        german: "Collage vollständiger Bilder  1 von {target} Fotos erfüllt die Grenzen für vollständige Anzeige",
     },
     Message {
         english: "Full-image collage  {ready} of {target} photos meet full-image display limits",
@@ -3837,10 +3927,28 @@ const MESSAGES: &[Message] = &[
         german: "Collage vollständiger Bilder  {ready} von {target} Fotos erfüllen die Grenzen für vollständige Anzeige",
     },
     Message {
+        english: "Full-image collage  0 of {target} photos available",
+        spanish: "Collage de imágenes completas  0 de {target} fotos disponibles",
+        french: "Mosaïque d’images complètes  0 photo disponible sur {target}",
+        german: "Collage vollständiger Bilder  0 von {target} Fotos verfügbar",
+    },
+    Message {
+        english: "Full-image collage  1 of {target} photos available",
+        spanish: "Collage de imágenes completas  1 de {target} fotos disponible",
+        french: "Mosaïque d’images complètes  1 photo disponible sur {target}",
+        german: "Collage vollständiger Bilder  1 von {target} Fotos verfügbar",
+    },
+    Message {
         english: "Full-image collage  {ready} of {target} photos available",
         spanish: "Collage de imágenes completas  {ready} de {target} fotos disponibles",
         french: "Mosaïque d’images complètes  {ready} photos disponibles sur {target}",
         german: "Collage vollständiger Bilder  {ready} von {target} Fotos verfügbar",
+    },
+    Message {
+        english: "Full-image collage  1 photo",
+        spanish: "Collage de imágenes completas  1 foto",
+        french: "Mosaïque d’images complètes  1 photo",
+        german: "Collage vollständiger Bilder  1 Foto",
     },
     Message {
         english: "Full-image collage  {ready} photos",
@@ -3915,22 +4023,70 @@ const MESSAGES: &[Message] = &[
         german: "Zwei-Bilder-Vergleich: Fotos werden geladen",
     },
     Message {
+        english: "Two-up compare  0 of 2 photos ready",
+        spanish: "Comparación en paralelo  0 de 2 fotos listas",
+        french: "Comparaison côte à côte  0 photo prête sur 2",
+        german: "Zwei-Bilder-Vergleich  0 von 2 Fotos bereit",
+    },
+    Message {
+        english: "Two-up compare  1 of 2 photos ready",
+        spanish: "Comparación en paralelo  1 de 2 fotos lista",
+        french: "Comparaison côte à côte  1 photo prête sur 2",
+        german: "Zwei-Bilder-Vergleich  1 von 2 Fotos bereit",
+    },
+    Message {
         english: "Two-up compare  {ready} of 2 photos ready",
         spanish: "Comparación en paralelo  {ready} de 2 fotos listas",
         french: "Comparaison côte à côte  {ready} photos prêtes sur 2",
         german: "Zwei-Bilder-Vergleich  {ready} von 2 Fotos bereit",
     },
     Message {
+        english: "Two-up compare  0 of 2 photos fit the 640 MiB memory limit",
+        spanish: "Comparación en paralelo  0 de 2 fotos caben en el límite de memoria de 640 MiB",
+        french: "Comparaison côte à côte  0 photo sur 2 tient dans la limite de mémoire de 640 MiB",
+        german: "Zwei-Bilder-Vergleich  0 von 2 Fotos passen in das Speicherlimit von 640 MiB",
+    },
+    Message {
+        english: "Two-up compare  1 of 2 photos fits the 640 MiB memory limit",
+        spanish: "Comparación en paralelo  1 de 2 fotos cabe en el límite de memoria de 640 MiB",
+        french: "Comparaison côte à côte  1 photo sur 2 tient dans la limite de mémoire de 640 MiB",
+        german: "Zwei-Bilder-Vergleich  1 von 2 Fotos passt in das Speicherlimit von 640 MiB",
+    },
+    Message {
         english: "Two-up compare  {ready} of 2 photos fit the 640 MiB memory limit",
         spanish: "Comparación en paralelo  {ready} de 2 fotos caben en el límite de memoria de 640 MiB",
-        french: "Comparaison côte à côte  {ready} photos sur 2 tiennent dans la limite de mémoire de 640 Mio",
+        french: "Comparaison côte à côte  {ready} photos sur 2 tiennent dans la limite de mémoire de 640 MiB",
         german: "Zwei-Bilder-Vergleich  {ready} von 2 Fotos passen in das Speicherlimit von 640 MiB",
+    },
+    Message {
+        english: "Two-up compare  0 of 2 photos meet display limits",
+        spanish: "Comparación en paralelo  0 de 2 fotos cumplen los límites de visualización",
+        french: "Comparaison côte à côte  0 photo sur 2 respecte les limites d’affichage",
+        german: "Zwei-Bilder-Vergleich  0 von 2 Fotos erfüllen die Anzeigegrenzen",
+    },
+    Message {
+        english: "Two-up compare  1 of 2 photos meets display limits",
+        spanish: "Comparación en paralelo  1 de 2 fotos cumple los límites de visualización",
+        french: "Comparaison côte à côte  1 photo sur 2 respecte les limites d’affichage",
+        german: "Zwei-Bilder-Vergleich  1 von 2 Fotos erfüllt die Anzeigegrenzen",
     },
     Message {
         english: "Two-up compare  {ready} of 2 photos meet display limits",
         spanish: "Comparación en paralelo  {ready} de 2 fotos cumplen los límites de visualización",
         french: "Comparaison côte à côte  {ready} photos sur 2 respectent les limites d’affichage",
         german: "Zwei-Bilder-Vergleich  {ready} von 2 Fotos erfüllen die Anzeigegrenzen",
+    },
+    Message {
+        english: "Two-up compare  0 of 2 photos available",
+        spanish: "Comparación en paralelo  0 de 2 fotos disponibles",
+        french: "Comparaison côte à côte  0 photo disponible sur 2",
+        german: "Zwei-Bilder-Vergleich  0 von 2 Fotos verfügbar",
+    },
+    Message {
+        english: "Two-up compare  1 of 2 photos available",
+        spanish: "Comparación en paralelo  1 de 2 fotos disponible",
+        french: "Comparaison côte à côte  1 photo disponible sur 2",
+        german: "Zwei-Bilder-Vergleich  1 von 2 Fotos verfügbar",
     },
     Message {
         english: "Two-up compare  {ready} of 2 photos available",
@@ -4391,7 +4547,7 @@ const MESSAGES: &[Message] = &[
     Message {
         english: "No images match rating filter",
         spanish: "Ninguna imagen coincide con el filtro de valoración",
-        french: "Aucune image ne correspond au filtre de note",
+        french: "Aucune image ne correspond au filtre de notes",
         german: "Kein Bild entspricht dem Bewertungsfilter",
     },
     Message {

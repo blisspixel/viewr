@@ -827,6 +827,30 @@ pub(crate) fn settle_accessibility_focus(update: &mut egui::accesskit::TreeUpdat
     }
 }
 
+const FILE_ASSOC_COPIED_STATE: &str = "viewr_file_assoc_copied_state";
+
+fn sync_overlay_focus(ctx: &egui::Context, frame: &UiFrameOwned) {
+    if !frame.show_file_associations {
+        let id = egui::Id::unique(FILE_ASSOC_COPIED_STATE);
+        ctx.data_mut(|data| {
+            data.remove::<bool>(id);
+        });
+    }
+}
+
+fn add_shortcut_button(
+    ui: &mut egui::Ui,
+    enabled: bool,
+    label: impl Into<egui::WidgetText>,
+    shortcut: &str,
+) -> egui::Response {
+    let response = ui.add_enabled(enabled, egui::Button::new(label).shortcut_text(shortcut));
+    response.ctx.accesskit_node_builder(response.id, |node| {
+        node.set_keyboard_shortcut(shortcut);
+    });
+    response
+}
+
 /// True exactly once per opened modal, when its default control should take
 /// keyboard focus.
 fn claim_initial_modal_focus(ctx: &egui::Context) -> bool {
@@ -910,6 +934,7 @@ pub(crate) fn render(ui: &mut egui::Ui, frame: &UiFrameOwned) -> Vec<UiAction> {
     let active_modal = active_modal(frame);
     let modal_active = active_modal.is_some();
     sync_modal_focus(ui.ctx(), active_modal);
+    sync_overlay_focus(ui.ctx(), frame);
 
     if modal_active {
         ui.add_enabled_ui(false, |ui| {
@@ -1037,63 +1062,81 @@ fn render_mosaic_overlay(
     colors: ChromeColors,
     language: Language,
 ) {
-    let painter = ui.painter();
-    for cell in &mosaic.cells {
-        let rect = egui::Rect::from_min_max(
-            egui::pos2(cell.rect[0], cell.rect[1]),
-            egui::pos2(cell.rect[2], cell.rect[3]),
-        );
-        let response = ui.interact(
-            rect,
-            egui::Id::unique(("full_image_mosaic", cell.catalog_index)),
-            egui::Sense::click(),
-        );
-        let label = language
-            .fill(
-                tr!("Photo {position} of {total} in the active folder view"),
-                &[
-                    ("position", &cell.projection_position.to_string()),
-                    ("total", &cell.projection_total.to_string()),
-                ],
-            )
-            .into_string();
-        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label.clone()));
-        mark_as_list_item(&response, cell.selected);
-        // Left and Right move the collage selection, so keyboard focus follows
-        // it. Otherwise egui's own arrow focus could leave a screen reader on
-        // one photo while Delete acts on another.
-        if ui.is_enabled() && cell.selected && !response.has_focus() {
-            response.request_focus();
-        }
-        if response.clicked() {
-            actions.push(UiAction::OpenMosaicPhoto(cell.catalog_index));
-        }
-        let stroke = if cell.selected {
-            egui::Stroke::new(
-                if colors == chrome_colors_for(crate::theme::Mode::Console) {
-                    1.5
-                } else {
-                    3.0
-                },
-                colors.accent,
-            )
-        } else if response.hovered() {
-            egui::Stroke::new(2.0, colors.text)
-        } else {
-            egui::Stroke::NONE
-        };
-        if stroke != egui::Stroke::NONE {
-            if cell.selected && colors == chrome_colors_for(crate::theme::Mode::Console) {
-                painter.rect_stroke(
-                    rect,
-                    3.0,
-                    Stroke::new(3.0, colors.panel),
-                    egui::StrokeKind::Inside,
+    let list_response = ui.scope_builder(
+        egui::UiBuilder::new().id_salt("full_image_mosaic_list"),
+        |ui| {
+            for cell in &mosaic.cells {
+                let rect = egui::Rect::from_min_max(
+                    egui::pos2(cell.rect[0], cell.rect[1]),
+                    egui::pos2(cell.rect[2], cell.rect[3]),
                 );
+                ui.expand_to_include_rect(rect);
+                let response = ui.interact(
+                    rect,
+                    egui::Id::unique(("full_image_mosaic", cell.catalog_index)),
+                    egui::Sense::click(),
+                );
+                let label = language
+                    .fill(
+                        tr!("Photo {position} of {total} in the active folder view"),
+                        &[
+                            ("position", &cell.projection_position.to_string()),
+                            ("total", &cell.projection_total.to_string()),
+                        ],
+                    )
+                    .into_string();
+                response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label.clone()));
+                mark_as_list_item(&response, cell.selected);
+                // Keep keyboard and AccessKit focus coupled to the active
+                // collage selection whenever no modal or popup owns focus, so
+                // screen readers always announce the photo that Delete/Enter
+                // acts on.
+                if ui.is_enabled()
+                    && !egui::Popup::is_any_open(ui.ctx())
+                    && cell.selected
+                    && !response.has_focus()
+                {
+                    response.request_focus();
+                }
+                if response.clicked() {
+                    actions.push(UiAction::OpenMosaicPhoto(cell.catalog_index));
+                }
+                let stroke = if cell.selected {
+                    egui::Stroke::new(
+                        if colors == chrome_colors_for(crate::theme::Mode::Console) {
+                            1.5
+                        } else {
+                            3.0
+                        },
+                        colors.accent,
+                    )
+                } else if response.hovered() {
+                    egui::Stroke::new(2.0, colors.text)
+                } else {
+                    egui::Stroke::NONE
+                };
+                if stroke != egui::Stroke::NONE {
+                    let painter = ui.painter();
+                    if cell.selected && colors == chrome_colors_for(crate::theme::Mode::Console) {
+                        painter.rect_stroke(
+                            rect,
+                            3.0,
+                            Stroke::new(3.0, colors.panel),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                    painter.rect_stroke(rect, 3.0, stroke, egui::StrokeKind::Inside);
+                }
             }
-            painter.rect_stroke(rect, 3.0, stroke, egui::StrokeKind::Inside);
-        }
-    }
+        },
+    );
+    list_response
+        .response
+        .ctx
+        .accesskit_node_builder(list_response.response.id, |node| {
+            node.set_role(egui::accesskit::Role::List);
+            node.set_label(language.text(tr!("Full-image collage photos")));
+        });
 
     let (status, accessible_status) = mosaic_status(language, mosaic);
     egui::Area::new(egui::Id::unique("full_image_mosaic_status"))
@@ -1126,29 +1169,73 @@ fn render_mosaic_overlay(
         });
 }
 
+fn mosaic_status_template(state: MosaicLoadState, ready: usize) -> (&'static str, bool) {
+    match (state, ready) {
+        (MosaicLoadState::Loading, 0) => {
+            (tr!("Full-image collage  0 of {target} photos ready"), false)
+        }
+        (MosaicLoadState::Loading, 1) => {
+            (tr!("Full-image collage  1 of {target} photos ready"), false)
+        }
+        (MosaicLoadState::Loading, _) => (
+            tr!("Full-image collage  {ready} of {target} photos ready"),
+            true,
+        ),
+        (MosaicLoadState::MemoryLimited, 0) => (
+            tr!("Full-image collage  0 of {target} photos fit the 640 MiB memory limit"),
+            false,
+        ),
+        (MosaicLoadState::MemoryLimited, 1) => (
+            tr!("Full-image collage  1 of {target} photos fits the 640 MiB memory limit"),
+            false,
+        ),
+        (MosaicLoadState::MemoryLimited, _) => (
+            tr!("Full-image collage  {ready} of {target} photos fit the 640 MiB memory limit"),
+            true,
+        ),
+        (MosaicLoadState::DisplayLimited, 0) => (
+            tr!("Full-image collage  0 of {target} photos meet full-image display limits"),
+            false,
+        ),
+        (MosaicLoadState::DisplayLimited, 1) => (
+            tr!("Full-image collage  1 of {target} photos meets full-image display limits"),
+            false,
+        ),
+        (MosaicLoadState::DisplayLimited, _) => (
+            tr!("Full-image collage  {ready} of {target} photos meet full-image display limits"),
+            true,
+        ),
+        (MosaicLoadState::Incomplete, 0) => (
+            tr!("Full-image collage  0 of {target} photos available"),
+            false,
+        ),
+        (MosaicLoadState::Incomplete, 1) => (
+            tr!("Full-image collage  1 of {target} photos available"),
+            false,
+        ),
+        (MosaicLoadState::Incomplete, _) => (
+            tr!("Full-image collage  {ready} of {target} photos available"),
+            true,
+        ),
+        (MosaicLoadState::Ready, 1) => (tr!("Full-image collage  1 photo"), false),
+        (MosaicLoadState::Ready, _) => (tr!("Full-image collage  {ready} photos"), true),
+    }
+}
+
 fn mosaic_status(language: Language, mosaic: &MosaicUiState) -> (String, String) {
-    let template = match mosaic.state {
-        MosaicLoadState::Loading => tr!("Full-image collage  {ready} of {target} photos ready"),
-        MosaicLoadState::MemoryLimited => {
-            tr!("Full-image collage  {ready} of {target} photos fit the 640 MiB memory limit")
-        }
-        MosaicLoadState::DisplayLimited => {
-            tr!("Full-image collage  {ready} of {target} photos meet full-image display limits")
-        }
-        MosaicLoadState::Incomplete => {
-            tr!("Full-image collage  {ready} of {target} photos available")
-        }
-        MosaicLoadState::Ready => tr!("Full-image collage  {ready} photos"),
+    let (template, has_ready) = mosaic_status_template(mosaic.state, mosaic.ready);
+    let ready = mosaic.ready.to_string();
+    let target = mosaic.target.to_string();
+    let status = match (mosaic.state == MosaicLoadState::Ready, has_ready) {
+        (true, false) => language.text(template).to_owned(),
+        (true, true) => language.fill(template, &[("ready", &ready)]).into_string(),
+        (false, false) => language
+            .fill(template, &[("target", &target)])
+            .into_string(),
+        (false, true) => language
+            .fill(template, &[("ready", &ready), ("target", &target)])
+            .into_string(),
     };
-    let status = language
-        .fill(
-            template,
-            &[
-                ("ready", &mosaic.ready.to_string()),
-                ("target", &mosaic.target.to_string()),
-            ],
-        )
-        .into_string();
     let accessible = if mosaic.state == MosaicLoadState::Loading {
         language
             .text(tr!("Full-image collage loading complete photos"))
@@ -1192,7 +1279,11 @@ fn render_compare_overlay(
                     });
                 }
                 mark_as_list_item(&response, pane.selected);
-                if ui.is_enabled() && pane.selected && !response.has_focus() {
+                if ui.is_enabled()
+                    && !egui::Popup::is_any_open(ui.ctx())
+                    && pane.selected
+                    && !response.has_focus()
+                {
                     response.request_focus();
                 }
                 if response.clicked() {
@@ -1412,32 +1503,60 @@ fn render_compare_pane_badge(
 }
 
 fn compare_status(language: Language, compare: &CompareUiState) -> (String, String) {
-    let status = match compare.state {
-        crate::compare::CompareLoadState::Loading => language
+    let status = match (compare.state, compare.ready) {
+        (crate::compare::CompareLoadState::Loading, 0) => language
+            .text(tr!("Two-up compare  0 of 2 photos ready"))
+            .to_owned(),
+        (crate::compare::CompareLoadState::Loading, 1) => language
+            .text(tr!("Two-up compare  1 of 2 photos ready"))
+            .to_owned(),
+        (crate::compare::CompareLoadState::Loading, _) => language
             .fill(
                 tr!("Two-up compare  {ready} of 2 photos ready"),
                 &[("ready", &compare.ready.to_string())],
             )
             .into_string(),
-        crate::compare::CompareLoadState::MemoryLimited => language
+        (crate::compare::CompareLoadState::MemoryLimited, 0) => language
+            .text(tr!(
+                "Two-up compare  0 of 2 photos fit the 640 MiB memory limit"
+            ))
+            .to_owned(),
+        (crate::compare::CompareLoadState::MemoryLimited, 1) => language
+            .text(tr!(
+                "Two-up compare  1 of 2 photos fits the 640 MiB memory limit"
+            ))
+            .to_owned(),
+        (crate::compare::CompareLoadState::MemoryLimited, _) => language
             .fill(
                 tr!("Two-up compare  {ready} of 2 photos fit the 640 MiB memory limit"),
                 &[("ready", &compare.ready.to_string())],
             )
             .into_string(),
-        crate::compare::CompareLoadState::DisplayLimited => language
+        (crate::compare::CompareLoadState::DisplayLimited, 0) => language
+            .text(tr!("Two-up compare  0 of 2 photos meet display limits"))
+            .to_owned(),
+        (crate::compare::CompareLoadState::DisplayLimited, 1) => language
+            .text(tr!("Two-up compare  1 of 2 photos meets display limits"))
+            .to_owned(),
+        (crate::compare::CompareLoadState::DisplayLimited, _) => language
             .fill(
                 tr!("Two-up compare  {ready} of 2 photos meet display limits"),
                 &[("ready", &compare.ready.to_string())],
             )
             .into_string(),
-        crate::compare::CompareLoadState::Incomplete => language
+        (crate::compare::CompareLoadState::Incomplete, 0) => language
+            .text(tr!("Two-up compare  0 of 2 photos available"))
+            .to_owned(),
+        (crate::compare::CompareLoadState::Incomplete, 1) => language
+            .text(tr!("Two-up compare  1 of 2 photos available"))
+            .to_owned(),
+        (crate::compare::CompareLoadState::Incomplete, _) => language
             .fill(
                 tr!("Two-up compare  {ready} of 2 photos available"),
                 &[("ready", &compare.ready.to_string())],
             )
             .into_string(),
-        crate::compare::CompareLoadState::Ready => {
+        (crate::compare::CompareLoadState::Ready, _) => {
             let alignment = match compare.alignment {
                 crate::compare::AlignmentMode::PixelAligned => language.text(tr!("Pixel-aligned")),
                 crate::compare::AlignmentMode::Relative => {
@@ -2258,12 +2377,18 @@ fn render_top_page_position(
                         pages.can_previous,
                         -1,
                     );
-                    ui.label(
-                        RichText::new(&pages.visible_label)
-                            .size(12.5)
-                            .color(colors.muted),
-                    )
-                    .on_hover_text(&pages.accessibility_label);
+                    let page_label = ui
+                        .label(
+                            RichText::new(&pages.visible_label)
+                                .size(12.5)
+                                .color(colors.muted),
+                        )
+                        .on_hover_text(&pages.accessibility_label);
+                    page_label
+                        .ctx
+                        .accesskit_node_builder(page_label.id, |node| {
+                            node.set_value(pages.accessibility_label.clone());
+                        });
                     render_sequence_step_button(
                         ui,
                         actions,
@@ -2533,46 +2658,47 @@ fn file_menu(
             .color(colors.text),
         |ui| {
             ui.set_min_width(238.0);
-            let open_file = ui
-                .add_enabled(
-                    chrome.is_enabled(ChromeControl::OpenSource),
-                    egui::Button::new(frame.text(tr!("Open File...")))
-                        .shortcut_text(format!("{PRIMARY_MODIFIER}+O")),
-                )
-                .on_hover_text(frame.text(OPEN_FILE_SCOPE_HELP));
+            let open_file = add_shortcut_button(
+                ui,
+                chrome.is_enabled(ChromeControl::OpenSource),
+                frame.text(tr!("Open File...")),
+                &format!("{PRIMARY_MODIFIER}+O"),
+            )
+            .on_hover_text(frame.text(OPEN_FILE_SCOPE_HELP));
             if open_file.clicked() {
                 actions.push(UiAction::Open);
                 ui.close();
             }
-            let open_folder = ui
-                .add_enabled(
-                    chrome.is_enabled(ChromeControl::OpenSource),
-                    egui::Button::new(frame.text(tr!("Open Folder...")))
-                        .shortcut_text(format!("{PRIMARY_MODIFIER}+Shift+O")),
-                )
-                .on_hover_text(frame.text(OPEN_FOLDER_SCOPE_HELP));
+            let open_folder = add_shortcut_button(
+                ui,
+                chrome.is_enabled(ChromeControl::OpenSource),
+                frame.text(tr!("Open Folder...")),
+                &format!("{PRIMARY_MODIFIER}+Shift+O"),
+            )
+            .on_hover_text(frame.text(OPEN_FOLDER_SCOPE_HELP));
             if open_folder.clicked() {
                 actions.push(UiAction::OpenFolder);
                 ui.close();
             }
-            let paste_path = ui
-                .add_enabled(
-                    chrome.is_enabled(ChromeControl::OpenSource),
-                    egui::Button::new(frame.text(tr!("Paste Path")))
-                        .shortcut_text(format!("{PRIMARY_MODIFIER}+V")),
-                )
-                .on_hover_text(frame.text(PASTE_PATH_SCOPE_HELP));
+            let paste_path = add_shortcut_button(
+                ui,
+                chrome.is_enabled(ChromeControl::OpenSource),
+                frame.text(tr!("Paste Path")),
+                &format!("{PRIMARY_MODIFIER}+V"),
+            )
+            .on_hover_text(frame.text(PASTE_PATH_SCOPE_HELP));
             if paste_path.clicked() {
                 actions.push(UiAction::PastePath);
                 ui.close();
             }
             render_file_open_path_menu(ui, actions, frame, chrome);
-            if ui
-                .add_enabled(
-                    chrome.is_enabled(ChromeControl::Reload),
-                    egui::Button::new(frame.text(tr!("Reload File"))).shortcut_text("F5"),
-                )
-                .clicked()
+            if add_shortcut_button(
+                ui,
+                chrome.is_enabled(ChromeControl::Reload),
+                frame.text(tr!("Reload File")),
+                "F5",
+            )
+            .clicked()
             {
                 actions.push(UiAction::Reload);
                 ui.close();
@@ -2587,13 +2713,13 @@ fn file_menu(
                 actions.push(UiAction::OpenWith);
                 ui.close();
             }
-            if ui
-                .add_enabled(
-                    chrome.is_enabled(ChromeControl::SaveAs),
-                    egui::Button::new(frame.text(tr!("Save As...")))
-                        .shortcut_text(format!("{PRIMARY_MODIFIER}+Shift+S")),
-                )
-                .clicked()
+            if add_shortcut_button(
+                ui,
+                chrome.is_enabled(ChromeControl::SaveAs),
+                frame.text(tr!("Save As...")),
+                &format!("{PRIMARY_MODIFIER}+Shift+S"),
+            )
+            .clicked()
             {
                 actions.push(UiAction::SaveAs);
                 ui.close();
@@ -2669,23 +2795,24 @@ fn removal_menu_items(
     frame: &UiFrameOwned,
     chrome: ChromeViewModel,
 ) {
-    if ui
-        .add_enabled(
-            chrome.is_enabled(ChromeControl::MoveToTrash),
-            egui::Button::new(frame.text(tr!("Move to Trash"))).shortcut_text("Delete"),
-        )
-        .clicked()
+    if add_shortcut_button(
+        ui,
+        chrome.is_enabled(ChromeControl::MoveToTrash),
+        frame.text(tr!("Move to Trash")),
+        "Delete",
+    )
+    .clicked()
     {
         actions.push(UiAction::Trash);
         ui.close();
     }
-    if ui
-        .add_enabled(
-            chrome.is_enabled(ChromeControl::PermanentDelete),
-            egui::Button::new(frame.text(tr!("Permanently Delete...")))
-                .shortcut_text("Shift+Delete"),
-        )
-        .clicked()
+    if add_shortcut_button(
+        ui,
+        chrome.is_enabled(ChromeControl::PermanentDelete),
+        frame.text(tr!("Permanently Delete...")),
+        "Shift+Delete",
+    )
+    .clicked()
     {
         actions.push(UiAction::PermanentDelete);
         ui.close();
@@ -2695,10 +2822,7 @@ fn removal_menu_items(
 
 fn undo_trash_menu_item(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, chrome: ChromeViewModel) {
     let view = chrome.undo_trash();
-    let response = ui.add_enabled(
-        view.enabled,
-        egui::Button::new(view.label).shortcut_text(view.shortcut),
-    );
+    let response = add_shortcut_button(ui, view.enabled, view.label, view.shortcut);
     response
         .widget_info(|| WidgetInfo::labeled(Role::Button, view.enabled, &view.accessibility_label));
     if response.on_hover_text(view.help).clicked() {
@@ -2742,55 +2866,59 @@ fn edit_menu(
                 ui.close();
             }
             if frame.is_cropping
-                && ui
-                    .add_enabled(
-                        chrome.is_enabled(ChromeControl::ApplyCrop),
-                        egui::Button::new(frame.text(tr!("Apply Crop"))).shortcut_text("Enter"),
-                    )
-                    .clicked()
+                && add_shortcut_button(
+                    ui,
+                    chrome.is_enabled(ChromeControl::ApplyCrop),
+                    frame.text(tr!("Apply Crop")),
+                    "Enter",
+                )
+                .clicked()
             {
                 actions.push(UiAction::ApplyCrop);
                 ui.close();
             }
             spot_heal_menu_items(ui, actions, frame, chrome);
             ui.separator();
-            if ui
-                .add_enabled(
-                    chrome.is_enabled(ChromeControl::EditTransform),
-                    egui::Button::new(frame.text(tr!("Rotate Clockwise"))).shortcut_text("R"),
-                )
-                .clicked()
+            if add_shortcut_button(
+                ui,
+                chrome.is_enabled(ChromeControl::EditTransform),
+                frame.text(tr!("Rotate Clockwise")),
+                "R",
+            )
+            .clicked()
             {
                 actions.push(UiAction::RotateCw);
                 ui.close();
             }
-            if ui
-                .add_enabled(
-                    chrome.is_enabled(ChromeControl::EditTransform),
-                    egui::Button::new(frame.text(tr!("Rotate Counterclockwise")))
-                        .shortcut_text("L"),
-                )
-                .clicked()
+            if add_shortcut_button(
+                ui,
+                chrome.is_enabled(ChromeControl::EditTransform),
+                frame.text(tr!("Rotate Counterclockwise")),
+                "L",
+            )
+            .clicked()
             {
                 actions.push(UiAction::RotateCcw);
                 ui.close();
             }
-            if ui
-                .add_enabled(
-                    chrome.is_enabled(ChromeControl::EditTransform),
-                    egui::Button::new(frame.text(tr!("Flip Horizontally"))).shortcut_text("H"),
-                )
-                .clicked()
+            if add_shortcut_button(
+                ui,
+                chrome.is_enabled(ChromeControl::EditTransform),
+                frame.text(tr!("Flip Horizontally")),
+                "H",
+            )
+            .clicked()
             {
                 actions.push(UiAction::FlipH);
                 ui.close();
             }
-            if ui
-                .add_enabled(
-                    chrome.is_enabled(ChromeControl::EditTransform),
-                    egui::Button::new(frame.text(tr!("Flip Vertically"))).shortcut_text("V"),
-                )
-                .clicked()
+            if add_shortcut_button(
+                ui,
+                chrome.is_enabled(ChromeControl::EditTransform),
+                frame.text(tr!("Flip Vertically")),
+                "V",
+            )
+            .clicked()
             {
                 actions.push(UiAction::FlipV);
                 ui.close();
@@ -2877,24 +3005,24 @@ fn spot_heal_menu_items(
         ui.close();
     }
     ui.separator();
-    if ui
-        .add_enabled(
-            chrome.is_enabled(ChromeControl::UndoEdit),
-            egui::Button::new(frame.text(tr!("Undo Spot Heal")))
-                .shortcut_text(format!("{PRIMARY_MODIFIER}+Z")),
-        )
-        .clicked()
+    if add_shortcut_button(
+        ui,
+        chrome.is_enabled(ChromeControl::UndoEdit),
+        frame.text(tr!("Undo Spot Heal")),
+        &format!("{PRIMARY_MODIFIER}+Z"),
+    )
+    .clicked()
     {
         actions.push(UiAction::UndoEdit);
         ui.close();
     }
-    if ui
-        .add_enabled(
-            chrome.is_enabled(ChromeControl::RedoEdit),
-            egui::Button::new(frame.text(tr!("Redo Spot Heal")))
-                .shortcut_text(format!("{PRIMARY_MODIFIER}+Shift+Z")),
-        )
-        .clicked()
+    if add_shortcut_button(
+        ui,
+        chrome.is_enabled(ChromeControl::RedoEdit),
+        frame.text(tr!("Redo Spot Heal")),
+        &format!("{PRIMARY_MODIFIER}+Shift+Z"),
+    )
+    .clicked()
     {
         actions.push(UiAction::RedoEdit);
         ui.close();
@@ -3294,45 +3422,33 @@ fn view_zoom_menu(
     cap_fit_at_actual_size: bool,
 ) {
     let enabled = chrome.is_enabled(ChromeControl::ViewImage);
-    if ui
-        .add_enabled(
-            enabled,
-            egui::Button::new(chrome.language().text(tr!("Fit Image to View")))
-                .shortcut_text(format!("{PRIMARY_MODIFIER}+0")),
-        )
-        .clicked()
+    if add_shortcut_button(
+        ui,
+        enabled,
+        chrome.language().text(tr!("Fit Image to View")),
+        &format!("{PRIMARY_MODIFIER}+0"),
+    )
+    .clicked()
     {
         actions.push(UiAction::FitToView);
         ui.close();
     }
-    if ui
-        .add_enabled(
-            enabled,
-            egui::Button::new(chrome.language().text(tr!("Actual Size")))
-                .shortcut_text(format!("{PRIMARY_MODIFIER}+1")),
-        )
-        .clicked()
+    if add_shortcut_button(
+        ui,
+        enabled,
+        chrome.language().text(tr!("Actual Size")),
+        &format!("{PRIMARY_MODIFIER}+1"),
+    )
+    .clicked()
     {
         actions.push(UiAction::ActualSize);
         ui.close();
     }
-    if ui
-        .add_enabled(
-            enabled,
-            egui::Button::new(chrome.language().text(tr!("Zoom In"))).shortcut_text("+"),
-        )
-        .clicked()
-    {
+    if add_shortcut_button(ui, enabled, chrome.language().text(tr!("Zoom In")), "+").clicked() {
         actions.push(UiAction::ZoomIn);
         ui.close();
     }
-    if ui
-        .add_enabled(
-            enabled,
-            egui::Button::new(chrome.language().text(tr!("Zoom Out"))).shortcut_text("-"),
-        )
-        .clicked()
-    {
+    if add_shortcut_button(ui, enabled, chrome.language().text(tr!("Zoom Out")), "-").clicked() {
         actions.push(UiAction::ZoomOut);
         ui.close();
     }
@@ -3375,23 +3491,11 @@ fn view_sequence_menu(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, frame: &Ui
             ui.close();
         }
     }
-    if ui
-        .add_enabled(
-            can_previous,
-            egui::Button::new(frame.text(previous)).shortcut_text("["),
-        )
-        .clicked()
-    {
+    if add_shortcut_button(ui, can_previous, frame.text(previous), "[").clicked() {
         actions.push(UiAction::StepSequence(-1));
         ui.close();
     }
-    if ui
-        .add_enabled(
-            can_next,
-            egui::Button::new(frame.text(next)).shortcut_text("]"),
-        )
-        .clicked()
-    {
+    if add_shortcut_button(ui, can_next, frame.text(next), "]").clicked() {
         actions.push(UiAction::StepSequence(1));
         ui.close();
     }
@@ -3403,14 +3507,15 @@ fn view_fullscreen_menu(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, frame: &
     } else {
         frame.text(tr!("Fullscreen"))
     };
-    if ui
-        .add(
-            egui::Button::new(fullscreen_label)
-                .shortcut_text("F / F11")
-                .selected(frame.dock.immersive),
-        )
-        .clicked()
-    {
+    let response = ui.add(
+        egui::Button::new(fullscreen_label)
+            .shortcut_text("F / F11")
+            .selected(frame.dock.immersive),
+    );
+    response.ctx.accesskit_node_builder(response.id, |node| {
+        node.set_keyboard_shortcut("F / F11");
+    });
+    if response.clicked() {
         actions.push(UiAction::ToggleFullscreen);
         ui.close();
     }
@@ -3822,7 +3927,7 @@ fn render_keyboard_shortcuts(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, fra
         )
         .show(ui.ctx(), |ui| {
             ui.set_max_width(520.0);
-            let body_height = (ui.ctx().content_rect().height() - 80.0).clamp(180.0, 640.0);
+            let body_height = (ui.ctx().content_rect().height() - 104.0).clamp(160.0, 640.0);
             ScrollArea::vertical()
                 .id_salt("keyboard_shortcuts_body")
                 .max_height(body_height)
@@ -4039,7 +4144,7 @@ fn render_update(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, frame: &UiFrame
         .show(ui.ctx(), |ui| {
             ui.set_max_width(560.0);
             ui.vertical(|ui| {
-                let body_height = (ui.ctx().content_rect().height() - 80.0).clamp(180.0, 640.0);
+                let body_height = (ui.ctx().content_rect().height() - 104.0).clamp(160.0, 640.0);
                 let mut handoff = false;
                 ScrollArea::vertical()
                     .id_salt("update_body")
@@ -4244,7 +4349,7 @@ fn render_file_associations(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, fram
         .show(ui.ctx(), |ui| {
             ui.set_max_width(560.0);
             ui.vertical(|ui| {
-                let body_height = (ui.ctx().content_rect().height() - 80.0).clamp(180.0, 640.0);
+                let body_height = (ui.ctx().content_rect().height() - 104.0).clamp(160.0, 640.0);
                 ScrollArea::vertical()
                     .id_salt("file_associations_body")
                     .max_height(body_height)
@@ -4352,11 +4457,26 @@ fn render_platform_file_association_steps(
                 .size(12.0)
                 .color(colors.muted),
         );
+        let copied_id = egui::Id::unique(FILE_ASSOC_COPIED_STATE);
         if ui
             .button(language.text(tr!("Copy PNG/JPEG commands")))
             .clicked()
         {
             ui.ctx().copy_text(COMMANDS.to_owned());
+            ui.ctx().data_mut(|data| {
+                data.insert_temp(copied_id, true);
+            });
+        }
+        if ui
+            .ctx()
+            .data(|data| data.get_temp::<bool>(copied_id) == Some(true))
+        {
+            let notice = ui.label(
+                RichText::new(language.text(tr!("Commands copied to clipboard.")))
+                    .size(12.0)
+                    .color(colors.accent),
+            );
+            mark_as_polite_status(&notice);
         }
     }
     #[cfg(target_os = "macos")]
@@ -4397,26 +4517,33 @@ fn render_save_overwrite_confirmation(
         )
         .show(ui.ctx(), |ui| {
             ui.set_max_width(430.0);
-            ui.heading(
-                RichText::new(frame.text(tr!("Replace existing file?")))
-                    .size(25.0)
-                    .color(colors.text),
-            );
-            ui.add_space(10.0);
-            ui.label(
-                RichText::new(frame.text(tr!(
-                    "The selected Save As destination exists. Replace that exact file with this exported copy?"
-                )))
-                .size(13.5)
-                .color(colors.text),
-            );
-            ui.label(
-                RichText::new(frame.text(tr!(
-                    "viewr rechecks this exact file immediately before replacement and stops if that check detects a change."
-                )))
-                .size(12.5)
-                .color(colors.muted),
-            );
+            let body_height = (ui.ctx().content_rect().height() - 104.0).clamp(160.0, 640.0);
+            ScrollArea::vertical()
+                .id_salt("save_overwrite_body")
+                .max_height(body_height)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.heading(
+                        RichText::new(frame.text(tr!("Replace existing file?")))
+                            .size(25.0)
+                            .color(colors.text),
+                    );
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new(frame.text(tr!(
+                            "The selected Save As destination exists. Replace that exact file with this exported copy?"
+                        )))
+                        .size(13.5)
+                        .color(colors.text),
+                    );
+                    ui.label(
+                        RichText::new(frame.text(tr!(
+                            "viewr rechecks this exact file immediately before replacement and stops if that check detects a change."
+                        )))
+                        .size(12.5)
+                        .color(colors.muted),
+                    );
+                });
             ui.add_space(14.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
@@ -4487,40 +4614,14 @@ fn render_rating_disclosure(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, fram
         )
         .show(ui.ctx(), |ui| {
             ui.set_max_width(430.0);
-            ui.heading(RichText::new(&title).size(25.0).color(colors.text));
-            if let Some(name) = frame
-                .pending_rating_disclosure_name
-                .as_deref()
-                .filter(|name| !name.is_empty())
-            {
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(
-                        frame
-                            .language
-                            .fill(tr!("File: {name}"), &[("name", name)])
-                            .into_string(),
-                    )
-                    .size(13.0)
-                    .strong()
-                    .color(colors.text),
-                );
-            }
-            ui.add_space(10.0);
-            ui.label(
-                RichText::new(frame.text(tr!(
-                    "Ratings are written into this image file and may be visible to other apps."
-                )))
-                .size(13.5)
-                .color(colors.text),
-            );
-            ui.label(
-                RichText::new(frame.text(tr!(
-                    "viewr updates embedded metadata in the source JPEG. It does not create a database or sidecar."
-                )))
-                .size(12.5)
-                .color(colors.muted),
-            );
+            let body_height = (ui.ctx().content_rect().height() - 104.0).clamp(160.0, 640.0);
+            ScrollArea::vertical()
+                .id_salt("rating_disclosure_body")
+                .max_height(body_height)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    render_rating_disclosure_body(ui, frame, colors, &title);
+                });
             ui.add_space(14.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
@@ -4551,6 +4652,48 @@ fn render_rating_disclosure(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, fram
     } else if cancel_clicked || response.should_close() {
         actions.push(UiAction::CancelRatingDisclosure);
     }
+}
+
+fn render_rating_disclosure_body(
+    ui: &mut egui::Ui,
+    frame: &UiFrameOwned,
+    colors: ChromeColors,
+    title: &str,
+) {
+    ui.heading(RichText::new(title).size(25.0).color(colors.text));
+    if let Some(name) = frame
+        .pending_rating_disclosure_name
+        .as_deref()
+        .filter(|name| !name.is_empty())
+    {
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(
+                frame
+                    .language
+                    .fill(tr!("File: {name}"), &[("name", name)])
+                    .into_string(),
+            )
+            .size(13.0)
+            .strong()
+            .color(colors.text),
+        );
+    }
+    ui.add_space(10.0);
+    ui.label(
+        RichText::new(frame.text(tr!(
+            "Ratings are written into this image file and may be visible to other apps."
+        )))
+        .size(13.5)
+        .color(colors.text),
+    );
+    ui.label(
+        RichText::new(frame.text(tr!(
+            "viewr updates embedded metadata in the source JPEG. It does not create a database or sidecar."
+        )))
+        .size(12.5)
+        .color(colors.muted),
+    );
 }
 
 fn rating_disclosure_accessible_description(
@@ -4903,7 +5046,7 @@ fn render_empty_state_actions(
     let selected_file_name = frame.selected_file_name.as_deref();
     let show_retry = load_error.is_some() && frame.load_retry_allowed;
     ui.add_space(16.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if show_retry {
             ui.add_enabled_ui(
                 chrome.is_enabled(ChromeControl::OpenSource)
@@ -5293,7 +5436,7 @@ fn render_animation_controls(
         return;
     };
     ui.add_space(6.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let (label, tooltip) = if animation.is_playing {
             (frame.text(tr!("Pause")), frame.text(tr!("Pause animation")))
         } else {
@@ -5361,7 +5504,7 @@ fn render_page_controls(
         return;
     };
     ui.add_space(6.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let (previous_source, next_source) = sequence_step_names(pages);
         let previous_name = frame.text(previous_source);
         let next_name = frame.text(next_source);
@@ -5796,78 +5939,91 @@ fn render_tools_panel(
                 }
 
                 if chrome.dock.tools.state == DockState::Expanded {
-                    ui.label(
-                        RichText::new(tools_panel_heading(frame.language))
-                            .size(10.0)
-                            .color(colors.muted)
-                            .strong(),
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(tools_panel_heading(frame.language))
+                                .size(10.0)
+                                .color(colors.muted)
+                                .strong(),
+                        )
+                        .truncate(),
                     );
                     ui.separator();
-                    ui.set_width(44.0);
-                    ui.vertical_centered(|ui| {
-                        ui.spacing_mut().item_spacing.y = 5.0;
-                        ui.add_enabled_ui(chrome.is_enabled(ChromeControl::EditTransform), |ui| {
-                            icon_btn(
-                                ui,
-                                ToolIcon::RotateCcw,
-                                frame.text(tr!("Rotate counterclockwise (L)")),
-                                false,
-                                || {
-                                    actions.push(UiAction::RotateCcw);
-                                },
-                            );
-                            icon_btn(
-                                ui,
-                                ToolIcon::RotateCw,
-                                frame.text(tr!("Rotate clockwise (R)")),
-                                false,
-                                || {
-                                    actions.push(UiAction::RotateCw);
-                                },
-                            );
-                            icon_btn(
-                                ui,
-                                ToolIcon::FlipH,
-                                frame.text(tr!("Flip horizontally (H)")),
-                                false,
-                                || actions.push(UiAction::FlipH),
-                            );
-                            icon_btn(
-                                ui,
-                                ToolIcon::FlipV,
-                                frame.text(tr!("Flip vertically (V)")),
-                                false,
-                                || actions.push(UiAction::FlipV),
-                            );
+                    ScrollArea::vertical()
+                        .id_salt("tools_panel_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            render_tools_panel_buttons(ui, actions, frame, chrome);
                         });
-                        ui.add_space(4.0);
-                        let crop = chrome.crop_control();
-                        ui.add_enabled_ui(crop.enabled, |ui| {
-                            icon_btn(
-                                ui,
-                                ToolIcon::Crop,
-                                frame.text(tr!("Crop (C)")),
-                                crop.selected,
-                                || actions.push(UiAction::ToggleCrop),
-                            );
-                        });
-                        let heal_tip = if frame.heal_supported {
-                            frame.text(tr!("Spot heal (J)"))
-                        } else {
-                            frame.text(tr!(
-                                "Spot heal is unavailable for images larger than the GPU texture limit"
-                            ))
-                        };
-                        let heal = chrome.heal_control();
-                        ui.add_enabled_ui(heal.enabled, |ui| {
-                            icon_btn(ui, ToolIcon::Heal, heal_tip, heal.selected, || {
-                                actions.push(UiAction::ToggleHeal);
-                            });
-                        });
-                    });
                 }
             });
         });
+}
+
+fn render_tools_panel_buttons(
+    ui: &mut egui::Ui,
+    actions: &mut Vec<UiAction>,
+    frame: &UiFrameOwned,
+    chrome: ChromeViewModel,
+) {
+    ui.set_width(44.0);
+    ui.vertical_centered(|ui| {
+        ui.spacing_mut().item_spacing.y = 5.0;
+        ui.add_enabled_ui(chrome.is_enabled(ChromeControl::EditTransform), |ui| {
+            icon_btn(
+                ui,
+                ToolIcon::RotateCcw,
+                frame.text(tr!("Rotate counterclockwise (L)")),
+                false,
+                || actions.push(UiAction::RotateCcw),
+            );
+            icon_btn(
+                ui,
+                ToolIcon::RotateCw,
+                frame.text(tr!("Rotate clockwise (R)")),
+                false,
+                || actions.push(UiAction::RotateCw),
+            );
+            icon_btn(
+                ui,
+                ToolIcon::FlipH,
+                frame.text(tr!("Flip horizontally (H)")),
+                false,
+                || actions.push(UiAction::FlipH),
+            );
+            icon_btn(
+                ui,
+                ToolIcon::FlipV,
+                frame.text(tr!("Flip vertically (V)")),
+                false,
+                || actions.push(UiAction::FlipV),
+            );
+        });
+        ui.add_space(4.0);
+        let crop = chrome.crop_control();
+        ui.add_enabled_ui(crop.enabled, |ui| {
+            icon_btn(
+                ui,
+                ToolIcon::Crop,
+                frame.text(tr!("Crop (C)")),
+                crop.selected,
+                || actions.push(UiAction::ToggleCrop),
+            );
+        });
+        let heal_tip = if frame.heal_supported {
+            frame.text(tr!("Spot heal (J)"))
+        } else {
+            frame.text(tr!(
+                "Spot heal is unavailable for images larger than the GPU texture limit"
+            ))
+        };
+        let heal = chrome.heal_control();
+        ui.add_enabled_ui(heal.enabled, |ui| {
+            icon_btn(ui, ToolIcon::Heal, heal_tip, heal.selected, || {
+                actions.push(UiAction::ToggleHeal);
+            });
+        });
+    });
 }
 
 fn icon_btn(ui: &mut egui::Ui, icon: ToolIcon, tip: &str, active: bool, on_click: impl FnOnce()) {
@@ -6055,42 +6211,46 @@ fn render_heal_panel(
         .resizable(false)
         .frame(docked_frame(colors).inner_margin(egui::Margin::same(14)))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(spot_heal_panel_heading(frame.language))
-                        .size(11.0)
-                        .color(colors.accent)
-                        .strong(),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let heal = chrome.heal_control();
-                    if ui
-                        .add_enabled(
+            ScrollArea::vertical()
+                .id_salt("spot_heal_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(spot_heal_panel_heading(frame.language))
+                                .size(11.0)
+                                .color(colors.accent)
+                                .strong(),
+                        );
+                        let heal = chrome.heal_control();
+                        let done = ui.add_enabled(
                             heal.enabled,
                             egui::Button::new(frame.text(tr!("Done")))
                                 .shortcut_text("Esc")
                                 .selected(heal.selected),
+                        );
+                        done.ctx.accesskit_node_builder(done.id, |node| {
+                            node.set_keyboard_shortcut("Esc");
+                        });
+                        if done.clicked() {
+                            actions.push(UiAction::ToggleHeal);
+                        }
+                    });
+                    ui.add_space(8.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(frame.text(tr!(
+                                "Paint over a small blemish, then release to repair it."
+                            )))
+                            .size(12.5)
+                            .color(colors.text),
                         )
-                        .clicked()
-                    {
-                        actions.push(UiAction::ToggleHeal);
-                    }
+                        .wrap(),
+                    );
+                    ui.add_space(12.0);
+                    render_heal_controls(ui, actions, frame, chrome, colors);
+                    render_heal_guidance(ui, frame, colors);
                 });
-            });
-            ui.add_space(8.0);
-            ui.add(
-                egui::Label::new(
-                    RichText::new(frame.text(tr!(
-                        "Paint over a small blemish, then release to repair it."
-                    )))
-                    .size(12.5)
-                    .color(colors.text),
-                )
-                .wrap(),
-            );
-            ui.add_space(12.0);
-            render_heal_controls(ui, actions, frame, chrome, colors);
-            render_heal_guidance(ui, frame, colors);
         });
 }
 
@@ -6168,36 +6328,37 @@ fn render_heal_controls(
                 .into_string()
         },
     );
-    if ui
-        .add_enabled(
-            chrome.is_enabled(ChromeControl::HealRefreshSource),
-            egui::Button::new(source_label).shortcut_text("/"),
-        )
-        .on_hover_text(frame.text(tr!("Try the next ranked clean source patch")))
-        .clicked()
+    if add_shortcut_button(
+        ui,
+        chrome.is_enabled(ChromeControl::HealRefreshSource),
+        source_label,
+        "/",
+    )
+    .on_hover_text(frame.text(tr!("Try the next ranked clean source patch")))
+    .clicked()
     {
         actions.push(UiAction::RefreshHealSource);
     }
 
     ui.add_space(10.0);
-    ui.horizontal(|ui| {
-        if ui
-            .add_enabled(
-                chrome.is_enabled(ChromeControl::UndoEdit),
-                egui::Button::new(frame.text(tr!("Undo")))
-                    .shortcut_text(format!("{PRIMARY_MODIFIER}+Z")),
-            )
-            .clicked()
+    ui.horizontal_wrapped(|ui| {
+        if add_shortcut_button(
+            ui,
+            chrome.is_enabled(ChromeControl::UndoEdit),
+            frame.text(tr!("Undo")),
+            &format!("{PRIMARY_MODIFIER}+Z"),
+        )
+        .clicked()
         {
             actions.push(UiAction::UndoEdit);
         }
-        if ui
-            .add_enabled(
-                chrome.is_enabled(ChromeControl::RedoEdit),
-                egui::Button::new(frame.text(tr!("Redo")))
-                    .shortcut_text(format!("{PRIMARY_MODIFIER}+Shift+Z")),
-            )
-            .clicked()
+        if add_shortcut_button(
+            ui,
+            chrome.is_enabled(ChromeControl::RedoEdit),
+            frame.text(tr!("Redo")),
+            &format!("{PRIMARY_MODIFIER}+Shift+Z"),
+        )
+        .clicked()
         {
             actions.push(UiAction::RedoEdit);
         }
@@ -6302,11 +6463,14 @@ fn render_filmstrip(
                             if dock_disclosure_button(ui, disclosure).clicked() {
                                 actions.push(UiAction::ToggleFilmstripPanelExpansion);
                             }
-                            ui.label(
-                                RichText::new(folder_previews_heading(frame.language))
-                                    .size(10.0)
-                                    .color(colors.muted)
-                                    .strong(),
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(folder_previews_heading(frame.language))
+                                        .size(10.0)
+                                        .color(colors.muted)
+                                        .strong(),
+                                )
+                                .wrap(),
                             );
                             let position = active_view_position(frame);
                             if let Some((index, total)) = position {
@@ -6319,29 +6483,7 @@ fn render_filmstrip(
                         },
                     );
                     ui.separator();
-                    ScrollArea::horizontal()
-                        .id_salt("folder_preview_scroll")
-                        .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            ui.add_enabled_ui(
-                                chrome.is_enabled(ChromeControl::NavigateFilmstrip),
-                                |ui| {
-                                    ui.horizontal_centered(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 8.0;
-                                        for item in &frame.filmstrip {
-                                            render_filmstrip_item(
-                                                ui,
-                                                actions,
-                                                frame.language,
-                                                item,
-                                                current,
-                                            );
-                                        }
-                                    });
-                                },
-                            );
-                        });
+                    render_filmstrip_items_list(ui, actions, frame, chrome, current);
                 });
             } else {
                 ui.horizontal_centered(|ui| {
@@ -6361,6 +6503,41 @@ fn render_filmstrip(
                     );
                 });
             }
+        });
+}
+
+fn render_filmstrip_items_list(
+    ui: &mut egui::Ui,
+    actions: &mut Vec<UiAction>,
+    frame: &UiFrameOwned,
+    chrome: ChromeViewModel,
+    current: Option<usize>,
+) {
+    ScrollArea::horizontal()
+        .id_salt("folder_preview_scroll")
+        .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            let list_response = ui.scope_builder(
+                egui::UiBuilder::new().id_salt("folder_preview_list"),
+                |ui| {
+                    ui.add_enabled_ui(chrome.is_enabled(ChromeControl::NavigateFilmstrip), |ui| {
+                        ui.horizontal_centered(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            for item in &frame.filmstrip {
+                                render_filmstrip_item(ui, actions, frame.language, item, current);
+                            }
+                        });
+                    });
+                },
+            );
+            list_response
+                .response
+                .ctx
+                .accesskit_node_builder(list_response.response.id, |node| {
+                    node.set_role(egui::accesskit::Role::List);
+                    node.set_label(frame.text(tr!("Folder previews")));
+                });
         });
 }
 
@@ -6555,11 +6732,7 @@ fn render_crop_toolbar(
                                     .is_none_or(|(width, height)| width != height),
                                 crate::crop::CropRatio::Fixed { width, height } => width != height,
                             };
-                            if ui
-                                .add_enabled(
-                                    can_swap,
-                                    egui::Button::new(frame.text(tr!("Swap"))).shortcut_text("X"),
-                                )
+                            if add_shortcut_button(ui, can_swap, frame.text(tr!("Swap")), "X")
                                 .on_hover_text(frame.text(tr!(
                                     "Swap the crop between landscape and portrait"
                                 )))
@@ -14349,5 +14522,441 @@ mod tests {
             ),
             Some((3, 24, 96, 54))
         );
+    }
+
+    #[test]
+    fn collage_focus_stays_synced_to_selection_and_respects_modals() {
+        // Collage keeps AccessKit/keyboard focus synchronized with the active
+        // selection (preventing destructive Delete split-brain) while yielding
+        // focus cleanly whenever a modal opens.
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        let mut frame = accessibility_test_frame();
+        frame.dock.immersive = true;
+        frame.mosaic = Some(MosaicUiState {
+            cells: vec![
+                MosaicCell {
+                    catalog_index: 1,
+                    projection_position: 1,
+                    projection_total: 2,
+                    rect: [10.0, 10.0, 300.0, 220.0],
+                    selected: true,
+                },
+                MosaicCell {
+                    catalog_index: 2,
+                    projection_position: 2,
+                    projection_total: 2,
+                    rect: [310.0, 10.0, 600.0, 220.0],
+                    selected: false,
+                },
+            ],
+            ready: 2,
+            target: 2,
+            state: MosaicLoadState::Ready,
+        });
+        let _ = run_frame(&context, accessibility_input(), |ui| {
+            let _ = render(ui, &frame);
+        });
+        let cell1_id = egui::Id::unique(("full_image_mosaic", 1_usize));
+        let cell2_id = egui::Id::unique(("full_image_mosaic", 2_usize));
+        assert_eq!(context.memory(egui::Memory::focused), Some(cell1_id));
+
+        // If stray Tab focus lands on an unselected cell, Collage restores focus
+        // to the active selection so Delete/Enter and screen readers always agree.
+        context.memory_mut(|m| m.request_focus(cell2_id));
+        let _ = run_frame(&context, accessibility_input(), |ui| {
+            let _ = render(ui, &frame);
+        });
+        assert_eq!(
+            context.memory(egui::Memory::focused),
+            Some(cell1_id),
+            "Collage must keep keyboard focus synchronized with the selected photo"
+        );
+
+        // Opening a modal yields focus to the modal and restores Collage focus on close.
+        frame.show_keyboard_shortcuts = true;
+        let _ = run_frame(&context, accessibility_input(), |ui| {
+            let _ = render(ui, &frame);
+        });
+        assert_ne!(
+            context.memory(egui::Memory::focused),
+            Some(cell1_id),
+            "Collage must not steal focus from an open modal"
+        );
+        frame.show_keyboard_shortcuts = false;
+        let _ = run_frame(&context, accessibility_input(), |ui| {
+            let _ = render(ui, &frame);
+        });
+        assert_eq!(context.memory(egui::Memory::focused), Some(cell1_id));
+    }
+
+    #[test]
+    fn compare_focus_stays_synced_to_selection_and_respects_modals() {
+        let compare_ctx = egui::Context::default();
+        compare_ctx.enable_accesskit();
+        let mut compare_frame = accessibility_test_frame();
+        compare_frame.dock.immersive = true;
+        compare_frame.compare = Some(CompareUiState {
+            panes: vec![
+                ComparePaneUi {
+                    side: crate::compare::CompareSide::Left,
+                    catalog_index: 0,
+                    projection_position: 1,
+                    projection_total: 2,
+                    file_name: "left.jpg".to_owned(),
+                    rating: crate::ratings::RatingState::Unrated,
+                    rect: [0.0, 0.0, 318.0, 480.0],
+                    selected: true,
+                },
+                ComparePaneUi {
+                    side: crate::compare::CompareSide::Right,
+                    catalog_index: 1,
+                    projection_position: 2,
+                    projection_total: 2,
+                    file_name: "right.jpg".to_owned(),
+                    rating: crate::ratings::RatingState::Unrated,
+                    rect: [322.0, 0.0, 640.0, 480.0],
+                    selected: false,
+                },
+            ],
+            ready: 2,
+            state: crate::compare::CompareLoadState::Ready,
+            zoom_percent: 100,
+            alignment: crate::compare::AlignmentMode::PixelAligned,
+            is_panning: false,
+        });
+        let _ = run_frame(&compare_ctx, accessibility_input(), |ui| {
+            let _ = render(ui, &compare_frame);
+        });
+        let left_id = egui::Id::unique(("two_up_compare_pane", 0_usize, 0_usize));
+        let right_id = egui::Id::unique(("two_up_compare_pane", 1_usize, 1_usize));
+        assert_eq!(compare_ctx.memory(egui::Memory::focused), Some(left_id));
+
+        compare_ctx.memory_mut(|m| m.request_focus(right_id));
+        let _ = run_frame(&compare_ctx, accessibility_input(), |ui| {
+            let _ = render(ui, &compare_frame);
+        });
+        assert_eq!(
+            compare_ctx.memory(egui::Memory::focused),
+            Some(left_id),
+            "Compare must keep keyboard focus synchronized with the selected pane"
+        );
+
+        compare_frame.show_keyboard_shortcuts = true;
+        let _ = run_frame(&compare_ctx, accessibility_input(), |ui| {
+            let _ = render(ui, &compare_frame);
+        });
+        assert_ne!(
+            compare_ctx.memory(egui::Memory::focused),
+            Some(left_id),
+            "Compare must not steal focus from an open modal"
+        );
+        compare_frame.show_keyboard_shortcuts = false;
+        let _ = run_frame(&compare_ctx, accessibility_input(), |ui| {
+            let _ = render(ui, &compare_frame);
+        });
+        assert_eq!(compare_ctx.memory(egui::Memory::focused), Some(left_id));
+    }
+
+    #[test]
+    fn collage_filmstrip_and_top_page_chip_publish_accessible_lists_and_labels() {
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        let mut frame = accessibility_test_frame();
+        frame.dock.immersive = true;
+        frame.mosaic = Some(MosaicUiState {
+            cells: vec![MosaicCell {
+                catalog_index: 0,
+                projection_position: 1,
+                projection_total: 2,
+                rect: [10.0, 10.0, 300.0, 220.0],
+                selected: true,
+            }],
+            ready: 1,
+            target: 2,
+            state: MosaicLoadState::Ready,
+        });
+        let output = run_frame(&context, accessibility_input(), |ui| {
+            let _ = render(ui, &frame);
+        });
+        let update = output.platform_output.accesskit_update.unwrap();
+        assert!(
+            update.nodes.iter().any(|(_, node)| {
+                node.role() == egui::accesskit::Role::List
+                    && node.label() == Some("Full-image collage photos")
+            }),
+            "Collage list items must be enclosed in an accessible Role::List"
+        );
+
+        let filmstrip_ctx = egui::Context::default();
+        filmstrip_ctx.enable_accesskit();
+        let mut filmstrip_frame = accessibility_test_frame();
+        filmstrip_frame.filmstrip = vec![FilmstripItem {
+            index: 0,
+            position: 1,
+            name: "photo.png".to_owned(),
+            texture: None,
+        }];
+        filmstrip_frame.pages = Some(PageUiInfo {
+            index: 0,
+            count: 3,
+            noun: "Icon",
+            can_previous: false,
+            can_next: true,
+            visible_label: "Icon 1 / 3 · 64×64".to_owned(),
+            accessibility_label: "Icon 1 of 3, 64 by 64 pixels".to_owned(),
+        });
+        let output = run_frame(&filmstrip_ctx, accessibility_input(), |ui| {
+            let _ = render(ui, &filmstrip_frame);
+        });
+        let update = output.platform_output.accesskit_update.unwrap();
+        assert!(
+            update.nodes.iter().any(|(_, node)| {
+                node.role() == egui::accesskit::Role::List
+                    && node.label() == Some("Folder previews")
+            }),
+            "Filmstrip items must be enclosed in an accessible Role::List"
+        );
+        assert!(
+            update
+                .nodes
+                .iter()
+                .any(|(_, node)| node.value() == Some("Icon 1 of 3, 64 by 64 pixels")),
+            "Top-bar page chip must expose its descriptive accessibility_label"
+        );
+    }
+
+    #[test]
+    fn collage_and_compare_status_pluralize_cleanly_across_languages() {
+        let compare_zero = CompareUiState {
+            panes: Vec::new(),
+            ready: 0,
+            state: crate::compare::CompareLoadState::Loading,
+            zoom_percent: 100,
+            alignment: crate::compare::AlignmentMode::PixelAligned,
+            is_panning: false,
+        };
+        let compare_one = CompareUiState {
+            ready: 1,
+            ..compare_zero.clone()
+        };
+        let compare_mem = CompareUiState {
+            ready: 1,
+            state: crate::compare::CompareLoadState::MemoryLimited,
+            ..compare_zero.clone()
+        };
+        assert_eq!(
+            compare_status(Language::French, &compare_zero).0,
+            "Comparaison côte à côte  0 photo prête sur 2"
+        );
+        assert_eq!(
+            compare_status(Language::French, &compare_one).0,
+            "Comparaison côte à côte  1 photo prête sur 2"
+        );
+        assert!(
+            compare_status(Language::French, &compare_mem)
+                .0
+                .contains("640 MiB"),
+            "French compare status must use MiB consistently"
+        );
+        assert_eq!(
+            compare_status(Language::Spanish, &compare_one).0,
+            "Comparación en paralelo  1 de 2 fotos lista"
+        );
+
+        let mosaic_one = MosaicUiState {
+            cells: Vec::new(),
+            ready: 1,
+            target: 4,
+            state: MosaicLoadState::MemoryLimited,
+        };
+        let fr_mosaic = mosaic_status(Language::French, &mosaic_one).0;
+        assert!(fr_mosaic.contains("1 photo sur 4"), "{fr_mosaic}");
+        assert!(fr_mosaic.contains("640 MiB"), "{fr_mosaic}");
+    }
+
+    #[test]
+    fn minimum_window_modals_stay_contained_across_all_languages() {
+        let languages = [
+            Language::English,
+            Language::Spanish,
+            Language::French,
+            Language::German,
+            Language::Pseudo,
+        ];
+        let screen_rect =
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(640.0, 480.0));
+
+        for language in languages {
+            let close_label = language.text(tr!("Close"));
+            let cancel_label = language.text(tr!("Cancel"));
+            for modal_case in 0..7 {
+                let context = egui::Context::default();
+                context.enable_accesskit();
+                let mut frame = accessibility_test_frame();
+                frame.language = language;
+                let expected_button = match modal_case {
+                    0 => {
+                        frame.show_about = true;
+                        close_label
+                    }
+                    1 => {
+                        frame.show_keyboard_shortcuts = true;
+                        close_label
+                    }
+                    2 => {
+                        frame.show_update = true;
+                        close_label
+                    }
+                    3 => {
+                        frame.show_preferences = true;
+                        close_label
+                    }
+                    4 => {
+                        frame.show_file_associations = true;
+                        close_label
+                    }
+                    5 => {
+                        frame.save_overwrite_pending = true;
+                        cancel_label
+                    }
+                    6 => {
+                        frame.rating.pending_disclosure =
+                            Some(crate::ratings::RatingAssignment::Set(
+                                crate::ratings::Rating::new(4).unwrap(),
+                            ));
+                        frame.pending_rating_disclosure_name = Some("photo.jpg".to_owned());
+                        cancel_label
+                    }
+                    _ => unreachable!(),
+                };
+                let mut input = accessibility_input();
+                input.screen_rect = Some(screen_rect);
+                let output = run_frame(&context, input, |ui| {
+                    let _ = render(ui, &frame);
+                });
+                let update = output.platform_output.accesskit_update.unwrap();
+                let button = update
+                    .nodes
+                    .iter()
+                    .map(|(_, node)| node)
+                    .find(|node| {
+                        node.role() == egui::accesskit::Role::Button
+                            && node.label() == Some(expected_button)
+                    })
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "missing modal button {expected_button:?} for {language:?} modal {modal_case}"
+                        )
+                    });
+                let bounds = button.bounds().expect("modal button bounds");
+                assert!(
+                    bounds.x0 >= 0.0
+                        && bounds.x1 <= 640.0
+                        && bounds.y0 >= 0.0
+                        && bounds.y1 <= 480.0,
+                    "modal {modal_case} button escaped 640x480 for {language:?}: {bounds:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn minimum_window_panels_and_empty_state_stay_contained_across_all_languages() {
+        let languages = [
+            Language::English,
+            Language::Spanish,
+            Language::French,
+            Language::German,
+            Language::Pseudo,
+        ];
+        let screen_rect =
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(640.0, 480.0));
+
+        for language in languages {
+            let empty_ctx = egui::Context::default();
+            empty_ctx.enable_accesskit();
+            let mut empty_frame = accessibility_test_frame();
+            empty_frame.language = language;
+            empty_frame.dock.has_image = false;
+            empty_frame.dock.has_multiple_images = false;
+            empty_frame.file_path = None;
+            empty_frame.img_size = None;
+            empty_frame.playlist_pos = None;
+            empty_frame.rating.folder_count = 0;
+            empty_frame.load_error = Some("failed".to_owned());
+            empty_frame.load_retry_allowed = true;
+            empty_frame.selected_file_name = Some("sample.jpg".to_owned());
+            let mut input = accessibility_input();
+            input.screen_rect = Some(screen_rect);
+            let output = run_frame(&empty_ctx, input, |ui| {
+                let _ = render(ui, &empty_frame);
+            });
+            let update = output.platform_output.accesskit_update.unwrap();
+            for label in [
+                language.text(tr!("Open File")),
+                language.text(tr!("Open Folder")),
+            ] {
+                let button = update
+                    .nodes
+                    .iter()
+                    .map(|(_, node)| node)
+                    .find(|node| node.label() == Some(label))
+                    .unwrap_or_else(|| panic!("missing empty button {label:?} for {language:?}"));
+                let bounds = button.bounds().expect("empty button bounds");
+                assert!(
+                    bounds.x0 >= 0.0 && bounds.x1 <= 640.0 && bounds.y1 <= 480.0,
+                    "empty button {label:?} clipped in 640x480 for {language:?}: {bounds:?}"
+                );
+            }
+
+            let panels_ctx = egui::Context::default();
+            panels_ctx.enable_accesskit();
+            let mut panels_frame = accessibility_test_frame();
+            panels_frame.language = language;
+            panels_frame.dock.heal_active = true;
+            panels_frame.dock.show_image_info = true;
+            panels_frame.animation = Some(super::AnimationUiInfo {
+                frame_index: 1,
+                frame_count: 12,
+                is_playing: false,
+                can_previous: true,
+                can_next: true,
+            });
+            let mut input = accessibility_input();
+            input.screen_rect = Some(screen_rect);
+            let output = run_frame(&panels_ctx, input, |ui| {
+                let _ = render(ui, &panels_frame);
+            });
+            let update = output.platform_output.accesskit_update.unwrap();
+            for label in [language.text(tr!("Done")), language.text(tr!("Play"))] {
+                let button = update
+                    .nodes
+                    .iter()
+                    .map(|(_, node)| node)
+                    .find(|node| {
+                        node.role() == egui::accesskit::Role::Button
+                            && node.label().is_some_and(|found| found.starts_with(label))
+                    })
+                    .unwrap_or_else(|| panic!("missing panel button {label:?} for {language:?}"));
+                let bounds = button.bounds().expect("panel button bounds");
+                assert!(
+                    bounds.x0 >= 0.0 && bounds.x1 <= 640.0 && bounds.y1 <= 480.0,
+                    "panel button {label:?} escaped 640x480 for {language:?}: {bounds:?}"
+                );
+            }
+            let done_button = update
+                .nodes
+                .iter()
+                .map(|(_, node)| node)
+                .find(|node| {
+                    node.role() == egui::accesskit::Role::Button
+                        && node
+                            .label()
+                            .is_some_and(|found| found.starts_with(language.text(tr!("Done"))))
+                })
+                .expect("Spot Heal Done button");
+            assert_eq!(done_button.keyboard_shortcut(), Some("Esc"));
+        }
     }
 }

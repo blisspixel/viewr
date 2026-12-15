@@ -91,7 +91,8 @@ pub(crate) fn local_decode_line(language: Language, proof: DecodeProof) -> Strin
             tr!("Decoded locally in {time} ms, in this process. No network.")
         }
     };
-    let time = crate::decode::format_decode_milliseconds(proof.duration);
+    let time = language
+        .localize_decimal_string(&crate::decode::format_decode_milliseconds(proof.duration));
     language
         .fill(template, &[("time", time.as_str())])
         .into_string()
@@ -1672,27 +1673,27 @@ mod tests {
         );
         assert_eq!(
             super::local_decode_line(Language::Spanish, in_process),
-            "Decodificado localmente en 6.9 ms, en este proceso. Sin red."
+            "Decodificado localmente en 6,9 ms, en este proceso. Sin red."
         );
         assert_eq!(
             super::local_decode_line(Language::Spanish, worker),
-            "Decodificado localmente en 7.0 ms, en el proceso aislado. Sin red."
+            "Decodificado localmente en 7,0 ms, en el proceso aislado. Sin red."
         );
         assert_eq!(
             super::local_decode_line(Language::French, in_process),
-            "Décodé localement en 6.9 ms, dans ce processus. Aucun réseau."
+            "Décodé localement en 6,9 ms, dans ce processus. Aucun réseau."
         );
         assert_eq!(
             super::local_decode_line(Language::French, worker),
-            "Décodé localement en 7.0 ms, dans le processus isolé. Aucun réseau."
+            "Décodé localement en 7,0 ms, dans le processus isolé. Aucun réseau."
         );
         assert_eq!(
             super::local_decode_line(Language::German, in_process),
-            "Lokal in 6.9 ms dekodiert, in diesem Prozess. Kein Netzwerk."
+            "Lokal in 6,9 ms dekodiert, in diesem Prozess. Kein Netzwerk."
         );
         assert_eq!(
             super::local_decode_line(Language::German, worker),
-            "Lokal in 7.0 ms dekodiert, im isolierten Prozess. Kein Netzwerk."
+            "Lokal in 7,0 ms dekodiert, im isolierten Prozess. Kein Netzwerk."
         );
     }
 
@@ -2819,5 +2820,22 @@ mod tests {
         gps_empty_string.extend_from_slice(&0_u32.to_le_bytes());
         assert!(!validate_tiff_payload(&gps_empty_string));
         assert!(load_bounded_metadata_from_file(std::io::Cursor::new(gps_empty_string)).is_none());
+    }
+
+    #[test]
+    fn local_decode_line_localizes_decimal_separator_across_languages() {
+        let proof = DecodeProof {
+            duration: std::time::Duration::from_micros(250),
+            route: DecodeRoute::InProcess,
+        };
+        let english = local_decode_line(Language::English, proof);
+        assert!(english.contains("0.3 ms"), "{english}");
+        for language in [Language::Spanish, Language::French, Language::German] {
+            let localized = local_decode_line(language, proof);
+            assert!(
+                localized.contains("0,3 ms"),
+                "expected localized decimal comma for {language:?}: {localized}"
+            );
+        }
     }
 }

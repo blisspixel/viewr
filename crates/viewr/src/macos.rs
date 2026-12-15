@@ -136,7 +136,11 @@ pub(crate) fn restore_from_trash(
 /// completion handler that would return before the user-mediated launch
 /// finishes.
 #[allow(deprecated)]
-pub(crate) fn show_open_with_chooser(path: &Path) -> crate::open_with::OpenWithOutcome {
+pub(crate) fn show_open_with_chooser(
+    path: &Path,
+    language: crate::locale::Language,
+) -> crate::open_with::OpenWithOutcome {
+    use crate::locale::tr;
     use crate::open_with::OpenWithOutcome;
 
     let Ok(file) = file_url(path) else {
@@ -153,11 +157,13 @@ pub(crate) fn show_open_with_chooser(path: &Path) -> crate::open_with::OpenWithO
             panel.setCanChooseDirectories(false);
             panel.setAllowsMultipleSelection(false);
             panel.setResolvesAliases(true);
-            let title = NSString::from_str("Open With");
+            let title = NSString::from_str(language.text(tr!("Open With")));
             panel.setTitle(Some(&title));
-            let message = NSString::from_str("Choose the application that should open this image.");
+            let message = NSString::from_str(
+                language.text(tr!("Choose the application that should open this image.")),
+            );
             panel.setMessage(Some(&message));
-            let prompt = NSString::from_str("Open");
+            let prompt = NSString::from_str(language.text(tr!("Open")));
             panel.setPrompt(Some(&prompt));
             if let Ok(applications) = file_url(Path::new("/Applications")) {
                 panel.setDirectoryURL(Some(&applications));

@@ -357,6 +357,16 @@ pub(crate) fn actual_size_zoom(fit_pixel_scale: f32) -> f32 {
     (1.0 / fit_pixel_scale).clamp(minimum, MAX_ZOOM)
 }
 
+/// Convert a trackpad pinch magnification delta into a positive zoom multiplier.
+#[must_use]
+pub(crate) fn pinch_zoom_factor(delta: f64) -> Option<f32> {
+    if !delta.is_finite() || delta.abs() < 1e-6 {
+        return None;
+    }
+    let factor = delta.clamp(-0.5, 0.5).exp() as f32;
+    (factor.is_finite() && factor > 0.0).then_some(factor)
+}
+
 /// Apply a multiplicative zoom while keeping the NDC point under the cursor fixed.
 ///
 /// `cursor_ndc` is the pointer position in normalized device coordinates
@@ -978,5 +988,26 @@ mod tests {
         assert_eq!(super::actual_size_zoom(0.0), 1.0);
         assert_eq!(super::actual_size_zoom(f32::NAN), 1.0);
         assert!((super::actual_size_zoom(0.5) - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pinch_zoom_factor_is_symmetric_bounded_and_rejects_noise() {
+        assert_eq!(super::pinch_zoom_factor(0.0), None);
+        assert_eq!(super::pinch_zoom_factor(1e-9), None);
+        assert_eq!(super::pinch_zoom_factor(f64::NAN), None);
+        assert_eq!(super::pinch_zoom_factor(f64::INFINITY), None);
+        let zoom_in = super::pinch_zoom_factor(0.2).unwrap();
+        let zoom_out = super::pinch_zoom_factor(-0.2).unwrap();
+        assert!(zoom_in > 1.0);
+        assert!(zoom_out < 1.0);
+        assert!((zoom_in * zoom_out - 1.0).abs() < 1e-5);
+        assert_eq!(
+            super::pinch_zoom_factor(10.0),
+            super::pinch_zoom_factor(0.5)
+        );
+        assert_eq!(
+            super::pinch_zoom_factor(-10.0),
+            super::pinch_zoom_factor(-0.5)
+        );
     }
 }

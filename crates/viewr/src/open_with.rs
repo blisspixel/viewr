@@ -25,17 +25,26 @@ pub(crate) fn show_open_with_dialog(
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn show_open_with_dialog(path: &Path) -> OpenWithOutcome {
-    crate::macos::show_open_with_chooser(path)
+pub(crate) fn show_open_with_dialog(
+    path: &Path,
+    language: crate::locale::Language,
+) -> OpenWithOutcome {
+    crate::macos::show_open_with_chooser(path, language)
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn show_open_with_dialog(path: &Path) -> OpenWithOutcome {
+pub(crate) fn show_open_with_dialog(
+    path: &Path,
+    _language: crate::locale::Language,
+) -> OpenWithOutcome {
     show_linux_open_with_dialog(path)
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-pub(crate) fn show_open_with_dialog(_path: &Path) -> OpenWithOutcome {
+pub(crate) fn show_open_with_dialog(
+    _path: &Path,
+    _language: crate::locale::Language,
+) -> OpenWithOutcome {
     OpenWithOutcome::Failed
 }
 

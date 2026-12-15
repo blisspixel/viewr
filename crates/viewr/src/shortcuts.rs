@@ -195,6 +195,14 @@ pub(crate) const ABOUT_SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 action: "Two-up compare",
             },
             ShortcutSpec {
+                keys: "Tab",
+                action: "Switch compared photo",
+            },
+            ShortcutSpec {
+                keys: "Down / Enter",
+                action: "Open selected collage or compare photo",
+            },
+            ShortcutSpec {
                 keys: "Esc",
                 action: "Leave tool, compare, collage, or fullscreen",
             },
@@ -218,6 +226,10 @@ pub(crate) const ABOUT_SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             ShortcutSpec {
                 keys: "C / J",
                 action: "Crop / Spot Heal",
+            },
+            ShortcutSpec {
+                keys: "X",
+                action: "Swap crop aspect ratio",
             },
             ShortcutSpec {
                 keys: "{primary}+Z / {primary}+Shift+Z",
@@ -262,6 +274,14 @@ pub(crate) const ABOUT_SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             ShortcutSpec {
                 keys: "",
                 action: "Wheel or trackpad to zoom",
+            },
+            ShortcutSpec {
+                keys: "",
+                action: "Pinch on trackpad to zoom",
+            },
+            ShortcutSpec {
+                keys: "",
+                action: "Right-drag to resize Spot Heal brush",
             },
             ShortcutSpec {
                 keys: "",

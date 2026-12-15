@@ -58,7 +58,12 @@ fn physical_size(scale: f64) -> u16 {
 }
 
 fn rasterize(svg: &[u8], size: u16) -> Option<CustomCursorImage> {
-    let tree = resvg::usvg::Tree::from_data(svg, &resvg::usvg::Options::default()).ok()?;
+    let tree = resvg::usvg::Tree::from_data(
+        svg,
+        &resvg::usvg::Options::default(),
+        &resvg::usvg::Resolvers::default(),
+    )
+    .ok()?;
     let mut pixmap = resvg::tiny_skia::Pixmap::new(u32::from(size), u32::from(size))?;
     let scale = f32::from(size) / LOGICAL_SIZE as f32;
     resvg::render(

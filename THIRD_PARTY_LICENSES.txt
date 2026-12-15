@@ -6,7 +6,7 @@ LICENSE.
 
 ## License summary
 
-- Apache-2.0 (Apache License 2.0): 278 packages
+- Apache-2.0 (Apache License 2.0): 285 packages
 - MIT (MIT License): 87 packages
 - Unicode-3.0 (Unicode License v3): 20 packages
 - BSD-3-Clause (BSD 3-Clause "New" or "Revised" License): 9 packages
@@ -452,10 +452,11 @@ used_by:
   polycool 0.4.0
   raw-window-metal 1.1.0
   seccompiler 0.5.0
-  siphasher 1.0.4
+  siphasher 1.0.5
   static_assertions 1.1.0
   target-features 0.1.6
-  utf8_iter 1.0.4
+  utf8_iter 1.1.0
+  utf_types 1.0.0
   x11rb-protocol 0.13.2
   x11rb 0.13.2
 text:
@@ -884,10 +885,12 @@ used_by:
   windows-future 0.3.2
   windows-implement 0.60.2
   windows-interface 0.59.3
+  windows-link 0.101.0
   windows-link 0.2.1
   windows-numerics 0.3.1
   windows-result 0.4.1
   windows-strings 0.5.1
+  windows-sys 0.101.0
   windows-sys 0.52.0
   windows-sys 0.59.0
   windows-sys 0.61.2
@@ -1947,8 +1950,8 @@ text:
 ### Apache-2.0
 name: Apache License 2.0
 used_by:
-  moxcms 0.8.1
-  pxfm 0.1.30
+  moxcms 0.8.2
+  pxfm 0.2.2
 text:
 <<<
                                  Apache License
@@ -2372,7 +2375,10 @@ text:
 name: Apache License 2.0
 used_by:
   anstream 1.0.1
-  env_logger 0.11.12
+  env_filter 2.1.0
+  env_logger 0.11.13
+  toml_datetime 1.1.3+spec-1.1.0
+  toml_edit 0.25.21+spec-1.1.0
   toml_parser 1.1.7+spec-1.1.0
 text:
 <<<
@@ -2801,7 +2807,6 @@ used_by:
   anstyle 1.0.15
   colorchoice 1.0.6
   crc32fast 1.5.6
-  env_filter 2.0.0
   foreign-types-macros 0.2.4
   foreign-types-shared 0.3.1
   foreign-types 0.5.0
@@ -2809,8 +2814,6 @@ used_by:
   is_terminal_polyfill 1.70.2
   once_cell_polyfill 1.70.2
   quick-error 2.0.1
-  toml_datetime 1.1.1+spec-1.1.0
-  toml_edit 0.25.13+spec-1.1.0
 text:
 <<<
                                  Apache License
@@ -4065,7 +4068,6 @@ limitations under the License.
 ### Apache-2.0
 name: Apache License 2.0
 used_by:
-  async-recursion 1.1.1
   gif 0.14.2
   weezl 0.1.12
 text:
@@ -4276,19 +4278,19 @@ limitations under the License.
 ### Apache-2.0
 name: Apache License 2.0
 used_by:
-  ahash 0.8.15
+  ahash 0.8.17
   arrayvec 0.7.9
   async-channel 2.5.0
   async-executor 1.14.1
   async-io 2.6.0
-  async-lock 3.4.2
-  async-process 2.5.0
-  async-signal 0.2.14
-  async-task 4.7.1
+  async-lock 3.5.0
+  async-process 2.6.0
+  async-signal 0.2.15
+  async-task 4.8.0
   atomic-waker 1.1.2
   bitflags 1.3.2
-  bitflags 2.13.1
-  blocking 1.6.2
+  bitflags 2.13.2
+  blocking 1.7.0
   cfg-if 1.0.5
   concurrent-queue 2.5.0
   core-foundation-sys 0.8.7
@@ -4300,7 +4302,7 @@ used_by:
   crossbeam-utils 0.8.23
   data-url 0.3.2
   displaydoc 0.2.7
-  either 1.16.0
+  either 1.19.0
   equivalent 1.0.3
   errno 0.3.15
   euclid 0.22.14
@@ -4310,14 +4312,14 @@ used_by:
   fixedbitset 0.5.9
   flate2 1.1.11
   form_urlencoded 1.2.3
-  futures-lite 2.6.1
+  futures-lite 2.7.0
   gethostname 1.1.0
   hashbrown 0.15.5
   hashbrown 0.16.1
-  hashbrown 0.17.1
+  hashbrown 0.17.2
   idna 1.1.0
   idna_adapter 1.2.2
-  indexmap 2.14.2
+  indexmap 2.15.0
   itertools 0.15.0
   khronos-egl 6.0.0
   linux-raw-sys 0.12.1
@@ -4334,7 +4336,7 @@ used_by:
   petgraph 0.8.3
   piper 0.2.5
   png 0.18.1
-  polling 3.11.0
+  polling 3.12.0
   pollster 1.0.3
   rayon-core 1.13.0
   rayon 1.12.0
@@ -4342,13 +4344,13 @@ used_by:
   regex-syntax 0.8.12
   regex 1.13.2
   renderdoc-sys 1.1.0
-  roxmltree 0.21.2
+  roxmltree 0.21.3
   rustc-hash 1.1.0
   rustix 0.38.44
   rustix 1.1.6
   scoped-tls 1.0.1
   scopeguard 1.2.0
-  signal-hook-registry 1.4.8
+  signal-hook-registry 1.4.9
   simplecss 0.2.2
   smallvec 1.16.6
   smol_str 0.2.2
@@ -4357,10 +4359,10 @@ used_by:
   tempfile 3.27.0
   ttf-parser 0.25.1
   unicode-properties 0.1.5
-  unicode-segmentation 1.13.3
+  unicode-segmentation 1.14.0
   unicode-width 0.2.3
   url 2.5.9
-  uuid 1.24.1
+  uuid 1.29.3
   wl-clipboard-rs 0.9.5
 text:
 <<<
@@ -4984,7 +4986,7 @@ limitations under the License.
 ### Apache-2.0
 name: Apache License 2.0
 used_by:
-  getrandom 0.4.3
+  getrandom 0.4.4
 text:
 <<<
                               Apache License
@@ -5405,6 +5407,7 @@ limitations under the License.
 ### Apache-2.0
 name: Apache License 2.0
 used_by:
+  async-recursion 1.2.0
   glow 0.17.0
 text:
 <<<
@@ -6555,7 +6558,7 @@ Apache License
 name: Apache License 2.0
 used_by:
   bytemuck 1.25.2
-  bytemuck_derive 1.11.0
+  bytemuck_derive 1.12.1
 text:
 <<<
 Apache License
@@ -6652,6 +6655,10 @@ used_by:
   fdeflate 0.3.7
   fearless_simd 1.3.0
   fearless_simd_macros 0.1.0
+  filtra 0.1.1
+  filtra_core 0.1.1
+  filtra_kernels 0.1.1
+  filtra_types 0.1.1
   guillotiere 0.7.0
   half 2.7.1
   image-webp 0.2.5
@@ -6669,7 +6676,7 @@ used_by:
   jxl-vardct 0.11.1
   libc 0.2.191
   linebender_resource_handle 0.1.1
-  litrs 1.0.1
+  litrs 1.1.0
   miniz_oxide 0.8.9
   miniz_oxide 0.9.1
   naga-types 30.0.2
@@ -6688,8 +6695,8 @@ used_by:
   quote 1.0.47
   range-alloc 0.1.5
   raw-window-handle 0.6.2
-  resvg 0.50.0
-  rustc-hash 2.1.3
+  resvg 0.51.0
+  rustc-hash 2.1.4
   serde 1.0.230
   serde_core 1.0.230
   serde_derive 1.0.230
@@ -6703,7 +6710,7 @@ used_by:
   thiserror 2.0.21
   type-map 0.5.1
   unicode-ident 1.0.27
-  usvg 0.50.0
+  usvg 0.51.0
   utf8parse 0.2.2
   vello_common 0.4.0
   vello_cpu 0.4.0
@@ -6951,7 +6958,7 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 ### BSL-1.0
 name: Boost Software License 1.0
 used_by:
-  error-code 3.3.3
+  error-code 3.4.0
 text:
 <<<
 Boost Software License - Version 1.0 - August 17th, 2003
@@ -6983,7 +6990,7 @@ DEALINGS IN THE SOFTWARE.
 ### BSL-1.0
 name: Boost Software License 1.0
 used_by:
-  clipboard-win 5.4.3
+  clipboard-win 5.5.0
 text:
 <<<
 Boost Software License - Version 1.0 - August 17th, 2003
@@ -7172,7 +7179,7 @@ THE SOFTWARE.
 ### MIT
 name: MIT License
 used_by:
-  ordered-float 5.3.0
+  ordered-float 5.5.1
 text:
 <<<
 Copyright (c) 2015 Jonathan Reem
@@ -7317,7 +7324,7 @@ THE SOFTWARE.
 name: MIT License
 used_by:
   calloop 0.13.0
-  calloop 0.14.4
+  calloop 0.14.5
 text:
 <<<
 Copyright (c) 2018 Victor Berger
@@ -7379,9 +7386,9 @@ DEALINGS IN THE SOFTWARE.
 ### MIT
 name: MIT License
 used_by:
-  tracing-attributes 0.1.31
-  tracing-core 0.1.36
-  tracing 0.1.44
+  tracing-attributes 0.1.32
+  tracing-core 0.1.37
+  tracing 0.1.45
 text:
 <<<
 Copyright (c) 2019 Tokio Contributors
@@ -7473,7 +7480,7 @@ THE SOFTWARE.
 name: MIT License
 used_by:
   calloop-wayland-source 0.3.0
-  calloop-wayland-source 0.4.1
+  calloop-wayland-source 0.4.2
 text:
 <<<
 Copyright (c) 2023 Kirill Chibisov
@@ -7567,7 +7574,7 @@ DEALINGS IN THE SOFTWARE.
 ### MIT
 name: MIT License
 used_by:
-  zcheapstr 1.2.0
+  zcheapstr 1.4.0
 text:
 <<<
 Copyright (c) 2026 Zeeshan Ali Khan & zcheapstr contributors
@@ -7617,7 +7624,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 ### MIT
 name: MIT License
 used_by:
-  trash 5.2.9
+  trash 5.4.2
 text:
 <<<
 Copyright 2019 Artúr Barnabás Kovács
@@ -7850,7 +7857,7 @@ used_by:
   objc2-encode 4.1.0
   objc2-foundation 0.2.2
   objc2-foundation 0.3.2
-  objc2 0.5.2
+  objc2 0.5.3
   objc2 0.6.5
 text:
 <<<
@@ -7944,7 +7951,7 @@ DEALINGS IN THE SOFTWARE.
 ### MIT
 name: MIT License
 used_by:
-  winnow 1.0.4
+  winnow 1.0.5
 text:
 <<<
 Permission is hereby granted, free of charge, to any person obtaining
@@ -8005,9 +8012,9 @@ name: MIT License
 used_by:
   aho-corasick 1.1.5
   byteorder-lite 0.1.0
-  jiff-core 1.0.2
-  jiff 1.0.3
-  memchr 2.8.3
+  jiff-core 1.1.1
+  jiff 1.1.1
+  memchr 2.8.4
 text:
 <<<
 The MIT License (MIT)
@@ -8583,13 +8590,13 @@ authorization of the copyright holder.
 ### Unicode-3.0
 name: Unicode License v3
 used_by:
-  icu_collections 2.2.0
-  icu_locale_core 2.2.0
-  icu_normalizer 2.2.0
-  icu_normalizer_data 2.2.0
-  icu_properties 2.2.0
-  icu_properties_data 2.2.0
-  icu_provider 2.2.0
+  icu_collections 2.4.0
+  icu_locale_core 2.4.0
+  icu_normalizer 2.4.0
+  icu_normalizer_data 2.4.0
+  icu_properties 2.4.0
+  icu_properties_data 2.4.0
+  icu_provider 2.4.0
   litemap 0.8.3
   potential_utf 0.1.6
   tinystr 0.8.5

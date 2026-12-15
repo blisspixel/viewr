@@ -51,8 +51,8 @@ bytemuck = "1.25.2"
 # unmaintained rustybuzz or OFL-licensed font blobs into the trusted core.
 # Shapes, fills, and paths still render; text glyphs fall back to outlines when
 # present as paths. Feature expansion for full SVG text is a deliberate later choice.
-resvg = { version = "0.50", default-features = false, features = ["raster-images"] }
-trash = { version = "5.2.6", default-features = false, features = ["coinit_apartmentthreaded"] }
+resvg = { version = "0.51", default-features = false, features = ["raster-images"] }
+trash = { version = "5.4.2", default-features = false, features = ["coinit_apartmentthreaded", "freedesktop"] }
 little_exif = "0.6.23"
 same-file = "1.0.6"
 # Save As is assembled beside the destination and persisted only after pixels
@@ -162,4 +162,4 @@ winres = "0.1.12"
 [dev-dependencies]
 anyhow = "1"
 png = "0.18.1"
-roxmltree = "0.21.1"
+roxmltree = "0.21.3"

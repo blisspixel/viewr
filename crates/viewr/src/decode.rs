@@ -1161,20 +1161,20 @@ impl DecodedImage {
         let rejected_resource = Arc::new(AtomicBool::new(false));
         let rejected_data = Arc::clone(&rejected_resource);
         let rejected_string = Arc::clone(&rejected_resource);
-        let options = resvg::usvg::Options {
-            image_href_resolver: resvg::usvg::ImageHrefResolver {
-                resolve_data: Box::new(move |_, _, _| {
+        let options = resvg::usvg::Options::default();
+        let resolvers = resvg::usvg::Resolvers {
+            image_href: resvg::usvg::ImageHrefResolver {
+                resolve_data: Box::new(move |_, _, _, _| {
                     rejected_data.store(true, Ordering::Release);
                     None
                 }),
-                resolve_string: Box::new(move |_, _| {
+                resolve_string: Box::new(move |_, _, _| {
                     rejected_string.store(true, Ordering::Release);
                     None
                 }),
             },
-            ..Default::default()
         };
-        let tree = resvg::usvg::Tree::from_data(data, &options)
+        let tree = resvg::usvg::Tree::from_data(data, &options, &resolvers)
             .map_err(|e| Error::Decode(format!("failed to parse SVG: {e}")))?;
         if rejected_resource.load(Ordering::Acquire) {
             return Err(Error::Decode(SVG_IMAGE_RESOURCE_ERROR.into()));

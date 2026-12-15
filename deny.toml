@@ -94,7 +94,7 @@ skip = [
     { crate = "jni-sys@0.3.1", reason = "the Android NDK line and jni-sys 0.4 bridge require this ABI line" },
     { crate = "linux-raw-sys@0.4.15", reason = "winit's rustix 0.38 path requires linux-raw-sys 0.4" },
     { crate = "miniz_oxide@0.8.9", reason = "png 0.18, exr 1.74, and little_exif 0.6 require miniz_oxide 0.8 while flate2 1.1.11 uses 0.9" },
-    { crate = "objc2@0.5.2", reason = "winit and AccessKit macOS adapters require objc2 0.5" },
+    { crate = "objc2@0.5.3", reason = "winit and AccessKit macOS adapters require objc2 0.5" },
     { crate = "objc2-app-kit@0.2.2", reason = "winit and AccessKit macOS adapters require AppKit 0.2" },
     { crate = "objc2-foundation@0.2.2", reason = "winit and AccessKit macOS adapters require Foundation 0.2" },
     { crate = "objc2-ui-kit@0.2.2", reason = "winit 0.30 requires UIKit 0.2" },
@@ -115,12 +115,13 @@ skip = [
     { crate = "quick-xml@0.37.5", reason = "little_exif 0.6 requires quick-xml 0.37" },
     { crate = "quick-xml@0.41.0", reason = "wayland-scanner 0.31.11 requires quick-xml 0.41 at build time" },
 
-    # Winit and rustix retain two older windows-sys ABI lines. arboard 3.7
-    # dropped windows-sys 0.60, so the fuzz lock no longer carries that line
-    # or the 0.53 target crates it pulled in. The 0.52 target crates are now
-    # the only copy, so they no longer need a duplicate exception.
+    # Winit, rustix, egui-winit, rfd, tempfile, and wgpu-hal still require older
+    # windows-sys and windows-link ABI lines while env_logger's anstream path
+    # uses the 0.101 line.
+    { crate = "windows-link@0.2.1", reason = "wgpu-hal 30, windows 0.62, and windows-sys 0.61 require windows-link 0.2" },
     { crate = "windows-sys@0.52.0", reason = "winit 0.30 and arboard 3 require windows-sys 0.52" },
     { crate = "windows-sys@0.59.0", reason = "viewr's native glue and rustix 0.38 require windows-sys 0.59" },
+    { crate = "windows-sys@0.61.2", reason = "egui-winit 0.38, rfd 0.18, tempfile 3.27, and same-file require windows-sys 0.61" },
 ]
 # The dependency half of the privacy invariant. HTTP clients/servers, websocket,
 # QUIC, and TLS stacks fail the build. Linux accessibility requires upstream's

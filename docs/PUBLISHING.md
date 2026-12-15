@@ -145,10 +145,11 @@ Four version states must not be conflated:
    currently v0.8.2.
 2. **Workspace version:** the semantic version compiled into `viewr`, used in
    archive names, and recorded in `Cargo.toml` and `Cargo.lock`. It is currently
-   `0.8.3`, prepared for the security, reliability, accessibility, localization,
-   and quality patch candidate while `README.md` and `docs/INSTALL.md` stay on
-   the published v0.8.2 installers. The changelog records candidate work under
-   Unreleased until the tag-ready change.
+   `0.8.3`, verified candidate and tag-ready for the security, reliability,
+   accessibility, localization, and quality patch. The changelog dates `0.8.3`
+   on `2026-12-15`, and `README.md` and `docs/INSTALL.md` point to the intended
+   immutable `v0.8.3` URLs. Those assets do not exist until the tag is
+   published.
 3. **Candidate identity:** the full commit SHA plus one non-publishing
    `Release artifacts` workflow run. A candidate is not a public release, even
    when its workspace version matches the public version. Never identify it by
@@ -1155,40 +1156,6 @@ application-bundle installation, interactive Windows and macOS file-association
 acceptance, an original-M1 receipt, and native catalog review remain open.
 Unsigned archives remain unsigned. This candidate is not yet a public release.
 
-[Tag-ready main CI run 49485568431](https://github.com/blisspixel/viewr/actions/runs/49485568431),
-[fuzz run 49485587937](https://github.com/blisspixel/viewr/actions/runs/49485587937),
-and [CodeQL run 49485566539](https://github.com/blisspixel/viewr/actions/runs/49485566539)
-passed on tag commit `963314726bcb88feb1f8744eedfa78d7b096f9ae`.
-The fuzz workflow was dispatched for that commit because a docs-and-scripts push
-does not start it.
-[Tag release run 49487355356](https://github.com/blisspixel/viewr/actions/runs/49487355356)
-on annotated tag `v0.8.2` then repeated the complete quality and fuzz gates,
-built all four release targets, verified the twelve release assets, attested
-them, published the immutable
-[v0.8.2 release](https://github.com/blisspixel/viewr/releases/tag/v0.8.2),
-and passed `Verify the published release`. Local
-`python -B scripts/release_artifact.py verify-published --tag v0.8.2 --repo blisspixel/viewr`
-also passed after publication, checking all twelve public assets, sidecars,
-archive manifests, Linux GLIBC floor 2.39, `gh release verify`,
-`gh release verify-asset`, and exact-tag `gh attestation verify` against
-`release.yml@refs/tags/v0.8.2` with `--deny-self-hosted-runners`. The
-published archives were rebuilt from the tag commit, so their digests differ
-from the candidate table above.
-
-| Published target | Archive SHA-256 |
-| --- | --- |
-| Windows x64 | `5020db9bc1b9ddae7aecc6d34e1f57e3e8dc7dffbed9d06381f60095240b097b` |
-| macOS Intel | `75175c8308421d217b1d6fee7808cfc25efb3ba0c61fd11d02b1081a9e9e6dc1` |
-| macOS Apple Silicon | `e5590ba7182679416b1cafba1890eb4beac5cbe867aed663a23e6817dfcb2261` |
-| Linux x64 | `bd2ce0b895da8d2be47116a005a3095658357bde8ce828201792233552b94836` |
-
-The extracted published Windows archive reports `viewr 0.8.2`, and its doctor
-report passed every critical check without opening a window (64x48 PNG decode
-self-test in 0.23 ms, in memory, no network; worker IPC probe passed). The
-archive was not installed. Representative-hardware, native screen-reader,
-macOS bundle, Windows/macOS interactive file-association, original-M1, and
-native catalog review rows remain open.
-
 [Tag-ready main CI run 47955738562](https://github.com/blisspixel/viewr/actions/runs/47955738562),
 [fuzz run 47955744649](https://github.com/blisspixel/viewr/actions/runs/47955744649),
 and [CodeQL run 47955738171](https://github.com/blisspixel/viewr/actions/runs/47955738171)
@@ -1351,6 +1318,37 @@ self-test in 0.23 ms, in memory, no network; worker IPC probe passed). The
 archive was not installed. Representative-hardware, native screen-reader,
 macOS bundle, Windows/macOS interactive file-association, original-M1, and
 native catalog review rows remain open.
+
+For v0.8.3, [main CI run 49557172528](https://github.com/blisspixel/viewr/actions/runs/49557172528),
+[fuzz run 49557172543](https://github.com/blisspixel/viewr/actions/runs/49557172543),
+and [CodeQL run 49557170004](https://github.com/blisspixel/viewr/actions/runs/49557170004)
+passed on candidate commit `275287684cd3097081eab10567251ad0ca62789d`.
+One non-publishing [candidate run 49557180436](https://github.com/blisspixel/viewr/actions/runs/49557180436)
+repeated the complete quality and fuzz gates and built all four archives.
+Publication stayed skipped. All four downloads passed their sidecars and the
+official manifest verifier (`scripts/release_artifact.py verify`). Each archive
+includes the v0.8.3 notes. The Linux manifest records GLIBC floor 2.39. The
+complete 41-file fixture set verified against checksum-manifest SHA-256
+`0ca94fd40b372c94fcdf45d7c530829cb2345b597725db7bbbfacc1b07fc12a2`, unchanged
+from v0.8.2.
+
+| Candidate target | Archive SHA-256 |
+| --- | --- |
+| Windows x64 | `01fa3f484cbdf894850a7f580ca31f54c80579efce7c4652c46887e62c52d2b3` |
+| macOS Intel | `972504b4fbfc1cfcd46edbf947cf013a84055af52ceec55c092dd0052d29471b` |
+| macOS Apple Silicon | `e48d2ae99206140c089a9b4ffcae3e326387fd985462c3d55bbef78695099811` |
+| Linux x64 | `7fed89a7f07e3d8cd7a7dd2900299881ec6712dacb544c3184b884c287e43ae0` |
+
+The extracted Windows candidate reports `viewr 0.8.3`, and its doctor report
+passed every critical check without opening a window (64x48 PNG decode self-test
+in 0.34 ms, in memory, no network; worker IPC probe passed). The archive was
+not installed. The tag-ready follow-up changes release status, changelog
+dating, immutable links, and doc assertions only. Application source,
+dependencies, workflows, and packaging remain identical to the verified
+candidate. Representative-hardware and native screen-reader acceptance, macOS
+application-bundle installation, interactive Windows and macOS file-association
+acceptance, an original-M1 receipt, and native catalog review remain open.
+Unsigned archives remain unsigned. This candidate is not yet a public release.
 
 ## Required before a broadly recommended 1.0
 

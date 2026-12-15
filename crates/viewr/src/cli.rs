@@ -1139,9 +1139,10 @@ fn benchmark_to(
 ) -> Result<(), String> {
     const ITERATIONS: u32 = 5;
 
-    if let Some(root) = dir {
-        // Classify the path before any table text, so a script that captures
-        // stdout does not see a header for a directory that was never read.
+    let directory_entries = if let Some(root) = dir {
+        // Classify and scan the directory before any table text, so a script
+        // that captures stdout never sees a header for a missing, unreadable,
+        // or empty directory.
         match std::fs::metadata(root) {
             Ok(metadata) if metadata.is_dir() => {}
             Ok(_) => {
@@ -1152,7 +1153,15 @@ fn benchmark_to(
             }
             Err(error) => return Err(format!("{}: {error}", root.display())),
         }
-    }
+        let mut entries = crate::fs::scan_images(root).map_err(|e| e.to_string())?;
+        entries.sort();
+        if entries.is_empty() {
+            return Err("no supported images in the given directory".into());
+        }
+        Some(entries)
+    } else {
+        None
+    };
 
     writeln!(
         stdout,
@@ -1162,14 +1171,15 @@ fn benchmark_to(
     .map_err(|e| e.to_string())?;
     writeln!(stdout, "{}", "-".repeat(64)).map_err(|e| e.to_string())?;
 
-    if let Some(root) = dir {
-        let mut entries = crate::fs::scan_images(root).map_err(|e| e.to_string())?;
-        entries.sort();
-        if entries.is_empty() {
-            return Err("no supported images in the given directory".into());
-        }
+    if let Some(entries) = directory_entries {
+        let mut decoded = 0usize;
         for path in entries {
-            bench_one_path(&path, ITERATIONS, stdout, stderr, verbose, color_details)?;
+            if bench_one_path(&path, ITERATIONS, stdout, stderr, verbose, color_details)? {
+                decoded += 1;
+            }
+        }
+        if decoded == 0 {
+            return Err("no supported images in the given directory could be decoded".into());
         }
     } else {
         writeln!(
@@ -1204,7 +1214,7 @@ fn bench_one_path(
     stderr: &mut impl Write,
     verbose: bool,
     color_details: bool,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let mut times = Vec::with_capacity(iterations as usize);
     let mut pixels = 0u64;
     for _ in 0..iterations {
@@ -1217,7 +1227,7 @@ fn bench_one_path(
             Err(error) => {
                 let name = crate::prefetch::privacy_safe_file_name(path);
                 write_benchmark_skip(stderr, &name, &error, verbose, color_details)?;
-                return Ok(());
+                return Ok(false);
             }
         }
     }
@@ -1227,7 +1237,8 @@ fn bench_one_path(
         &times,
         stdout,
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    Ok(true)
 }
 
 fn bench_one_bytes(
@@ -1320,8 +1331,12 @@ fn print_bench_row(
     stdout: &mut impl Write,
 ) -> io::Result<()> {
     let ms = median(times.to_vec());
-    let mps = (pixels as f64 / 1_000_000.0) / (ms / 1000.0);
-    writeln!(stdout, "{name:<28} {pixels:>10} {ms:>12.2} {mps:>12.1}")
+    if ms.is_finite() && ms > 0.0 {
+        let mps = (pixels as f64 / 1_000_000.0) / (ms / 1000.0);
+        writeln!(stdout, "{name:<28} {pixels:>10} {ms:>12.2} {mps:>12.1}")
+    } else {
+        writeln!(stdout, "{name:<28} {pixels:>10} {ms:>12.2} {:>12}", "n/a")
+    }
 }
 
 /// Encode a synthetic RGB gradient PNG entirely in RAM (no disk).
@@ -2294,6 +2309,37 @@ mod tests {
             .unwrap_err(),
             "no supported images in the given directory"
         );
+        assert!(
+            stdout.is_empty(),
+            "an empty directory printed a table header: {}",
+            String::from_utf8_lossy(&stdout)
+        );
+
+        let all_bad = TempWorkspace::new("cli_benchmark_all_bad").unwrap();
+        std::fs::write(all_bad.path().join("broken.png"), b"not a PNG").unwrap();
+        let mut bad_out = Vec::new();
+        let mut bad_err = Vec::new();
+        assert_eq!(
+            benchmark_to(
+                Some(all_bad.path()),
+                &mut bad_out,
+                &mut bad_err,
+                false,
+                false
+            )
+            .unwrap_err(),
+            "no supported images in the given directory could be decoded"
+        );
+        assert!(
+            String::from_utf8_lossy(&bad_err).contains("skip broken.png"),
+            "all-bad directory should report skip reason"
+        );
+
+        let mut zero_row = Vec::new();
+        super::print_bench_row("fast.png", 1024, &[0.0], &mut zero_row).unwrap();
+        let zero_text = String::from_utf8(zero_row).unwrap();
+        assert!(zero_text.contains("n/a"), "{zero_text}");
+        assert!(!zero_text.contains("inf"), "{zero_text}");
 
         let (code, output, error) = invoke(Invocation::Benchmark {
             dir: Some(PathBuf::from("definitely_missing_viewr_benchmark_dir")),

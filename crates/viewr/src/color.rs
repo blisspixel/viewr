@@ -101,17 +101,27 @@ impl OutputColorTransform {
 }
 
 const MAX_ICC_PROFILE_BYTES: usize = 10 * 1024 * 1024;
+// Allow legitimate CMYK/printer profiles that alias one 4 MiB CLUT across three
+// rendering intents (<= 12 MiB) while stopping 256x overlapping tag bombs.
+const MAX_ICC_REFERENCED_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ICC_TAG_COUNT: usize = 256;
 const MAX_ICC_MLUC_RECORDS_PER_TAG: usize = 256;
 const MAX_ICC_MLUC_RECORDS_TOTAL: usize = 512;
 const MAX_ICC_MLUC_STRING_BYTES: usize = 256 * 1024;
+// `moxcms` 0.8.2 `lut_inverse_interp16` computes `(length - 1 - num_of_polys) * 0xffff`
+// and `(num_zeroes - 1) * 0xffff / (length - 1)` in signed `i32` and expects
+// `l = a_0 - 1 >= 1`. Capping `curv` tables at 32,768 entries keeps both products
+// within `i32::MAX` (`32_767 * 65_535 < i32::MAX`) and ensures `a_0 >= 2` for any
+// `num_zeroes >= 2`.
+const MAX_ICC_CURV_ENTRIES: usize = 32_768;
 
-/// Validate an ICC profile's tag directory and `mluc` text records before
+/// Validate an ICC profile's tag directory, `curv` tables, and text records before
 /// handing untrusted bytes to `moxcms`.
 ///
 /// Rejects duplicate tag signatures, excessive tag counts, out-of-bounds tag
-/// slices, and overlapping or oversized `mluc` UTF-16BE records that would
-/// otherwise cause quadratic heap retention inside `moxcms`.
+/// slices, cumulative overlapping-tag amplification, `curv` tables that trigger
+/// `i32` overflow or negative-index panics in `moxcms` inverse LUT interpolation,
+/// and overlapping or oversized `mluc`/`text`/`desc` records.
 #[must_use]
 pub(crate) fn validate_icc_profile_structure(bytes: &[u8]) -> bool {
     if bytes.len() < 132 || bytes.len() > MAX_ICC_PROFILE_BYTES {
@@ -135,8 +145,9 @@ pub(crate) fn validate_icc_profile_structure(bytes: &[u8]) -> bool {
     }
 
     let mut seen_signatures = Vec::with_capacity(tag_count);
+    let mut total_referenced_bytes = 0_usize;
     let mut total_mluc_records = 0_usize;
-    let mut total_mluc_string_bytes = 0_usize;
+    let mut total_text_bytes = 0_usize;
 
     for index in 0..tag_count {
         let entry_offset = 132 + index * 12;
@@ -170,15 +181,80 @@ pub(crate) fn validate_icc_profile_structure(bytes: &[u8]) -> bool {
         let Some(end) = offset.checked_add(size) else {
             return false;
         };
-        if offset < 128 || end > bytes.len() {
+        // Reject zero/undersized tag entries (`size < 4`): `moxcms` treats
+        // `tag_size == 0` on TRC tags as extending to EOF, bypassing slice bounds.
+        if offset < 128 || size < 4 || end > bytes.len() {
             return false;
         }
+        let Some(next_referenced_bytes) = total_referenced_bytes.checked_add(size) else {
+            return false;
+        };
+        if next_referenced_bytes > MAX_ICC_REFERENCED_BYTES {
+            return false;
+        }
+        total_referenced_bytes = next_referenced_bytes;
 
         let tag = &bytes[offset..end];
-        if tag.len() >= 4
-            && &tag[..4] == b"mluc"
-            && !validate_icc_mluc_tag(tag, &mut total_mluc_records, &mut total_mluc_string_bytes)
-        {
+        if tag.len() >= 4 {
+            match &tag[..4] {
+                b"mluc"
+                    if !validate_icc_mluc_tag(
+                        tag,
+                        &mut total_mluc_records,
+                        &mut total_text_bytes,
+                    ) =>
+                {
+                    return false;
+                }
+                b"text" | b"desc" => {
+                    let Some(next_text_bytes) = total_text_bytes.checked_add(tag.len()) else {
+                        return false;
+                    };
+                    if next_text_bytes > MAX_ICC_MLUC_STRING_BYTES {
+                        return false;
+                    }
+                    total_text_bytes = next_text_bytes;
+                }
+                b"curv" if !validate_icc_curv_tag(tag) => {
+                    return false;
+                }
+                _ => {}
+            }
+        }
+    }
+    true
+}
+
+fn validate_icc_curv_tag(tag: &[u8]) -> bool {
+    if tag.len() < 12 {
+        return false;
+    }
+    let Ok(entry_count) = usize::try_from(u32::from_be_bytes([tag[8], tag[9], tag[10], tag[11]]))
+    else {
+        return false;
+    };
+    if entry_count > MAX_ICC_CURV_ENTRIES {
+        return false;
+    }
+    let Some(required_len) = entry_count
+        .checked_mul(2)
+        .and_then(|bytes| 12_usize.checked_add(bytes))
+    else {
+        return false;
+    };
+    if required_len > tag.len() {
+        return false;
+    }
+    if entry_count >= 2 {
+        let mut num_zeroes = 0_usize;
+        for chunk in tag[12..required_len].as_chunks::<2>().0 {
+            if u16::from_be_bytes(*chunk) == 0 {
+                num_zeroes += 1;
+            } else {
+                break;
+            }
+        }
+        if num_zeroes >= 2 && ((num_zeroes - 1).saturating_mul(0xffff) / (entry_count - 1)) <= 1 {
             return false;
         }
     }
@@ -263,7 +339,12 @@ pub(crate) fn parse_bounded_icc_profile(bytes: &[u8]) -> Option<moxcms::ColorPro
     if !validate_icc_profile_structure(bytes) {
         return None;
     }
-    moxcms::ColorProfile::new_from_slice(bytes).ok()
+    let options = moxcms::ParsingOptions {
+        max_profile_size: MAX_ICC_PROFILE_BYTES.saturating_add(1),
+        max_allowed_trc_size: MAX_ICC_CURV_ENTRIES,
+        ..moxcms::ParsingOptions::default()
+    };
+    moxcms::ColorProfile::new_from_slice_with_options(bytes, options).ok()
 }
 
 #[cfg(test)]
@@ -355,6 +436,78 @@ mod tests {
         let mut huge_count = vec![0_u8; 132];
         huge_count[128..132].copy_from_slice(&300_u32.to_be_bytes());
         assert!(!validate_icc_profile_structure(&huge_count));
+    }
+
+    #[test]
+    fn bounded_icc_parser_rejects_curv_overflow_overlapping_tags_and_text_amplification() {
+        // 32,769-entry `curv` starting with two zeroes triggers `l = 0` OOB and
+        // `i32` overflow in `moxcms` 0.8.2 `lut_inverse_interp16`.
+        let entries = 32_769_u32;
+        let mut bad_curv = Vec::with_capacity(12 + usize::try_from(entries).unwrap() * 2);
+        bad_curv.extend_from_slice(b"curv\0\0\0\0");
+        bad_curv.extend_from_slice(&entries.to_be_bytes());
+        bad_curv.extend_from_slice(&[0_u8; 4]); // two leading 0_u16 entries
+        bad_curv.resize(12 + usize::try_from(entries).unwrap() * 2, 0xff);
+        let bad_curv_icc = synthetic_icc_with_tags(&[(*b"rTRC", &bad_curv)]);
+        assert!(!validate_icc_profile_structure(&bad_curv_icc));
+        assert!(parse_bounded_icc_profile(&bad_curv_icc).is_none());
+
+        // Normal 256-entry `curv` starting with two zeroes remains valid.
+        let mut ok_curv = Vec::new();
+        ok_curv.extend_from_slice(b"curv\0\0\0\0");
+        ok_curv.extend_from_slice(&256_u32.to_be_bytes());
+        ok_curv.extend_from_slice(&[0_u8; 4]);
+        ok_curv.resize(12 + 256 * 2, 0x80);
+        let ok_curv_icc = synthetic_icc_with_tags(&[(*b"rTRC", &ok_curv)]);
+        assert!(validate_icc_profile_structure(&ok_curv_icc));
+
+        // Zero-length TRC tag entry (`size == 0`) must be rejected because `moxcms`
+        // treats `tag_size == 0` as reading to EOF.
+        let mut zero_size_trc = vec![0_u8; 128];
+        zero_size_trc[36..40].copy_from_slice(b"acsp");
+        zero_size_trc.extend_from_slice(&1_u32.to_be_bytes());
+        let curv_offset = 132_u32 + 12;
+        zero_size_trc.extend_from_slice(b"rTRC");
+        zero_size_trc.extend_from_slice(&curv_offset.to_be_bytes());
+        zero_size_trc.extend_from_slice(&0_u32.to_be_bytes());
+        zero_size_trc.extend_from_slice(&bad_curv);
+        let zero_len = u32::try_from(zero_size_trc.len()).unwrap();
+        zero_size_trc[0..4].copy_from_slice(&zero_len.to_be_bytes());
+        assert!(!validate_icc_profile_structure(&zero_size_trc));
+        assert!(parse_bounded_icc_profile(&zero_size_trc).is_none());
+
+        // Overlapping tags aliasing the same 4 MiB payload 5 times (20 MiB) exceed MAX_ICC_REFERENCED_BYTES.
+        let payload_size = 4_u32 * 1024 * 1024;
+        let mut aliased = vec![0_u8; 128];
+        aliased[36..40].copy_from_slice(b"acsp");
+        aliased.extend_from_slice(&5_u32.to_be_bytes());
+        let data_offset = 132_u32 + 5 * 12;
+        for sig in [b"A2B0", b"A2B1", b"A2B2", b"B2A0", b"B2A1"] {
+            aliased.extend_from_slice(sig);
+            aliased.extend_from_slice(&data_offset.to_be_bytes());
+            aliased.extend_from_slice(&payload_size.to_be_bytes());
+        }
+        aliased.resize(usize::try_from(data_offset + payload_size).unwrap(), 0);
+        let total_len = u32::try_from(aliased.len()).unwrap();
+        aliased[0..4].copy_from_slice(&total_len.to_be_bytes());
+        assert!(!validate_icc_profile_structure(&aliased));
+
+        // Overlapping `text` tags aliasing a 100 KiB payload 3 times exceed 256 KiB text budget.
+        let text_size = 100_u32 * 1024;
+        let mut aliased_text = vec![0_u8; 128];
+        aliased_text[36..40].copy_from_slice(b"acsp");
+        aliased_text.extend_from_slice(&3_u32.to_be_bytes());
+        let text_offset = 132_u32 + 3 * 12;
+        for sig in [b"cprt", b"dmnd", b"dmdd"] {
+            aliased_text.extend_from_slice(sig);
+            aliased_text.extend_from_slice(&text_offset.to_be_bytes());
+            aliased_text.extend_from_slice(&text_size.to_be_bytes());
+        }
+        aliased_text.extend_from_slice(b"text\0\0\0\0");
+        aliased_text.resize(usize::try_from(text_offset + text_size).unwrap(), b'A');
+        let text_total = u32::try_from(aliased_text.len()).unwrap();
+        aliased_text[0..4].copy_from_slice(&text_total.to_be_bytes());
+        assert!(!validate_icc_profile_structure(&aliased_text));
     }
 
     #[test]

@@ -26,6 +26,139 @@ function Get-Sha256([string]$Path) {
     (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()
 }
 
+function Invoke-HttpsRequest {
+    param(
+        [Parameter(Mandatory = $true)][string]$Uri,
+        [hashtable]$Headers = @{},
+        [string]$OutFile = "",
+        [int]$MaxRedirection = 5,
+        [int]$TimeoutMs = 60000,
+        [int64]$MaxBytes = 268435456
+    )
+
+    $currentUri = [Uri]::new($Uri)
+    if ($currentUri.Scheme -cne "https") {
+        Stop-Install "refusing non-HTTPS URL"
+    }
+    $activeHeaders = $Headers
+
+    for ($hop = 0; $hop -le $MaxRedirection; $hop++) {
+        $request = [Net.HttpWebRequest][Net.WebRequest]::Create($currentUri)
+        $request.Method = "GET"
+        $request.AllowAutoRedirect = $false
+        $request.Timeout = $TimeoutMs
+        $request.ReadWriteTimeout = $TimeoutMs
+        $request.AutomaticDecompression = [Net.DecompressionMethods]::GZip -bor [Net.DecompressionMethods]::Deflate
+        $request.UserAgent = "viewr-installer"
+        foreach ($entry in $activeHeaders.GetEnumerator()) {
+            $key = [string]$entry.Key
+            $value = [string]$entry.Value
+            if ($key -ieq "Accept") {
+                $request.Accept = $value
+            }
+            elseif ($key -ieq "User-Agent") {
+                $request.UserAgent = $value
+            }
+            else {
+                $request.Headers[$key] = $value
+            }
+        }
+
+        $response = $null
+        try {
+            try {
+                $response = [Net.HttpWebResponse]$request.GetResponse()
+            }
+            catch [Net.WebException] {
+                if ($_.Exception.Response -is [Net.HttpWebResponse]) {
+                    $candidate = [Net.HttpWebResponse]$_.Exception.Response
+                    $candidateCode = [int]$candidate.StatusCode
+                    if ($candidateCode -in @(301, 302, 303, 307, 308)) {
+                        $response = $candidate
+                    }
+                    else {
+                        $candidate.Dispose()
+                        throw
+                    }
+                }
+                else {
+                    throw
+                }
+            }
+
+            $statusCode = [int]$response.StatusCode
+            if ($statusCode -in @(301, 302, 303, 307, 308)) {
+                if ($hop -eq $MaxRedirection) {
+                    Stop-Install "HTTPS request exceeded maximum redirection count"
+                }
+                $location = $response.Headers["Location"]
+                if ([string]::IsNullOrWhiteSpace($location)) {
+                    Stop-Install "HTTPS redirect is missing a Location header"
+                }
+                $nextUri = [Uri]::new($currentUri, $location)
+                if ($nextUri.Scheme -cne "https") {
+                    Stop-Install "refusing redirect to a non-HTTPS URL"
+                }
+                if ($nextUri.Host -ine $currentUri.Host) {
+                    $activeHeaders = @{}
+                }
+                $currentUri = $nextUri
+                continue
+            }
+            if ($statusCode -lt 200 -or $statusCode -ge 300) {
+                Stop-Install "HTTPS request returned unexpected HTTP status $statusCode"
+            }
+
+            $responseStream = $response.GetResponseStream()
+            try {
+                if (-not [string]::IsNullOrEmpty($OutFile)) {
+                    $outputStream = [IO.File]::Create($OutFile)
+                    try {
+                        $buffer = New-Object byte[] 65536
+                        $totalRead = [int64]0
+                        while (($read = $responseStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                            $totalRead += [int64]$read
+                            if ($totalRead -gt $MaxBytes) {
+                                Stop-Install "HTTPS download exceeds maximum allowed size"
+                            }
+                            $outputStream.Write($buffer, 0, $read)
+                        }
+                    }
+                    finally {
+                        $outputStream.Dispose()
+                    }
+                    return $null
+                }
+                $memory = [IO.MemoryStream]::new()
+                try {
+                    $buffer = New-Object byte[] 16384
+                    $totalRead = [int64]0
+                    while (($read = $responseStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                        $totalRead += [int64]$read
+                        if ($totalRead -gt $MaxBytes) {
+                            Stop-Install "HTTPS response exceeds maximum allowed size"
+                        }
+                        $memory.Write($buffer, 0, $read)
+                    }
+                    return [Text.Encoding]::UTF8.GetString($memory.ToArray())
+                }
+                finally {
+                    $memory.Dispose()
+                }
+            }
+            finally {
+                $responseStream.Dispose()
+            }
+        }
+        finally {
+            if ($null -ne $response) {
+                $response.Dispose()
+            }
+        }
+    }
+    Stop-Install "HTTPS request exceeded maximum redirection count"
+}
+
 function Remove-DirectoryWithRetry([string]$Directory, [int]$MaxAttempts = 10) {
     for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
         if (-not (Test-Path -LiteralPath $Directory)) {
@@ -333,22 +466,14 @@ else {
             Stop-Install "requested release tag is not a supported semantic version"
         }
     }
-    $webParams = @{
-        UseBasicParsing    = $true
-        TimeoutSec         = 60
-        MaximumRedirection = 5
-        Headers            = $headers
-    }
-    if ((Get-Command Invoke-WebRequest).Parameters.ContainsKey("OperationTimeoutSeconds")) {
-        $webParams["OperationTimeoutSeconds"] = 60
-    }
     try {
         if ($Version -eq "latest") {
-            $release = Invoke-RestMethod @webParams -Uri "$apiBase/releases/latest"
+            $releaseJson = Invoke-HttpsRequest -Uri "$apiBase/releases/latest" -Headers $headers -MaxBytes 4194304
         }
         else {
-            $release = Invoke-RestMethod @webParams -Uri "$apiBase/releases/tags/$requestedTag"
+            $releaseJson = Invoke-HttpsRequest -Uri "$apiBase/releases/tags/$requestedTag" -Headers $headers -MaxBytes 4194304
         }
+        $release = $releaseJson | ConvertFrom-Json
     }
     catch {
         Stop-Install "could not resolve the selected official GitHub release"
@@ -401,8 +526,8 @@ try {
     }
     else {
         Write-Host "Downloading viewr $releaseVersion for Windows x64..."
-        Invoke-WebRequest @webParams -Uri $archiveAsset[0].browser_download_url -OutFile $archivePath
-        Invoke-WebRequest @webParams -Uri $checksumAsset[0].browser_download_url -OutFile $checksumPath
+        Invoke-HttpsRequest -Uri $archiveAsset[0].browser_download_url -OutFile $archivePath -MaxBytes 268435456 | Out-Null
+        Invoke-HttpsRequest -Uri $checksumAsset[0].browser_download_url -OutFile $checksumPath -MaxBytes 4096 | Out-Null
     }
 
     $checksumText = [IO.File]::ReadAllText($checksumPath).Replace("`r", "")

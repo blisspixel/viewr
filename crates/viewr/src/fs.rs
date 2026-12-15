@@ -1052,6 +1052,38 @@ impl ImageSource {
         metadata_is_markable_regular(&opened)
             && file_identity(&file, &opened).is_ok_and(|identity| identity == expected_identity)
     }
+
+    #[cfg(target_os = "windows")]
+    fn matches_opened_identity(&self, file: &std::fs::File, metadata: &std::fs::Metadata) -> bool {
+        if !self.markable {
+            return false;
+        }
+        let Some(expected_identity) = self.identity else {
+            return false;
+        };
+        metadata_is_markable_regular(metadata)
+            && file_identity(file, metadata).is_ok_and(|identity| identity == expected_identity)
+    }
+
+    #[cfg(target_os = "windows")]
+    fn matches_opened_identity_and_version(
+        &self,
+        file: &std::fs::File,
+        metadata: &std::fs::Metadata,
+    ) -> bool {
+        if !self.markable {
+            return false;
+        }
+        let Some(expected_identity) = self.identity else {
+            return false;
+        };
+        let Some(expected_version) = self.version else {
+            return false;
+        };
+        metadata_is_markable_regular(metadata)
+            && file_identity(file, metadata).is_ok_and(|identity| identity == expected_identity)
+            && file_version(file, metadata).is_ok_and(|version| version == expected_version)
+    }
 }
 
 impl RatingScanSource {
@@ -1448,6 +1480,234 @@ pub(crate) fn config_file_path(file_name: &str) -> Option<PathBuf> {
     None
 }
 
+/// Error returned by Windows handle-bound replacement with backup.
+#[cfg(target_os = "windows")]
+#[derive(Debug)]
+pub(crate) enum ReplaceWithBackupError {
+    /// Target changed or became a non-regular entry before anything moved.
+    SourceChanged,
+    /// Underlying OS error during open or rename.
+    Io(io::Error),
+}
+
+/// Error returned by Windows handle-bound identity-checked deletion.
+#[cfg(target_os = "windows")]
+#[derive(Debug)]
+pub(crate) enum HandleDeleteError {
+    Missing,
+    Changed,
+    Unsupported,
+    OperationFailed(io::Error),
+}
+
+/// Error returned by Windows handle-bound identity-checked rename.
+#[cfg(target_os = "windows")]
+#[derive(Debug)]
+pub(crate) enum HandleRenameError {
+    IdentityMismatch,
+    UnsupportedTarget,
+    Io(io::Error),
+}
+
+#[cfg(target_os = "windows")]
+fn open_delete_no_follow(path: &Path) -> io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, SYNCHRONIZE,
+    };
+
+    std::fs::OpenOptions::new()
+        .access_mode(DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+}
+
+#[cfg(target_os = "windows")]
+fn is_file_info_ex_unsupported(error: &io::Error) -> bool {
+    use windows_sys::Win32::Foundation::{ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED};
+
+    matches!(
+        error
+            .raw_os_error()
+            .and_then(|code| u32::try_from(code).ok()),
+        Some(ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED)
+    )
+}
+
+#[cfg(target_os = "windows")]
+enum HandleRenameAttemptError {
+    /// Volume does not support `FileRenameInfoEx` (non-NTFS such as FAT32/exFAT)
+    /// and handle-bound `FileRenameInfo` also failed.
+    NonNtfsFallback { error: io::Error },
+    /// Standard OS error (including NTFS `ERROR_INVALID_PARAMETER`, which must
+    /// never downgrade to symlink-following `ReplaceFileW`).
+    Io(io::Error),
+}
+
+/// Rename an already-open Windows handle without re-resolving its source path.
+///
+/// Prefers `FileRenameInfoEx` with `FILE_RENAME_FLAG_POSIX_SEMANTICS`, which
+/// works while another handle retains `FILE_SHARE_DELETE` and replaces a
+/// reparse point entry itself when `replace_if_exists` is set. Falls back to
+/// `FileRenameInfo` on non-NTFS volumes (FAT32/exFAT) using the same open handle.
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)] // one audited handle-bound Windows rename boundary
+fn rename_open_handle_no_follow(
+    file: &std::fs::File,
+    destination: &Path,
+    replace_if_exists: bool,
+) -> Result<(), HandleRenameAttemptError> {
+    use std::mem::{offset_of, size_of};
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_RENAME_INFO, FILE_RENAME_INFO_0, FileRenameInfo, FileRenameInfoEx,
+        SetFileInformationByHandle,
+    };
+
+    const FILE_RENAME_FLAG_REPLACE_IF_EXISTS: u32 = 0x0000_0001;
+    const FILE_RENAME_FLAG_POSIX_SEMANTICS: u32 = 0x0000_0002;
+
+    let wide_target = destination.as_os_str().encode_wide().collect::<Vec<u16>>();
+    if wide_target.is_empty() || wide_target.contains(&0) {
+        return Err(HandleRenameAttemptError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "target path is empty or contains an interior NUL",
+        )));
+    }
+    let name_bytes = wide_target
+        .len()
+        .checked_mul(size_of::<u16>())
+        .and_then(|bytes| u32::try_from(bytes).ok())
+        .ok_or_else(|| {
+            HandleRenameAttemptError::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "target path is too long",
+            ))
+        })?;
+    let header_name_offset = offset_of!(FILE_RENAME_INFO, FileName);
+    let total_bytes = header_name_offset
+        .checked_add(usize::try_from(name_bytes).unwrap_or(usize::MAX))
+        .and_then(|n| n.checked_add(size_of::<u16>()))
+        .ok_or_else(|| {
+            HandleRenameAttemptError::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "target path is too long",
+            ))
+        })?;
+    let buffer_len = u32::try_from(total_bytes).map_err(|_| {
+        HandleRenameAttemptError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "target path is too long",
+        ))
+    })?;
+    let word_count = total_bytes.div_ceil(size_of::<usize>());
+    let mut aligned_buf = vec![0_usize; word_count];
+    let info_ptr = aligned_buf.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+    let flags = FILE_RENAME_FLAG_POSIX_SEMANTICS
+        | if replace_if_exists {
+            FILE_RENAME_FLAG_REPLACE_IF_EXISTS
+        } else {
+            0
+        };
+    // SAFETY: `aligned_buf` is `usize`-aligned (meeting `FILE_RENAME_INFO`'s
+    // alignment) and has length >= `header_name_offset + name_bytes + 2`.
+    // `SetFileInformationByHandle` reads `buffer_len` bytes synchronously while
+    // `file` and `aligned_buf` remain alive.
+    let succeeded = unsafe {
+        (*info_ptr).Anonymous = FILE_RENAME_INFO_0 { Flags: flags };
+        (*info_ptr).RootDirectory = std::ptr::null_mut();
+        (*info_ptr).FileNameLength = name_bytes;
+        let dest_name = std::ptr::addr_of_mut!((*info_ptr).FileName).cast::<u16>();
+        std::ptr::copy_nonoverlapping(wide_target.as_ptr(), dest_name, wide_target.len());
+        *dest_name.add(wide_target.len()) = 0;
+
+        SetFileInformationByHandle(
+            file.as_raw_handle() as HANDLE,
+            FileRenameInfoEx,
+            aligned_buf.as_ptr().cast(),
+            buffer_len,
+        )
+    };
+    if succeeded != 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    if is_file_info_ex_unsupported(&error) {
+        // SAFETY: Same buffer and open handle; zero all 4 bytes of the union
+        // first so `ReplaceIfExists` leaves no uninitialized padding bytes.
+        let fallback_ok = unsafe {
+            (*info_ptr).Anonymous = FILE_RENAME_INFO_0 { Flags: 0 };
+            (*info_ptr).Anonymous.ReplaceIfExists = u8::from(replace_if_exists);
+            SetFileInformationByHandle(
+                file.as_raw_handle() as HANDLE,
+                FileRenameInfo,
+                aligned_buf.as_ptr().cast(),
+                buffer_len,
+            )
+        };
+        if fallback_ok != 0 {
+            return Ok(());
+        }
+        return Err(HandleRenameAttemptError::NonNtfsFallback {
+            error: io::Error::last_os_error(),
+        });
+    }
+    Err(HandleRenameAttemptError::Io(error))
+}
+
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)] // one audited handle-bound Windows deletion boundary
+fn delete_open_handle(file: &std::fs::File) -> io::Result<()> {
+    use std::mem::size_of;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO,
+        FILE_DISPOSITION_INFO_EX, FileDispositionInfo, FileDispositionInfoEx,
+        SetFileInformationByHandle,
+    };
+
+    let info_ex = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+    };
+    // SAFETY: `file` is a valid handle opened with `DELETE` access, and
+    // `info_ex` is a properly aligned `FILE_DISPOSITION_INFO_EX` read synchronously.
+    let succeeded = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle() as HANDLE,
+            FileDispositionInfoEx,
+            (&raw const info_ex).cast(),
+            u32::try_from(size_of::<FILE_DISPOSITION_INFO_EX>()).unwrap_or(4),
+        )
+    };
+    if succeeded != 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    if is_file_info_ex_unsupported(&error) {
+        let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
+        // SAFETY: Same valid handle; `FILE_DISPOSITION_INFO` is the documented
+        // non-NTFS fallback for marking an open handle for deletion.
+        let fallback_ok = unsafe {
+            SetFileInformationByHandle(
+                file.as_raw_handle() as HANDLE,
+                FileDispositionInfo,
+                (&raw const info).cast(),
+                u32::try_from(size_of::<FILE_DISPOSITION_INFO>()).unwrap_or(1),
+            )
+        };
+        if fallback_ok != 0 {
+            return Ok(());
+        }
+        return Err(io::Error::last_os_error());
+    }
+    Err(error)
+}
+
 /// Atomically replace an existing Windows file without following a symlink
 /// swapped into `target`.
 ///
@@ -1460,100 +1720,154 @@ pub(crate) fn config_file_path(file_name: &str) -> Option<PathBuf> {
 /// falls back to `ReplaceFileW` only after re-checking `target` is not a
 /// reparse point.
 #[cfg(target_os = "windows")]
-#[allow(unsafe_code)] // one audited no-follow Windows replacement boundary
 pub(crate) fn replace_file_no_follow(target: &Path, replacement: &Path) -> io::Result<()> {
-    use std::mem::{offset_of, size_of};
-    use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Foundation::{
-        ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, HANDLE,
-    };
-    use windows_sys::Win32::Storage::FileSystem::{
-        DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_RENAME_INFO, FILE_RENAME_INFO_0,
-        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileRenameInfoEx, SYNCHRONIZE,
-        SetFileInformationByHandle,
-    };
-
-    const FILE_RENAME_FLAG_REPLACE_IF_EXISTS: u32 = 0x0000_0001;
-    const FILE_RENAME_FLAG_POSIX_SEMANTICS: u32 = 0x0000_0002;
-
-    let replacement_file = std::fs::OpenOptions::new()
-        .access_mode(DELETE | SYNCHRONIZE)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(replacement)?;
-
-    let wide_target = target.as_os_str().encode_wide().collect::<Vec<u16>>();
-    if wide_target.is_empty() || wide_target.contains(&0) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "target path is empty or contains an interior NUL",
-        ));
-    }
-    let name_bytes = wide_target
-        .len()
-        .checked_mul(size_of::<u16>())
-        .and_then(|bytes| u32::try_from(bytes).ok())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "target path is too long"))?;
-    let header_name_offset = offset_of!(FILE_RENAME_INFO, FileName);
-    let total_bytes = header_name_offset
-        .checked_add(usize::try_from(name_bytes).unwrap_or(usize::MAX))
-        .and_then(|n| n.checked_add(size_of::<u16>()))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "target path is too long"))?;
-    let buffer_len = u32::try_from(total_bytes)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "target path is too long"))?;
-    let word_count = total_bytes.div_ceil(size_of::<usize>());
-    let mut aligned_buf = vec![0_usize; word_count];
-    let info_ptr = aligned_buf.as_mut_ptr().cast::<FILE_RENAME_INFO>();
-    // SAFETY: `aligned_buf` is `usize`-aligned (meeting `FILE_RENAME_INFO`'s
-    // alignment) and has length >= `header_name_offset + name_bytes + 2`.
-    // `SetFileInformationByHandle` reads `buffer_len` bytes synchronously while
-    // `replacement_file` and `aligned_buf` remain alive.
-    let succeeded = unsafe {
-        (*info_ptr).Anonymous = FILE_RENAME_INFO_0 {
-            Flags: FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS,
-        };
-        (*info_ptr).RootDirectory = std::ptr::null_mut();
-        (*info_ptr).FileNameLength = name_bytes;
-        let dest_name = std::ptr::addr_of_mut!((*info_ptr).FileName).cast::<u16>();
-        std::ptr::copy_nonoverlapping(wide_target.as_ptr(), dest_name, wide_target.len());
-        *dest_name.add(wide_target.len()) = 0;
-
-        SetFileInformationByHandle(
-            replacement_file.as_raw_handle() as HANDLE,
-            FileRenameInfoEx,
-            aligned_buf.as_ptr().cast(),
-            buffer_len,
-        )
-    };
-    if succeeded != 0 {
-        return Ok(());
-    }
-    let error = io::Error::last_os_error();
+    let replacement_file = open_delete_no_follow(replacement)?;
+    let result = rename_open_handle_no_follow(&replacement_file, target, true);
     drop(replacement_file);
-    let unsupported = matches!(
-        error
-            .raw_os_error()
-            .and_then(|code| u32::try_from(code).ok()),
-        Some(ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED | ERROR_INVALID_PARAMETER)
-    );
-    if unsupported
-        && std::fs::symlink_metadata(target).is_ok_and(|meta| metadata_is_markable_regular(&meta))
-    {
-        return replace_file(target, replacement, None);
+    match result {
+        Ok(()) => Ok(()),
+        Err(HandleRenameAttemptError::NonNtfsFallback { error }) => {
+            if std::fs::symlink_metadata(target)
+                .is_ok_and(|meta| metadata_is_markable_regular(&meta))
+            {
+                replace_file(target, replacement, None)
+            } else {
+                Err(error)
+            }
+        }
+        Err(HandleRenameAttemptError::Io(error)) => Err(error),
     }
-    Err(error)
+}
+
+/// Replace an existing Windows file while retaining a backup at `backup`,
+/// binding every rename to non-following open handles checked against
+/// `expected_source`.
+///
+/// Unlike `ReplaceFileW`, this never follows a symlink swapped into `target`
+/// and never overwrites an existing entry at `backup`.
+#[cfg(target_os = "windows")]
+pub(crate) fn replace_file_no_follow_with_backup(
+    target: &Path,
+    replacement: &Path,
+    backup: &Path,
+    expected_source: &ImageSource,
+) -> Result<(), ReplaceWithBackupError> {
+    let target_file = open_delete_no_follow(target).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            ReplaceWithBackupError::SourceChanged
+        } else {
+            ReplaceWithBackupError::Io(error)
+        }
+    })?;
+    let target_meta = target_file.metadata().map_err(ReplaceWithBackupError::Io)?;
+    if !expected_source.matches_opened_identity_and_version(&target_file, &target_meta) {
+        return Err(ReplaceWithBackupError::SourceChanged);
+    }
+
+    let replacement_file =
+        open_delete_no_follow(replacement).map_err(ReplaceWithBackupError::Io)?;
+    let replacement_meta = replacement_file
+        .metadata()
+        .map_err(ReplaceWithBackupError::Io)?;
+    if !metadata_is_markable_regular(&replacement_meta) {
+        return Err(ReplaceWithBackupError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "replacement candidate is not a regular file",
+        )));
+    }
+
+    if let Err(attempt_error) = rename_open_handle_no_follow(&target_file, backup, false) {
+        drop(replacement_file);
+        drop(target_file);
+        return match attempt_error {
+            HandleRenameAttemptError::NonNtfsFallback { error } => {
+                let backup_is_vacant = std::fs::symlink_metadata(backup)
+                    .is_err_and(|err| err.kind() == io::ErrorKind::NotFound);
+                if backup_is_vacant && expected_source.same_object_at_path(target) {
+                    replace_file(target, replacement, Some(backup))
+                        .map_err(ReplaceWithBackupError::Io)
+                } else {
+                    Err(ReplaceWithBackupError::Io(error))
+                }
+            }
+            HandleRenameAttemptError::Io(error) => Err(ReplaceWithBackupError::Io(error)),
+        };
+    }
+
+    if let Err(attempt_error) = rename_open_handle_no_follow(&replacement_file, target, false) {
+        // Move our still-open original handle back to `target` before returning.
+        let _ = rename_open_handle_no_follow(&target_file, target, false);
+        let error = match attempt_error {
+            HandleRenameAttemptError::NonNtfsFallback { error }
+            | HandleRenameAttemptError::Io(error) => error,
+        };
+        return Err(ReplaceWithBackupError::Io(error));
+    }
+
+    Ok(())
+}
+
+/// Rename a regular Windows file only if its no-follow open handle matches
+/// `expected`'s native object identity. Never overwrites an existing destination.
+#[cfg(target_os = "windows")]
+pub(crate) fn rename_regular_file_if_same_object(
+    source_path: &Path,
+    destination: &Path,
+    expected: &ImageSource,
+) -> Result<(), HandleRenameError> {
+    let file = open_delete_no_follow(source_path).map_err(HandleRenameError::Io)?;
+    let metadata = file.metadata().map_err(HandleRenameError::Io)?;
+    if !metadata_is_markable_regular(&metadata) {
+        return Err(HandleRenameError::UnsupportedTarget);
+    }
+    if !expected.matches_opened_identity(&file, &metadata) {
+        return Err(HandleRenameError::IdentityMismatch);
+    }
+    rename_open_handle_no_follow(&file, destination, false).map_err(|err| match err {
+        HandleRenameAttemptError::NonNtfsFallback { error }
+        | HandleRenameAttemptError::Io(error) => HandleRenameError::Io(error),
+    })
+}
+
+/// Delete a regular Windows file through its own no-follow open handle only
+/// after verifying its object identity (and optionally version) matches `expected`.
+#[cfg(target_os = "windows")]
+pub(crate) fn delete_regular_file_if_same_object(
+    path: &Path,
+    expected: &ImageSource,
+    require_version: bool,
+) -> Result<(), HandleDeleteError> {
+    let file = open_delete_no_follow(path).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            HandleDeleteError::Missing
+        } else {
+            HandleDeleteError::OperationFailed(error)
+        }
+    })?;
+    let metadata = file
+        .metadata()
+        .map_err(HandleDeleteError::OperationFailed)?;
+    if !metadata_is_markable_regular(&metadata) {
+        return Err(HandleDeleteError::Unsupported);
+    }
+    let matched = if require_version {
+        expected.matches_opened_identity_and_version(&file, &metadata)
+    } else {
+        expected.matches_opened_identity(&file, &metadata)
+    };
+    if !matched {
+        return Err(HandleDeleteError::Changed);
+    }
+    delete_open_handle(&file).map_err(HandleDeleteError::OperationFailed)
 }
 
 /// Atomically replace an existing Windows file, optionally retaining a backup.
+///
+/// Retained strictly as a private fallback inside `fs.rs` for non-NTFS volumes
+/// (FAT32/exFAT) that lack reparse points and `FileRenameInfoEx`.
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)] // one audited failure-atomic Windows replacement boundary
-pub(crate) fn replace_file(
-    target: &Path,
-    replacement: &Path,
-    backup: Option<&Path>,
-) -> io::Result<()> {
+fn replace_file(target: &Path, replacement: &Path, backup: Option<&Path>) -> io::Result<()> {
     use std::iter;
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
@@ -4059,5 +4373,70 @@ mod tests {
         // Modifying bytes in place while preserving object identity must fail content check.
         fs::write(&renamed, b"tampered-bytes-123").unwrap();
         assert!(source.reopen_renamed_same_content(&renamed).is_err());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_handle_bound_replace_rename_and_delete_enforce_identity() {
+        let workspace = TempWorkspace::new("win_handle_ops").unwrap();
+        let target = workspace.path().join("photo.jpg");
+        let replacement = workspace.path().join("work.tmp");
+        let backup = workspace.path().join("backup.tmp");
+        let other = workspace.path().join("other.jpg");
+        fs::write(&target, b"original-bytes").unwrap();
+        fs::write(&replacement, b"updated-bytes").unwrap();
+        fs::write(&other, b"unrelated-bytes").unwrap();
+
+        let source = super::ImageSource::open_regular(&target).unwrap();
+        let other_source = super::ImageSource::open_regular(&other).unwrap();
+
+        // Identity mismatch must reject replacement before moving anything.
+        assert!(matches!(
+            super::replace_file_no_follow_with_backup(
+                &target,
+                &replacement,
+                &backup,
+                &other_source
+            ),
+            Err(super::ReplaceWithBackupError::SourceChanged)
+        ));
+        assert_eq!(fs::read(&target).unwrap(), b"original-bytes");
+        assert!(!backup.exists());
+
+        // Matching identity moves target -> backup and replacement -> target while `source` stays open.
+        super::replace_file_no_follow_with_backup(&target, &replacement, &backup, &source).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"updated-bytes");
+        assert_eq!(fs::read(&backup).unwrap(), b"original-bytes");
+        assert!(source.same_object_at_path(&backup));
+
+        // Handle-bound delete refuses mismatched identity and deletes matching identity.
+        assert!(matches!(
+            super::delete_regular_file_if_same_object(&backup, &other_source, false),
+            Err(super::HandleDeleteError::Changed)
+        ));
+        assert!(backup.exists());
+        super::delete_regular_file_if_same_object(&backup, &source, false).unwrap();
+        assert!(!backup.exists());
+
+        // Handle-bound rename rejects mismatched identity and moves matching identity.
+        let moved = workspace.path().join("moved.jpg");
+        assert!(matches!(
+            super::rename_regular_file_if_same_object(&other, &moved, &source),
+            Err(super::HandleRenameError::IdentityMismatch)
+        ));
+        super::rename_regular_file_if_same_object(&other, &moved, &other_source).unwrap();
+        assert!(!other.exists());
+        assert_eq!(fs::read(&moved).unwrap(), b"unrelated-bytes");
+
+        // Strict delete with version check rejects in-place modification, then succeeds on matching version.
+        let modified = super::ImageSource::open_regular(&moved).unwrap();
+        fs::write(&moved, b"modified-after-open").unwrap();
+        assert!(matches!(
+            super::delete_regular_file_if_same_object(&moved, &modified, true),
+            Err(super::HandleDeleteError::Changed)
+        ));
+        let fresh = super::ImageSource::open_regular(&moved).unwrap();
+        super::delete_regular_file_if_same_object(&moved, &fresh, true).unwrap();
+        assert!(!moved.exists());
     }
 }

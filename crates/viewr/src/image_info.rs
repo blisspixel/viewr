@@ -1126,6 +1126,9 @@ fn validate_tiff_entry(
         return false;
     }
 
+    if matches!(tag, 0x0111 | 0x0117 | 0x0201 | 0x0202) && group != ExifTagGroup::GENERIC {
+        return false;
+    }
     let values = || {
         tiff_u32_values(
             payload,
@@ -2820,6 +2823,24 @@ mod tests {
         gps_empty_string.extend_from_slice(&0_u32.to_le_bytes());
         assert!(!validate_tiff_payload(&gps_empty_string));
         assert!(load_bounded_metadata_from_file(std::io::Cursor::new(gps_empty_string)).is_none());
+
+        // ThumbnailOffset (0x0201) hidden inside an EXIF sub-IFD must be rejected.
+        let mut sub_ifd_thumb = b"II*\0".to_vec();
+        sub_ifd_thumb.extend_from_slice(&8_u32.to_le_bytes());
+        sub_ifd_thumb.extend_from_slice(&1_u16.to_le_bytes());
+        sub_ifd_thumb.extend_from_slice(&0x8769_u16.to_le_bytes()); // ExifIFD
+        sub_ifd_thumb.extend_from_slice(&4_u16.to_le_bytes());
+        sub_ifd_thumb.extend_from_slice(&1_u32.to_le_bytes());
+        sub_ifd_thumb.extend_from_slice(&26_u32.to_le_bytes());
+        sub_ifd_thumb.extend_from_slice(&0_u32.to_le_bytes());
+        // EXIF sub-IFD at offset 26
+        sub_ifd_thumb.extend_from_slice(&1_u16.to_le_bytes());
+        sub_ifd_thumb.extend_from_slice(&0x0201_u16.to_le_bytes()); // ThumbnailOffset
+        sub_ifd_thumb.extend_from_slice(&4_u16.to_le_bytes());
+        sub_ifd_thumb.extend_from_slice(&1_u32.to_le_bytes());
+        sub_ifd_thumb.extend_from_slice(&44_u32.to_le_bytes());
+        sub_ifd_thumb.extend_from_slice(&0_u32.to_le_bytes());
+        assert!(!validate_tiff_payload(&sub_ifd_thumb));
     }
 
     #[test]

@@ -4,6 +4,8 @@ set -efu
 umask 077
 LC_ALL=C
 export LC_ALL
+IFS=$(printf ' \t\nx')
+IFS=${IFS%x}
 
 REPOSITORY="blisspixel/viewr"
 RELEASES_URL="https://github.com/$REPOSITORY/releases"
@@ -453,7 +455,8 @@ if ! awk -v expected="$expected_entry_count" -v max_bytes="268435456" '
     /^[0-9]+ files?,/ { next }
     {
         if (length($1) != 10 || $1 !~ /^-[rwx-]+$/) { failed = 1; exit 1 }
-        if ($4 !~ /^[0-9]+$/) { failed = 1; exit 1 }
+        if ($4 !~ /^[0-9]+$/ || $6 !~ /^[0-9]+$/) { failed = 1; exit 1 }
+        if ($7 != "stor" || ($6 + 0) != ($4 + 0)) { failed = 1; exit 1 }
         total += $4 + 0
         if (total > max_bytes) { failed = 1; exit 1 }
         count += 1
@@ -621,10 +624,10 @@ fi
 
 releases_dir="$INSTALL_ROOT/releases"
 release_dir="$releases_dir/$tag"
-stage_dir="$releases_dir/.installing-$tag-$$"
 mkdir -p "$releases_dir" "$BIN_DIR"
-[ ! -e "$stage_dir" ] || fail "installer staging path already exists"
-mkdir "$stage_dir"
+stage_dir=$(mktemp -d "$releases_dir/.installing-$tag-XXXXXX") ||
+    fail "could not create installer staging directory"
+stage_suffix=${stage_dir##*-}
 install -m 0755 "$source_root/bin/viewr" "$stage_dir/viewr"
 install -m 0755 "$source_root/bin/viewr-decode" "$stage_dir/viewr-decode"
 install -m 0644 "$source_root/LICENSE" "$stage_dir/LICENSE"
@@ -658,7 +661,7 @@ if [ -e "$command_link" ] || [ -L "$command_link" ]; then
         grep -Fqx "repository=$REPOSITORY" "$existing_release/.viewr-install" ||
         fail "refusing to replace a symlink without a valid viewr ownership marker"
 fi
-temporary_link="$BIN_DIR/.viewr-link-$$"
+temporary_link="$BIN_DIR/.viewr-link-$tag-$stage_suffix"
 [ ! -e "$temporary_link" ] && [ ! -L "$temporary_link" ] ||
     fail "installer command staging path already exists"
 ln -s "$release_dir/viewr" "$temporary_link" ||
@@ -687,7 +690,7 @@ if [ -e "$release_dir" ] || [ -L "$release_dir" ]; then
         esac
     done
     set -f
-    backup_dir="$releases_dir/.backup-$tag-$$"
+    backup_dir="$releases_dir/.backup-$tag-$stage_suffix"
     [ ! -e "$backup_dir" ] && [ ! -L "$backup_dir" ] ||
         fail "installer backup path already exists"
     mv "$release_dir" "$backup_dir" || fail "could not stage the previous installation"

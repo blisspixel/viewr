@@ -1698,10 +1698,10 @@ mod tests {
             crate::update_offer::hardened_unix_installer_command(UNIX_INSTALL_COMMAND),
             UNIX_INSTALL_COMMAND
         );
-        assert!(
-            crate::update_offer::hardened_windows_installer_command(WINDOWS_INSTALL_COMMAND)
-                .contains("-TimeoutSec 60 -MaximumRedirection 5")
-        );
+        let hardened_windows =
+            crate::update_offer::hardened_windows_installer_command(WINDOWS_INSTALL_COMMAND);
+        assert!(hardened_windows.contains("$r.AllowAutoRedirect = $false"));
+        assert!(hardened_windows.contains("$u.Scheme -cne 'https'"));
         let manual = manual_guidance(release_guidance());
         assert!(manual.contains(OFFICIAL_RELEASES_URL));
         assert!(manual.contains(WINDOWS_INSTALL_COMMAND));

@@ -526,8 +526,9 @@ pub(crate) fn hardened_unix_installer_command(unix_command: &str) -> String {
 }
 
 /// Harden the Windows installer command when executed by `viewr update` on
-/// Windows PowerShell 5.1 by pinning TLS 1.2/1.3, bounding redirects and
-/// timeouts on `irm`, and stopping on download errors.
+/// Windows PowerShell 5.1 by pinning TLS 1.2/1.3, disabling automatic
+/// redirects so every hop is checked to remain HTTPS, bounding timeouts and
+/// response size, and stopping on download errors.
 #[cfg_attr(
     not(windows),
     allow(
@@ -536,8 +537,18 @@ pub(crate) fn hardened_unix_installer_command(unix_command: &str) -> String {
     )
 )]
 pub(crate) fn hardened_windows_installer_command(windows_command: &str) -> String {
-    let command = if let Some(rest) = windows_command.strip_prefix("irm ") {
-        format!("irm -TimeoutSec 60 -MaximumRedirection 5 {rest}")
+    let command = if let Some(url) = windows_command
+        .strip_prefix("irm ")
+        .and_then(|rest| rest.strip_suffix(" | iex"))
+        .filter(|url| {
+            url.starts_with("https://")
+                && !url.chars().any(|ch| {
+                    ch.is_whitespace() || matches!(ch, '\'' | '"' | '`' | '$' | ';' | '|')
+                })
+        }) {
+        format!(
+            "$u = [Uri]::new('{url}'); $body = $null; for ($i = 0; $i -le 5; $i++) {{ if ($u.Scheme -cne 'https') {{ throw 'non-HTTPS redirect' }}; $r = [Net.HttpWebRequest][Net.WebRequest]::Create($u); $r.AllowAutoRedirect = $false; $r.Timeout = 60000; $r.ReadWriteTimeout = 60000; $r.UserAgent = 'viewr-updater'; $resp = $null; try {{ try {{ $resp = [Net.HttpWebResponse]$r.GetResponse() }} catch [Net.WebException] {{ if ($_.Exception.Response -is [Net.HttpWebResponse] -and ([int]$_.Exception.Response.StatusCode -in 301,302,303,307,308)) {{ $resp = [Net.HttpWebResponse]$_.Exception.Response }} else {{ throw }} }}; $c = [int]$resp.StatusCode; if ($c -in 301,302,303,307,308) {{ if ($i -eq 5) {{ throw 'too many redirects' }}; $loc = $resp.Headers['Location']; if ([string]::IsNullOrWhiteSpace($loc)) {{ throw 'missing redirect location' }}; $u = [Uri]::new($u, $loc); continue }}; if ($c -lt 200 -or $c -ge 300) {{ throw \"HTTP $c\" }}; $s = $resp.GetResponseStream(); $ms = [IO.MemoryStream]::new(); try {{ $buf = New-Object byte[] 16384; while (($n = $s.Read($buf, 0, $buf.Length)) -gt 0) {{ if ($ms.Length + $n -gt 1048576) {{ throw 'installer script too large' }}; $ms.Write($buf, 0, $n) }}; $body = [Text.Encoding]::UTF8.GetString($ms.ToArray()) }} finally {{ $ms.Dispose(); $s.Dispose() }}; break }} finally {{ if ($null -ne $resp) {{ $resp.Dispose() }} }} }}; if ($null -eq $body) {{ throw 'download failed' }}; iex $body"
+        )
     } else {
         windows_command.to_owned()
     };
@@ -729,7 +740,15 @@ mod tests {
         assert!(win.contains("$ErrorActionPreference = 'Stop'"));
         assert!(win.contains("Tls12"));
         assert!(win.contains("Tls13"));
-        assert!(win.contains("irm -TimeoutSec 60 -MaximumRedirection 5 https://github.com/blisspixel/viewr/releases/download/v0.8.1/install.ps1 | iex"));
+        assert!(win.contains("$r.AllowAutoRedirect = $false"));
+        assert!(win.contains("$u.Scheme -cne 'https'"));
+        assert!(win.contains("$r.Timeout = 60000"));
+        assert!(
+            win.contains(
+                "https://github.com/blisspixel/viewr/releases/download/v0.8.1/install.ps1"
+            )
+        );
+        assert!(win.ends_with("iex $body"));
         assert!(hardened_windows_installer_command("custom-cmd").ends_with("custom-cmd"));
         #[cfg(unix)]
         {

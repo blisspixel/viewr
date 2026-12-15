@@ -677,7 +677,23 @@ pub(crate) fn permanent_delete_source(
             GuardedActionError::OperationFailed(file_access_failure(error.kind()).to_owned())
         })
     }
-    #[cfg(not(unix))]
+    #[cfg(target_os = "windows")]
+    {
+        verify_accepted_source(path, source)?;
+        crate::fs::delete_regular_file_if_same_object(path, source, true).map_err(|error| {
+            match error {
+                crate::fs::HandleDeleteError::Missing => GuardedActionError::Missing,
+                crate::fs::HandleDeleteError::Changed
+                | crate::fs::HandleDeleteError::Unsupported => GuardedActionError::Changed,
+                crate::fs::HandleDeleteError::OperationFailed(io_error) => {
+                    GuardedActionError::OperationFailed(
+                        file_access_failure(io_error.kind()).to_owned(),
+                    )
+                }
+            }
+        })
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
     {
         guarded_source_action_with(path, source, permanent_delete)
     }
@@ -716,10 +732,10 @@ fn classify_source_match(
 }
 
 #[cfg_attr(
-    unix,
+    any(unix, target_os = "windows"),
     allow(
         dead_code,
-        reason = "used by non-Unix permanent_delete_source and unit tests"
+        reason = "used by fallback permanent_delete_source targets and unit tests"
     )
 )]
 fn guarded_source_action_with<T>(

@@ -3251,7 +3251,8 @@ fn view_menu(
 
 fn folder_sort_menu(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, frame: &UiFrameOwned) {
     ui.set_min_width(210.0);
-    ui.add_enabled_ui(!frame.folder_scan_busy, |ui| {
+    let enabled = frame.chrome_view_model().can_change_folder_sort();
+    ui.add_enabled_ui(enabled, |ui| {
         folder_sort_radios(ui, actions, frame.folder_sort, frame.language, true);
     });
     ui.separator();
@@ -3363,7 +3364,13 @@ fn view_sequence_menu(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, frame: &Ui
         } else {
             frame.text(tr!("Play Animation"))
         };
-        if ui.add(egui::Button::new(label)).clicked() {
+        let can_toggle = frame.chrome_view_model().can_control_sequence()
+            && frame.mosaic.is_none()
+            && frame.compare.is_none();
+        if ui
+            .add_enabled(can_toggle, egui::Button::new(label))
+            .clicked()
+        {
             actions.push(UiAction::ToggleAnimationPlayback);
             ui.close();
         }
@@ -4144,7 +4151,8 @@ fn render_preferences_body(
         .color(colors.muted),
     );
     ui.add_space(6.0);
-    ui.add_enabled_ui(!frame.folder_scan_busy, |ui| {
+    let sort_enabled = frame.chrome_view_model().can_change_folder_sort();
+    ui.add_enabled_ui(sort_enabled, |ui| {
         folder_sort_radios(ui, actions, frame.folder_sort, frame.language, false);
     });
     ui.label(
@@ -5291,8 +5299,14 @@ fn render_animation_controls(
         } else {
             (frame.text(tr!("Play")), frame.text(tr!("Play animation")))
         };
+        let can_toggle = frame.chrome_view_model().can_control_sequence()
+            && frame.mosaic.is_none()
+            && frame.compare.is_none();
         if ui
-            .add(egui::Button::new(label).min_size(Vec2::new(64.0, 36.0)))
+            .add_enabled(
+                can_toggle,
+                egui::Button::new(label).min_size(Vec2::new(64.0, 36.0)),
+            )
             .on_hover_text(tooltip)
             .clicked()
         {

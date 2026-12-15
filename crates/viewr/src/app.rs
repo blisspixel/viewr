@@ -49,7 +49,7 @@ use crate::curation_state::{
 use crate::current_work::{
     ActiveModeAllowance, BlockedAction, BrowseTarget, CurrentWork, blocked_action_message,
     browse_work_blocker, crop_work, curation_action_preflight, curation_work, current_work_blocker,
-    image_preparation_work, spot_heal_source_blocker, spot_heal_work,
+    image_preparation_work, open_source_work_blocker, spot_heal_source_blocker, spot_heal_work,
     trash_submission_work_blocker,
 };
 use crate::decode::{DecodedImage, LoadedImage};
@@ -108,7 +108,7 @@ use crate::save_state::{
 };
 use crate::session::{
     ForegroundLoadFailure, ForegroundLoadFailureDisposition, ForegroundRetryPlan,
-    foreground_retry_plan, resolve_foreground_load_failure,
+    classify_foreground_none_outcome, foreground_retry_plan, resolve_foreground_load_failure,
 };
 use crate::theme::{
     ImageBackground, Preference, PreferenceRecovery, appearance_save_failure_message,
@@ -1624,7 +1624,7 @@ impl App {
         self.toast.dismiss_navigation_notice();
         match path_entry(&path, Path::is_dir) {
             PathEntry::Folder => {
-                if self.block_action_while_curating(BlockedAction::OpenAnotherFolder) {
+                if self.block_open_source_while_busy(BlockedAction::OpenAnotherFolder) {
                     return;
                 }
                 self.cancel_open_with_check();
@@ -1636,7 +1636,7 @@ impl App {
     }
 
     fn load_and_scan(&mut self, path: PathBuf) {
-        if self.block_action_while_curating(BlockedAction::OpenAnotherImage) {
+        if self.block_open_source_while_busy(BlockedAction::OpenAnotherImage) {
             return;
         }
         let path = crate::fs::canonical_file_path(&path).unwrap_or(path);
@@ -1676,7 +1676,7 @@ impl App {
     }
 
     fn open_image_dialog(&mut self) {
-        if self.block_action_while_curating(BlockedAction::OpenAnotherImage) {
+        if self.block_open_source_while_busy(BlockedAction::OpenAnotherImage) {
             return;
         }
         self.cancel_open_with_check();
@@ -1694,7 +1694,7 @@ impl App {
     }
 
     fn open_folder_dialog(&mut self) {
-        if self.block_action_while_curating(BlockedAction::OpenAnotherFolder) {
+        if self.block_open_source_while_busy(BlockedAction::OpenAnotherFolder) {
             return;
         }
         self.cancel_open_with_check();
@@ -1717,7 +1717,7 @@ impl App {
     }
 
     fn open_entered_path(&mut self) {
-        if self.block_action_while_curating(BlockedAction::OpenAnotherImage) {
+        if self.block_open_source_while_busy(BlockedAction::OpenAnotherImage) {
             return;
         }
         match crate::entry_state::parse_clipboard_path(&self.open_path_text) {
@@ -1742,7 +1742,7 @@ impl App {
     }
 
     fn open_clipboard_path(&mut self) {
-        if self.block_action_while_curating(BlockedAction::OpenAnotherImage) {
+        if self.block_open_source_while_busy(BlockedAction::OpenAnotherImage) {
             return;
         }
         self.cancel_open_with_check();
@@ -1824,6 +1824,16 @@ impl App {
 
     fn set_folder_sort(&mut self, sort: crate::fs::FolderSort) {
         if self.folder_sort != sort {
+            if self.block_action_while_busy(BlockedAction::ChangeFolderSort) {
+                return;
+            }
+            if self.folder_scan_job.is_some() {
+                self.refuse_blocked_action(
+                    BlockedAction::ChangeFolderSort,
+                    CurrentWork::FolderScan,
+                );
+                return;
+            }
             self.folder_sort = sort;
             if self.playlist.is_some() {
                 let was_overview = self.compare.is_active() || self.mosaic.is_active();
@@ -2030,10 +2040,23 @@ impl App {
             return;
         };
         if followed_rename {
+            let presented_followed =
+                self.session.presented_path.as_deref() == self.session.selected_path.as_deref();
             self.cancel_rating_disclosure_for_source_change();
             self.session.selected_path = Some(new_path.clone());
-            if self.session.presented_path.is_some() {
-                self.session.presented_path = Some(new_path);
+            if presented_followed && self.session.presented_path.is_some() {
+                self.session.presented_path = Some(new_path.clone());
+                if let Some(refreshed) = self
+                    .current_source
+                    .as_ref()
+                    .and_then(|source| source.reopen_renamed_same_content(&new_path).ok())
+                {
+                    let refreshed = Arc::new(refreshed);
+                    if let Some(playlist) = self.playlist.as_mut() {
+                        bind_playlist_source_provenance(playlist, &new_path, &refreshed, true);
+                    }
+                    self.current_source = Some(refreshed);
+                }
             }
             self.start_coherence_watch();
             return;
@@ -2053,7 +2076,18 @@ impl App {
                     catalog_spelling(presented, &new_path) == CatalogSpelling::Adopt
                 })
             {
-                self.session.presented_path = Some(new_path);
+                self.session.presented_path = Some(new_path.clone());
+                if let Some(refreshed) = self
+                    .current_source
+                    .as_ref()
+                    .and_then(|source| source.reopen_renamed_same_content(&new_path).ok())
+                {
+                    let refreshed = Arc::new(refreshed);
+                    if let Some(playlist) = self.playlist.as_mut() {
+                        bind_playlist_source_provenance(playlist, &new_path, &refreshed, true);
+                    }
+                    self.current_source = Some(refreshed);
+                }
             }
             self.start_coherence_watch();
             return;
@@ -2088,7 +2122,7 @@ impl App {
         if self
             .playlist
             .as_ref()
-            .is_some_and(Playlist::has_loading_ratings)
+            .is_some_and(Playlist::needs_rating_discovery)
         {
             self.restart_rating_discovery();
         }
@@ -2273,6 +2307,7 @@ impl App {
                         && self.compare.pane_paths[slot].as_deref() == Some(path.as_path())
                     {
                         self.compare.set_cached_observation(&path, observation);
+                        self.request_redraw();
                         if let Some(playlist) = self.playlist.as_mut()
                             && playlist.rating_for_path(&path) == RatingState::Loading
                         {
@@ -2404,6 +2439,13 @@ impl App {
     }
 
     fn revert_submitted_removal(&mut self, context: &RemovalContext) {
+        if !restore_targets_active_playlist(
+            self.playlist.as_ref(),
+            self.playlist_scope.as_ref(),
+            context.scope.as_ref(),
+        ) {
+            return;
+        }
         let restore_selection = self.session.selected_path.is_none();
         {
             let Some(playlist) = self.playlist.as_mut() else {
@@ -2944,6 +2986,7 @@ impl App {
         );
         match kind {
             PresentationKind::Loaded => {
+                self.cancel_save_overwrite_for_source_change();
                 self.dng_recovery_generation = None;
                 self.unsaved_crop = false;
                 self.source_gone = false;
@@ -3281,7 +3324,7 @@ impl App {
             Ok(AuxiliarySequence::Animation(animation)) => {
                 let mut playback =
                     crate::animated::AnimationPlayback::new(animation, Instant::now());
-                if self.transform.is_cropping || self.heal.active {
+                if self.sequence_presentation_suspended() {
                     playback.pause();
                 }
                 let image = playback.current_image();
@@ -3324,7 +3367,17 @@ impl App {
         self.request_redraw();
     }
 
+    fn sequence_presentation_suspended(&self) -> bool {
+        self.transform.is_cropping
+            || self.heal.active
+            || self.mosaic.is_active()
+            || self.compare.is_active()
+    }
+
     fn advance_animation(&mut self, now: Instant) {
+        if self.sequence_presentation_suspended() {
+            return;
+        }
         let image = self
             .animation
             .as_mut()
@@ -3349,7 +3402,7 @@ impl App {
         image: &Arc<DecodedImage>,
         replace_displayed: bool,
     ) -> Result<(), String> {
-        if !replace_displayed || self.transform.is_cropping || self.heal.active {
+        if !replace_displayed || self.sequence_presentation_suspended() {
             return Ok(());
         }
         self.upload_realtime_image(image)?;
@@ -3358,18 +3411,48 @@ impl App {
         Ok(())
     }
 
-    fn step_sequence(&mut self, delta: isize) {
-        if self.transform.is_cropping
+    fn sequence_edit_blocked(&self) -> bool {
+        self.transform.is_cropping
             || self.heal.active
+            || self.heal.is_busy()
+            || self.heal.painting
             || self.heal.history.can_undo()
+            || self.heal.history.can_redo()
             || self.unsaved_crop
-        {
+    }
+
+    fn sequence_controls_enabled(&self) -> bool {
+        !self.sequence_edit_blocked()
+            && !self.mosaic.is_active()
+            && !self.compare.is_active()
+            && self.copy_job.is_none()
+            && self.busy_blocker(ActiveModeAllowance::None).is_none()
+    }
+
+    fn step_sequence(&mut self, delta: isize) {
+        if self.mosaic.is_active() || self.compare.is_active() {
+            return;
+        }
+        if self.sequence_edit_blocked() {
             if self.animation.is_some() || self.pages.is_some() {
                 self.show_toast(
                     self.language
                         .localize(crate::pages::edit_blocks_page_step_copy()),
                 );
             }
+            return;
+        }
+        if self.copy_job.is_some() {
+            if self.animation.is_some() || self.pages.is_some() {
+                self.show_toast(self.language.localize(tr!("Wait for image copy to finish")));
+            }
+            return;
+        }
+        if self.animation.is_some() || self.pages.is_some() {
+            if self.block_action_while_busy(BlockedAction::Browse) {
+                return;
+            }
+        } else {
             return;
         }
         let previous_size = self
@@ -3409,6 +3492,23 @@ impl App {
     }
 
     fn toggle_animation_playback(&mut self) {
+        if self.animation.is_none() || self.mosaic.is_active() || self.compare.is_active() {
+            return;
+        }
+        if self.sequence_edit_blocked() {
+            self.show_toast(
+                self.language
+                    .localize(crate::pages::edit_blocks_page_step_copy()),
+            );
+            return;
+        }
+        if self.copy_job.is_some() {
+            self.show_toast(self.language.localize(tr!("Wait for image copy to finish")));
+            return;
+        }
+        if self.block_action_while_busy(BlockedAction::Browse) {
+            return;
+        }
         let image = self.animation.as_mut().map(|playback| {
             playback.toggle(Instant::now());
             playback.current_image()
@@ -4100,6 +4200,8 @@ impl App {
             return;
         };
         self.cancel_open_with_check();
+        self.cancel_save_overwrite_for_source_change();
+        self.cancel_rating_disclosure_for_source_change();
 
         // A reload is an explicit disk refresh. Drop any speculative copy,
         // invalidate older speculative work, and remove the stale filmstrip
@@ -4891,6 +4993,12 @@ impl App {
         self.clear_full_image_mosaic();
         if needs_load && let Some(path) = selected {
             self.spawn_image_load(path);
+        } else if let Some(path) = selected
+            && !self.unsaved_crop
+            && !self.heal.history.can_undo()
+            && !self.heal.history.can_redo()
+        {
+            self.start_auxiliary_load(&path);
         }
         self.kick_prefetch();
     }
@@ -5092,7 +5200,10 @@ impl App {
             // Returning to the already-presented photo must clear any stale load
             // error from a different failed file and refresh auxiliary state.
             self.session.clear_load_error();
-            self.start_auxiliary_load(&path);
+            if !self.unsaved_crop && !self.heal.history.can_undo() && !self.heal.history.can_redo()
+            {
+                self.start_auxiliary_load(&path);
+            }
         }
         self.kick_prefetch();
     }
@@ -5481,6 +5592,21 @@ impl App {
         crate::view::FitLimit::for_view(self.is_fullscreen, self.cap_fit_at_actual_size)
     }
 
+    fn compare_slot_is_presented(&self, slot: usize) -> bool {
+        self.session.presented_path.is_some()
+            && self.compare.uploaded_paths[slot].as_deref()
+                == self.session.presented_path.as_deref()
+    }
+
+    fn compare_slot_display_size(&self, slot: usize, raw_size: (u32, u32)) -> (u32, u32) {
+        if self.compare_slot_is_presented(slot) && self.transform.rotation_steps.rem_euclid(2) != 0
+        {
+            (raw_size.1, raw_size.0)
+        } else {
+            raw_size
+        }
+    }
+
     fn compare_reference_fit_scale(&self) -> f32 {
         let Some(pair) = self.compare.pair.as_ref() else {
             return 1.0;
@@ -5493,13 +5619,14 @@ impl App {
         };
         let focused_slot = pair.focused.slot();
         let other_slot = pair.focused.other().slot();
-        let (slot, image_size) = match renderer.mosaic_image_size(focused_slot) {
+        let (slot, raw_size) = match renderer.mosaic_image_size(focused_slot) {
             Some(size) => (focused_slot, size),
             None => match renderer.mosaic_image_size(other_slot) {
                 Some(size) => (other_slot, size),
                 None => return 1.0,
             },
         };
+        let image_size = self.compare_slot_display_size(slot, raw_size);
         let fit = crate::compare::pane_fit_scale(panes[slot], image_size, self.compare_fit_limit());
         if fit > 0.0 { fit } else { 1.0 }
     }
@@ -5535,15 +5662,21 @@ impl App {
         let hovered = crate::compare::hit_test_pane(panes, pointer)
             .or_else(|| self.compare.pair.as_ref().map(|pair| pair.focused))
             .unwrap_or(crate::compare::CompareSide::Left);
-        let image_size = self.renderer.as_ref().and_then(|renderer| {
+        let source_size = self.renderer.as_ref().and_then(|renderer| {
             renderer
                 .mosaic_image_size(hovered.slot())
-                .or_else(|| renderer.mosaic_image_size(hovered.other().slot()))
+                .map(|size| (hovered.slot(), size))
+                .or_else(|| {
+                    renderer
+                        .mosaic_image_size(hovered.other().slot())
+                        .map(|size| (hovered.other().slot(), size))
+                })
         });
-        let Some(image_size) = image_size else {
+        let Some((source_slot, raw_size)) = source_size else {
             self.compare_step_zoom(factor);
             return;
         };
+        let image_size = self.compare_slot_display_size(source_slot, raw_size);
         self.compare.camera.zoom_at_pane_point(
             factor,
             panes[hovered.slot()],
@@ -5591,14 +5724,22 @@ impl App {
             let slot = side.slot();
             let catalog_index = pair.index_for(side);
             let pane_vp = panes[slot];
-            if let Some(image_size) = sizes[slot] {
-                let placement = crate::compare::pane_placement(
+            if let Some(raw_size) = sizes[slot] {
+                let image_size = self.compare_slot_display_size(slot, raw_size);
+                let mut placement = crate::compare::pane_placement(
                     (size.width, size.height),
                     pane_vp,
                     image_size,
                     self.compare.camera,
                     fit_limit,
                 );
+                if self.compare_slot_is_presented(slot) {
+                    placement.uv_matrix = crate::view::uv_transform(
+                        self.transform.rotation_steps,
+                        self.transform.flip_h,
+                        self.transform.flip_v,
+                    );
+                }
                 draws.push(crate::gpu::MosaicDraw {
                     slot,
                     placement,
@@ -6866,13 +7007,13 @@ impl App {
     }
 
     fn finish_disconnected_curation(&mut self, context: &CurationContext, submitted: usize) {
-        if let Some(removal) = context.removal_context() {
-            self.revert_submitted_removal(removal);
-        }
         self.close_after_curation = false;
         self.close_after_save = false;
         let kind = context.kind();
         let abandoned = self.revert_abandoned_trash_queue();
+        if let Some(removal) = context.removal_context() {
+            self.revert_submitted_removal(removal);
+        }
         log::error!(
             "curation worker disconnected before a result: operation={kind:?}, submitted={submitted}, abandoned={abandoned}"
         );
@@ -6994,6 +7135,16 @@ impl App {
         let blocker = curation_work(worker.context.kind());
         self.refuse_blocked_action(action, blocker);
         true
+    }
+
+    fn block_open_source_while_busy(&mut self, action: BlockedAction) -> bool {
+        if let Some(blocker) = open_source_work_blocker(self.active_work(ActiveModeAllowance::None))
+        {
+            self.refuse_blocked_action(action, blocker);
+            true
+        } else {
+            false
+        }
     }
 
     /// Explain why a requested action was refused. The refusal is the only
@@ -7402,6 +7553,10 @@ impl App {
 
     fn refresh_heal_source(&mut self) {
         if self.block_edit_history_while_busy(BlockedAction::RefreshHealSource) {
+            return;
+        }
+        if self.copy_job.is_some() {
+            self.show_toast(self.language.localize(tr!("Wait for image copy to finish")));
             return;
         }
         let Some(refresh) = self.heal.refresh.as_ref() else {
@@ -8244,11 +8399,7 @@ impl App {
             self.viewport_insets(),
             crate::view::FitLimit::for_view(self.is_fullscreen, self.cap_fit_at_actual_size),
         );
-        let actual_zoom = if fit_scale > 0.0 {
-            1.0 / fit_scale
-        } else {
-            1.0
-        };
+        let actual_zoom = crate::view::actual_size_zoom(fit_scale);
         self.transform.zoom = actual_zoom;
         self.transform.offset_x = 0.0;
         self.transform.offset_y = 0.0;
@@ -8341,15 +8492,27 @@ impl App {
         let receipt = match result {
             Ok(receipt) => receipt,
             Err(error) => {
+                let abandoned = self.revert_abandoned_trash_queue();
                 self.revert_submitted_removal(context);
                 log_guarded_action_failure(GuardedSourceAction::Trash, &error);
-                self.show_toast(Localized::from_translated_seam(
-                    guarded_source_action_failure_message(
+                let failure =
+                    Localized::from_translated_seam(guarded_source_action_failure_message(
                         self.language,
                         GuardedSourceAction::Trash,
                         &error,
-                    ),
-                ));
+                    ));
+                if abandoned == 0 {
+                    self.show_toast(failure);
+                } else {
+                    log::warn!(
+                        "queued Trash submissions stopped after failed move: abandoned={abandoned}"
+                    );
+                    self.show_toast(queued_trash_abandoned_message(
+                        self.language,
+                        &failure,
+                        abandoned,
+                    ));
+                }
                 return CurationTerminalState::NeedsAttention;
             }
         };
@@ -8455,6 +8618,11 @@ impl App {
         let selected_was_removed = selected_before
             .as_ref()
             .is_some_and(|path| removal_names_path(removed, path));
+        let presented_was_removed = self
+            .session
+            .presented_path
+            .as_deref()
+            .is_some_and(|path| removal_names_path(removed, path));
         for path in removed {
             self.forget_image_cache(path);
         }
@@ -8497,6 +8665,9 @@ impl App {
             // bookkeeping and neighbor work. Store the listing's spelling.
             let stored = playlist.files[index].clone();
             self.session.selected_path = Some(stored);
+            if presented_was_removed && (self.mosaic.is_active() || self.compare.is_active()) {
+                self.invalidate_displayed_image();
+            }
             self.sync_collage_after_catalog_change();
             self.kick_prefetch();
             self.request_redraw();
@@ -8511,6 +8682,8 @@ impl App {
             self.mosaic.is_active() || self.compare.is_active(),
         ) {
             self.spawn_image_load(next_path);
+        } else if presented_was_removed {
+            self.invalidate_displayed_image();
         }
         self.sync_collage_after_catalog_change();
         self.kick_prefetch();
@@ -8816,7 +8989,16 @@ impl App {
             };
             let res = match loaded {
                 Ok(Some(image)) => Ok(image),
-                Ok(None) => return,
+                Ok(None) => {
+                    let Some(failure) = classify_foreground_none_outcome(
+                        current_generation.load(Ordering::Acquire),
+                        generation,
+                        crate::fs::path_is_definitely_missing(&path),
+                    ) else {
+                        return;
+                    };
+                    Err(failure)
+                }
                 Err(error) => {
                     let error = error.to_string();
                     if crate::fs::path_is_definitely_missing(&path) {
@@ -9029,6 +9211,9 @@ impl App {
             self.rating_write_worker
                 .is_some()
                 .then_some(SaveStartBlocker::RatingWrite),
+            self.session
+                .is_loading()
+                .then_some(SaveStartBlocker::ImageLoad),
             self.preview_job
                 .is_some()
                 .then_some(SaveStartBlocker::Preview),
@@ -9152,6 +9337,7 @@ impl App {
                             &copied.rgba,
                         )
                     });
+                drop(image);
                 let _ = completion.complete(result);
             });
         if let Ok(_handle) = spawn {
@@ -9251,6 +9437,8 @@ impl App {
                     )
                     .map_err(|error| error.to_string())
                 })();
+                drop(source_image);
+                drop(source);
                 let _ = completion.complete(result);
             });
         match spawn {
@@ -9375,12 +9563,12 @@ impl App {
                         self.finish_trash_restore(context, outcome, evidence, elapsed)
                     }
                     _ => {
-                        if let Some(removal) = queued_removal {
-                            self.revert_submitted_removal(&removal);
-                        }
                         self.close_after_curation = false;
                         self.close_after_save = false;
                         let abandoned = self.revert_abandoned_trash_queue();
+                        if let Some(removal) = queued_removal {
+                            self.revert_submitted_removal(&removal);
+                        }
                         log::error!(
                             "curation worker returned a mismatched completion: operation={kind:?}, submitted={submitted}, abandoned={abandoned}"
                         );
@@ -10774,6 +10962,16 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::CloseRequested => self.request_close(event_loop),
             WindowEvent::DroppedFile(path) => {
+                if self.show_about
+                    || self.show_keyboard_shortcuts
+                    || self.show_update
+                    || self.show_preferences
+                    || self.show_file_associations
+                    || self.pending_save.is_some()
+                    || self.pending_rating_write.is_some()
+                {
+                    return;
+                }
                 self.open_path_request(path);
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -11553,6 +11751,7 @@ impl ApplicationHandler<UserEvent> for App {
                     .current_image
                     .as_ref()
                     .map(|image| (image.width, image.height));
+                let sequence_enabled = self.sequence_controls_enabled();
                 let animation =
                     self.animation
                         .as_ref()
@@ -11560,15 +11759,15 @@ impl ApplicationHandler<UserEvent> for App {
                             frame_index: playback.frame_index(),
                             frame_count: playback.frame_count(),
                             is_playing: playback.is_playing(),
-                            can_previous: playback.can_step(-1),
-                            can_next: playback.can_step(1),
+                            can_previous: sequence_enabled && playback.can_step(-1),
+                            can_next: sequence_enabled && playback.can_step(1),
                         });
                 let pages = self.pages.as_ref().map(|cursor| crate::ui::PageUiInfo {
                     index: cursor.index(),
                     count: cursor.count(),
                     noun: cursor.kind().noun(),
-                    can_previous: cursor.can_step(-1),
-                    can_next: cursor.can_step(1),
+                    can_previous: sequence_enabled && cursor.can_step(-1),
+                    can_next: sequence_enabled && cursor.can_step(1),
                     visible_label: cursor.visible_copy(self.language),
                     accessibility_label: cursor.accessibility_copy(self.language),
                 });

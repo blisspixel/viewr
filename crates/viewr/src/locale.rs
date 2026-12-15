@@ -1633,6 +1633,12 @@ const MESSAGES: &[Message] = &[
         german: "bevor Sie den Zuschnitt ändern",
     },
     Message {
+        english: "before changing the folder sort",
+        spanish: "antes de cambiar el orden de la carpeta",
+        french: "avant de modifier le tri du dossier",
+        german: "bevor Sie die Ordnersortierung ändern",
+    },
+    Message {
         english: "before changing the rating",
         spanish: "antes de cambiar la valoración",
         french: "avant de modifier la note",
@@ -2281,6 +2287,12 @@ const MESSAGES: &[Message] = &[
         spanish: "Espere a que termine la actualización de la valoración antes de guardar una copia",
         french: "Attendez la fin de la mise à jour de la note avant d’enregistrer une copie",
         german: "Warten Sie, bis die Bewertungsaktualisierung abgeschlossen ist, bevor Sie eine Kopie speichern",
+    },
+    Message {
+        english: "Wait for the image to finish opening before saving a copy",
+        spanish: "Espere a que termine de abrirse la imagen antes de guardar una copia",
+        french: "Attendez la fin de l’ouverture de l’image avant d’enregistrer une copie",
+        german: "Warten Sie, bis das Bild vollständig geöffnet ist, bevor Sie eine Kopie speichern",
     },
     Message {
         english: "Wait for the image preview to finish before saving",
@@ -3739,6 +3751,12 @@ const MESSAGES: &[Message] = &[
         spanish: "viewr no tiene permiso para leer este archivo.",
         french: "viewr n’a pas l’autorisation de lire ce fichier.",
         german: "viewr hat keine Berechtigung, diese Datei zu lesen.",
+    },
+    Message {
+        english: "The file changed on disk while it was opening.",
+        spanish: "El archivo cambió en el disco mientras se abría.",
+        french: "Le fichier a changé sur le disque pendant son ouverture.",
+        german: "Die Datei wurde während des Öffnens auf dem Datenträger geändert.",
     },
     Message {
         english: "The file was moved or deleted.",

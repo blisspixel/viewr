@@ -7,6 +7,31 @@ use crate::decode::LoadedImage;
 
 pub(crate) const MISSING_IMAGE_STATUS: &str = "The selected image is no longer available";
 pub(crate) const FOREGROUND_EXECUTOR_LOSS_STATUS: &str = "The image decoder stopped unexpectedly";
+pub(crate) const FOREGROUND_SOURCE_CHANGED_DETAIL: &str =
+    "file changed on disk while it was opening";
+
+/// Classify an `Ok(None)` foreground decode return.
+///
+/// A newer generation supersedes the work silently. When the generation is
+/// still current, `Ok(None)` means the file changed or vanished during decode,
+/// so the worker must publish an explicit error and wake the event loop rather
+/// than dropping the channel silently.
+#[must_use]
+pub(crate) fn classify_foreground_none_outcome(
+    current_generation: u64,
+    request_generation: u64,
+    definitely_missing_now: bool,
+) -> Option<ForegroundLoadFailure> {
+    if current_generation != request_generation {
+        return None;
+    }
+    let detail = FOREGROUND_SOURCE_CHANGED_DETAIL.to_owned();
+    if definitely_missing_now {
+        Some(ForegroundLoadFailure::MissingCandidate(detail))
+    } else {
+        Some(ForegroundLoadFailure::Other(detail))
+    }
+}
 
 /// Decode failure facts captured by the foreground worker.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -331,6 +356,24 @@ mod tests {
         assert_eq!(
             foreground_retry_plan(session.selected_missing),
             ForegroundRetryPlan::LoadSelected
+        );
+    }
+
+    #[test]
+    fn foreground_none_outcome_distinguishes_supersession_from_source_change() {
+        assert_eq!(classify_foreground_none_outcome(2, 1, false), None);
+        assert_eq!(classify_foreground_none_outcome(2, 1, true), None);
+        assert_eq!(
+            classify_foreground_none_outcome(5, 5, false),
+            Some(ForegroundLoadFailure::Other(
+                FOREGROUND_SOURCE_CHANGED_DETAIL.to_owned()
+            ))
+        );
+        assert_eq!(
+            classify_foreground_none_outcome(5, 5, true),
+            Some(ForegroundLoadFailure::MissingCandidate(
+                FOREGROUND_SOURCE_CHANGED_DETAIL.to_owned()
+            ))
         );
     }
 }

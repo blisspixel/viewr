@@ -334,6 +334,9 @@ pub(crate) fn fit_pixel_scale_for_mode(
     placement.scale[0] * viewport.0 as f32 / source_width
 }
 
+/// Upper zoom factor shared by single-photo and two-up compare views.
+pub(crate) const MAX_ZOOM: f32 = 64.0;
+
 /// Keep wheel steps continuous from Actual Size when fullscreen Fit enlarges.
 #[must_use]
 pub(crate) fn zoom_after_step(current: f32, factor: f32, fit_pixel_scale: f32) -> f32 {
@@ -341,7 +344,17 @@ pub(crate) fn zoom_after_step(current: f32, factor: f32, fit_pixel_scale: f32) -
         return current;
     }
     let minimum = 0.05 / fit_pixel_scale.max(1.0);
-    (current * factor).clamp(minimum, 64.0)
+    (current * factor).clamp(minimum, MAX_ZOOM)
+}
+
+/// Zoom multiplier for 100% Actual Size, clamped within viewr's zoom range.
+#[must_use]
+pub(crate) fn actual_size_zoom(fit_pixel_scale: f32) -> f32 {
+    if !fit_pixel_scale.is_finite() || fit_pixel_scale <= 0.0 {
+        return 1.0;
+    }
+    let minimum = 0.05 / fit_pixel_scale.max(1.0);
+    (1.0 / fit_pixel_scale).clamp(minimum, MAX_ZOOM)
 }
 
 /// Apply a multiplicative zoom while keeping the NDC point under the cursor fixed.
@@ -953,5 +966,17 @@ mod tests {
         let n = cursor_to_ndc((400.0, 300.0), (800, 600)).unwrap();
         assert!(n[0].abs() < 1e-5);
         assert!(n[1].abs() < 1e-5);
+    }
+
+    #[test]
+    fn actual_size_zoom_clamps_huge_panoramas_to_max_zoom() {
+        let panorama_fit = 0.005_f32;
+        let actual = super::actual_size_zoom(panorama_fit);
+        assert_eq!(actual, super::MAX_ZOOM);
+        // Stepping zoom in after Actual Size must not jump downward.
+        assert!(super::zoom_after_step(actual, 1.15, panorama_fit) >= actual);
+        assert_eq!(super::actual_size_zoom(0.0), 1.0);
+        assert_eq!(super::actual_size_zoom(f32::NAN), 1.0);
+        assert!((super::actual_size_zoom(0.5) - 2.0).abs() < 1e-6);
     }
 }

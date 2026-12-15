@@ -121,27 +121,46 @@ pub(crate) fn parse_clipboard_path(raw: &str) -> ClipboardPathResult {
     if unquoted.is_empty() {
         return ClipboardPathResult::Empty;
     }
-    let path_str = if let Some(rest) = unquoted.strip_prefix("file://") {
-        #[cfg(target_os = "windows")]
-        {
-            if let Some(win_rest) = rest.strip_prefix('/') {
-                win_rest
+    if let Some(path) = parse_file_url_path(unquoted, cfg!(target_os = "windows")) {
+        return ClipboardPathResult::Path(path);
+    }
+    ClipboardPathResult::Path(PathBuf::from(unquoted))
+}
+
+fn parse_file_url_path(unquoted: &str, is_windows: bool) -> Option<PathBuf> {
+    let prefix = unquoted.get(..7)?;
+    if !prefix.eq_ignore_ascii_case("file://") {
+        return None;
+    }
+    let rest = &unquoted[7..];
+    let after_host = if rest.len() >= 10
+        && rest.is_char_boundary(9)
+        && rest[..9].eq_ignore_ascii_case("localhost")
+        && rest.as_bytes()[9] == b'/'
+    {
+        &rest[9..]
+    } else {
+        rest
+    };
+    let decoded = if is_windows {
+        if let Some(win_rest) = after_host.strip_prefix('/') {
+            percent_decode_file_url(win_rest)
+        } else {
+            let decoded_rest = percent_decode_file_url(after_host);
+            let bytes = decoded_rest.as_bytes();
+            let looks_like_drive =
+                bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+            if !decoded_rest.is_empty() && !looks_like_drive {
+                let unc = decoded_rest.replace('/', "\\");
+                format!("\\\\{unc}")
             } else {
-                rest
-            }
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            if let Some(root_path) = rest.strip_prefix("localhost") {
-                root_path
-            } else {
-                rest
+                decoded_rest
             }
         }
     } else {
-        return ClipboardPathResult::Path(PathBuf::from(unquoted));
+        percent_decode_file_url(after_host)
     };
-    ClipboardPathResult::Path(PathBuf::from(percent_decode_file_url(path_str)))
+    Some(PathBuf::from(decoded))
 }
 
 /// Decode `%HH` bytes in a `file://` path. A literal pasted path is not decoded.
@@ -910,5 +929,38 @@ mod tests {
             parse_clipboard_path("photos/My%20cat.png"),
             ClipboardPathResult::Path(PathBuf::from("photos/My%20cat.png"))
         );
+    }
+
+    #[test]
+    fn parse_file_url_handles_case_localhost_and_windows_unc() {
+        assert_eq!(
+            parse_file_url_path("FILE:///C:/Users/My%20Photos/a.jpg", true),
+            Some(PathBuf::from("C:/Users/My Photos/a.jpg"))
+        );
+        assert_eq!(
+            parse_file_url_path("file://localhost/C:/Users/My%20Photos/a.jpg", true),
+            Some(PathBuf::from("C:/Users/My Photos/a.jpg"))
+        );
+        assert_eq!(
+            parse_file_url_path("FILE://LOCALHOST/C:/Users/a.jpg", true),
+            Some(PathBuf::from("C:/Users/a.jpg"))
+        );
+        assert_eq!(
+            parse_file_url_path("file://fileserver/photos/My%20Trip/a.jpg", true),
+            Some(PathBuf::from("\\\\fileserver\\photos\\My Trip\\a.jpg"))
+        );
+        assert_eq!(
+            parse_file_url_path("file://C:/Users/a.jpg", true),
+            Some(PathBuf::from("C:/Users/a.jpg"))
+        );
+        assert_eq!(
+            parse_file_url_path("FILE://localhost/home/user/My%20Photos/a.jpg", false),
+            Some(PathBuf::from("/home/user/My Photos/a.jpg"))
+        );
+        assert_eq!(
+            parse_file_url_path("FILE:///home/user/a.jpg", false),
+            Some(PathBuf::from("/home/user/a.jpg"))
+        );
+        assert_eq!(parse_file_url_path("https://example.com/a.jpg", true), None);
     }
 }

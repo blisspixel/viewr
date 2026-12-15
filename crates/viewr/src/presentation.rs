@@ -150,6 +150,8 @@ pub(crate) enum OpenFailureCause {
     Permission,
     /// The path no longer names a file.
     Gone,
+    /// The file was modified on disk before its decoded pixels could publish.
+    ChangedWhileOpening,
     /// Width, height, or decoded memory is above the safety ceiling.
     TooLarge,
     /// A decode failure that does not match a more specific cause.
@@ -162,7 +164,11 @@ impl OpenFailureCause {
     pub(crate) const fn allows_retry(self) -> bool {
         matches!(
             self,
-            Self::WorkerAbsent | Self::Permission | Self::Gone | Self::Other
+            Self::WorkerAbsent
+                | Self::Permission
+                | Self::Gone
+                | Self::ChangedWhileOpening
+                | Self::Other
         )
     }
 
@@ -180,6 +186,7 @@ impl OpenFailureCause {
             }
             Self::Permission => tr!("viewr doesn't have permission to read this file."),
             Self::Gone => tr!("The file was moved or deleted."),
+            Self::ChangedWhileOpening => tr!("The file changed on disk while it was opening."),
             Self::TooLarge => tr!("The image is larger than viewr opens safely."),
             Self::Other => tr!("The image could not be decoded."),
         };
@@ -255,6 +262,12 @@ fn open_failure_cause(detail: &str) -> OpenFailureCause {
         || contains_os_error(&text, "13")
     {
         return OpenFailureCause::Permission;
+    }
+    if text.contains("file changed on disk while it was opening")
+        || text.contains("image source changed while it was opened")
+        || text.contains("scanned image source changed before it was opened")
+    {
+        return OpenFailureCause::ChangedWhileOpening;
     }
     if text.contains("no such file")
         || text.contains("cannot find the file")
@@ -891,5 +904,25 @@ mod tests {
             Some(Path::new("album/other.png"))
         ));
         assert!(!preview_job_matches(17, path, 17, None));
+    }
+
+    #[test]
+    fn changed_while_opening_maps_to_retryable_localized_failure() {
+        let failure = explain_open_failure(
+            Language::English,
+            crate::session::FOREGROUND_SOURCE_CHANGED_DETAIL,
+        );
+        assert_eq!(failure.cause, OpenFailureCause::ChangedWhileOpening);
+        assert!(failure.allows_retry());
+        assert_eq!(
+            failure.sentence,
+            "The file changed on disk while it was opening."
+        );
+        for language in [Language::Spanish, Language::French, Language::German] {
+            let localized =
+                explain_open_failure(language, crate::session::FOREGROUND_SOURCE_CHANGED_DETAIL);
+            assert_eq!(localized.cause, OpenFailureCause::ChangedWhileOpening);
+            assert_ne!(localized.sentence, failure.sentence);
+        }
     }
 }

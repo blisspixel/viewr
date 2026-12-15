@@ -744,7 +744,16 @@ impl ChromeViewModel {
     pub fn is_enabled(self, control: ChromeControl) -> bool {
         let current = self.current_selection_ready();
         match control {
-            ChromeControl::OpenSource => !self.input.curation_busy,
+            ChromeControl::OpenSource => {
+                !self.input.curation_busy
+                    && !self.input.rating_write_busy
+                    && !self.input.save_busy
+                    && !self.input.crop_busy
+                    && !self.input.is_cropping
+                    && !self.input.heal_busy
+                    && !self.input.heal_painting
+                    && !self.input.dock.heal_active
+            }
             ChromeControl::NavigateFilmstrip => self.browse_action_ready(),
             ChromeControl::Reload => {
                 current && !self.input.heal_painting && !self.input.rating_discovery_busy
@@ -806,6 +815,20 @@ impl ChromeViewModel {
                 self.input.rating_folder_count > 0 && self.exclusive_work_clear()
             }
         }
+    }
+
+    /// Folder sort reordering is safe only when no scan or exclusive work owns
+    /// the active playlist or current selection.
+    #[must_use]
+    pub fn can_change_folder_sort(self) -> bool {
+        self.exclusive_work_clear()
+    }
+
+    /// Sequence stepping and animation playback require no active edit session,
+    /// edit history, or exclusive background work.
+    #[must_use]
+    pub fn can_control_sequence(self) -> bool {
+        self.exclusive_work_clear() && !self.input.has_undo_edit && !self.input.has_redo_edit
     }
 
     #[must_use]
@@ -2761,5 +2784,45 @@ mod tests {
         assert!((insets.left - (TOOLS_PANEL_WIDTH + HEAL_PANEL_WIDTH)).abs() < f32::EPSILON);
         assert!(insets.top.abs() < f32::EPSILON);
         assert!(insets.bottom.abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn open_source_folder_sort_and_sequence_controls_respect_exclusive_work() {
+        assert!(ChromeViewModel::new(ready_input()).is_enabled(ChromeControl::OpenSource));
+        assert!(ChromeViewModel::new(ready_input()).can_change_folder_sort());
+        assert!(!ChromeViewModel::new(ready_input()).can_control_sequence());
+
+        let mut clean_sequence = ready_input();
+        clean_sequence.has_undo_edit = false;
+        clean_sequence.has_redo_edit = false;
+        assert!(ChromeViewModel::new(clean_sequence).can_control_sequence());
+
+        let mut redo_only = clean_sequence;
+        redo_only.has_redo_edit = true;
+        assert!(!ChromeViewModel::new(redo_only).can_control_sequence());
+
+        let mut loading = clean_sequence;
+        loading.is_loading = true;
+        assert!(ChromeViewModel::new(loading).is_enabled(ChromeControl::OpenSource));
+        assert!(!ChromeViewModel::new(loading).can_change_folder_sort());
+        assert!(!ChromeViewModel::new(loading).can_control_sequence());
+
+        for blocker in 0..7 {
+            let mut input = clean_sequence;
+            match blocker {
+                0 => input.curation_busy = true,
+                1 => input.rating_write_busy = true,
+                2 => input.save_busy = true,
+                3 => input.crop_busy = true,
+                4 => input.is_cropping = true,
+                5 => input.heal_busy = true,
+                6 => input.dock.heal_active = true,
+                _ => unreachable!(),
+            }
+            let model = ChromeViewModel::new(input);
+            assert!(!model.is_enabled(ChromeControl::OpenSource), "{blocker}");
+            assert!(!model.can_change_folder_sort(), "{blocker}");
+            assert!(!model.can_control_sequence(), "{blocker}");
+        }
     }
 }

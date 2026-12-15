@@ -662,6 +662,20 @@ impl ImageSource {
         }
     }
 
+    /// Reopen a renamed regular pathname only when it is still the exact same
+    /// filesystem object with the exact same retained content witness.
+    pub(crate) fn reopen_renamed_same_content(&self, path: &Path) -> io::Result<Self> {
+        let refreshed = self.reopen_current_regular(path)?;
+        if self.content_digest.is_some() && self.content_digest == refreshed.content_digest {
+            Ok(refreshed)
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "renamed path content changed from the retained source",
+            ))
+        }
+    }
+
     fn from_opened_file(
         file: std::fs::File,
         markable: bool,
@@ -4022,5 +4036,28 @@ mod tests {
         // 3. file_version works on the file
         let version = super::file_version(&file, &metadata).unwrap();
         assert_eq!(version.length, 16);
+    }
+
+    #[test]
+    fn reopen_renamed_same_content_follows_rename_and_rejects_modified_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original.png");
+        let renamed = dir.path().join("renamed.png");
+        fs::write(&original, b"stable-photo-bytes").unwrap();
+
+        let source = super::ImageSource::open_regular(&original).unwrap();
+        assert!(source.version_is_current());
+
+        fs::rename(&original, &renamed).unwrap();
+        // Old accepted_path is gone, so original source no longer matches its old path.
+        assert!(!source.version_is_current());
+
+        let refreshed = source.reopen_renamed_same_content(&renamed).unwrap();
+        assert!(source.same_object(&refreshed));
+        assert!(refreshed.version_is_current());
+
+        // Modifying bytes in place while preserving object identity must fail content check.
+        fs::write(&renamed, b"tampered-bytes-123").unwrap();
+        assert!(source.reopen_renamed_same_content(&renamed).is_err());
     }
 }

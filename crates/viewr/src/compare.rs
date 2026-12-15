@@ -8,12 +8,10 @@
 use std::path::{Path, PathBuf};
 
 use crate::mosaic::{MAX_CACHE_BYTES, MosaicPage};
-use crate::view::{FitLimit, PhysicalViewport, Placement, zoom_after_step};
+use crate::view::{FitLimit, MAX_ZOOM, PhysicalViewport, Placement, zoom_after_step};
 
 /// Minimum zoom multiplier relative to Fit.
 const MIN_ZOOM: f32 = 0.05;
-/// Maximum zoom multiplier relative to Fit.
-const MAX_ZOOM: f32 = 64.0;
 
 /// Which side of the two-up compare view is active or targeted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

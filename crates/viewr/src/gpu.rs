@@ -110,6 +110,10 @@ fn build_mipmap_blitter(
         .build()
 }
 
+fn clamped_window_size(width: u32, height: u32, max_dim: u32) -> winit::dpi::PhysicalSize<u32> {
+    winit::dpi::PhysicalSize::new(width.min(max_dim), height.min(max_dim))
+}
+
 impl Renderer {
     /// Create a renderer for `window`, clearing to the palette for `mode`.
     ///
@@ -214,7 +218,7 @@ impl Renderer {
             queue,
             surface,
             config,
-            window_size: size,
+            window_size: clamped_window_size(size.width, size.height, max_dim),
             ui_started: Instant::now(),
             clear: palette_to_color(theme::palette_for(mode)),
             adapter_report,
@@ -352,6 +356,7 @@ impl Renderer {
     /// Clear the currently displayed image.
     pub fn clear_image(&mut self) {
         self.image = None;
+        self.mosaic_current_slot = None;
     }
 
     /// Return the preview dimensions required by this adapter, if any.
@@ -707,7 +712,7 @@ impl Renderer {
     /// configuration never fails when the window is minimized or larger than the
     /// GPU's maximum texture size.
     pub fn resize(&mut self, width: u32, height: u32) {
-        self.window_size = winit::dpi::PhysicalSize::new(width, height);
+        self.window_size = clamped_window_size(width, height, self.max_dim);
         self.config.width = width.clamp(1, self.max_dim);
         self.config.height = height.clamp(1, self.max_dim);
         self.surface.configure(&self.device, &self.config);

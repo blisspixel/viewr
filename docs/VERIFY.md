@@ -112,6 +112,9 @@ cargo about generate about.hbs --workspace --locked --offline --fail --output-fi
 python -B scripts/verify_license_inventory.py THIRD_PARTY_LICENSES.txt target/THIRD_PARTY_LICENSES.txt
 pwsh -NoProfile -File scripts/privacy-check.ps1
 cargo check --manifest-path fuzz/Cargo.toml --locked
+python -B -m unittest discover -s scripts/tests
+ruff check scripts
+ruff format --check scripts
 ```
 
 The locally patched `jxl-color` and `jxl-render` crates are workspace members, so

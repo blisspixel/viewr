@@ -491,6 +491,10 @@ Shipped:
   centers only the unavoidable outer remainder. It contains no pixels, paths,
   cache, or persistence. `App` maps its canonical indices to background display
   decodes and renderer slots.
+- **`compare`**: transient two-up side-by-side comparison state, pane focus,
+  linked zoom and pan, pixel-aligned versus relative-position alignment,
+  shortfall fallback to single photo or collage, and per-slot rating/coherence
+  policies. Contains no pixels, paths, or disk storage.
 - **`thumbs`**: one event-loop-owned schedule capped at nine active folder-preview
   jobs and nine retained GPU textures for the visible filmstrip window. Exact
   generation and visibility gate publication. Workers return only structurally
@@ -514,6 +518,13 @@ Shipped:
   same platform configuration directory. Unsupported locales and uncataloged
   copy fall back to English. Locale values and interface activity are never
   logged, persisted as history, or sent anywhere.
+- **`cli` / `update_offer`**: argument parsing, `doctor`, `benchmark`, `version`,
+  `help`, and user-run `viewr update` install-method classification, latest-release
+  redirect resolution, and hardened installer handoff.
+- **`busy_latency`**: local qualification state machine, synthetic marked-JPEG
+  encoding, and explicit thread rendezvous used only by the standalone
+  `qualify_busy_latency` desktop harness (never instantiated during normal viewer
+  launches).
 - **`performance`**: stable, path-free probe output and narrow platform peak-RSS
   readers used only by the explicit developer/CI performance command.
 - **`startup`**: launch prerequisites and first-window geometry. Session
@@ -549,8 +560,9 @@ Shipped:
   `no_new_privs`, installs the application Internet-socket policy, and verifies
   enforcement before logging, workers, GUI initialization, or application threads.
   `viewr update` keeps the D-Bus check and skips the socket deny so the system
-  HTTPS tool can run. That command is source after the v0.7.11 tag and is not
-  in the published archives.
+  HTTPS tool can run when the user explicitly invokes that command. All other
+  commands (`viewr`, `open`, `doctor`, `benchmark`, `version`, `help`) and
+  packaged sandboxes remain network-denied.
 
 ## The hot path: opening and flipping through images
 
@@ -700,14 +712,14 @@ owner and the existing asynchronous preview contract.
 
 The exact-path exclusions remain because the application and renderer must
 exercise native event-loop and wgpu outcomes. Remaining renderer helpers are small
-and coupled to that adapter rather than hidden domain policy. Concentrated
-shortcut, event, remaining crop recovery, rating, save, and curation integration
-transitions in `app.rs`, plus pure entry parsing, remain explicit v0.2 extraction
-debt.
-Meaningful decisions must keep moving behind narrow covered seams before later
-page-state work expands them. File-coherence policy, including reload, F5
-reminder, gone, rename, and folder-rescan decisions, already lives in the
-covered `file_coherence` module.
+and coupled to that adapter rather than hidden domain policy. Domain state machines
+for file coherence (`file_coherence`), crop (`crop_state`), edit recovery
+(`edit_state`), ratings (`rating_state`), Save As (`save_state`), curation
+(`curation_state`), exclusive work (`current_work`), scan disposition
+(`entry_state`), keyboard routing (`keyboard_route`), generation currency
+(`work_currency`), collage (`mosaic`), and two-up compare (`compare`) live in
+covered modules; new policy must continue landing behind narrow covered seams
+rather than growing `app.rs`.
 
 Source removal and Trash restore retain an explicit event-loop ownership boundary.
 The worker owns strong accepted-source validation, the Trash or permanent-delete
@@ -874,8 +886,7 @@ because rust-cache does not record the image.
 
 - **No remote-service client is linked.** No HTTP, TLS, or telemetry crate is
   linked, and CI enforces the dependency policy (see `PRIVACY.md`). `viewr update`
-  may spawn the system HTTPS tool only when the user runs that command. That
-  command is source after the v0.7.11 tag and is not in the published archives.
+  may spawn the system HTTPS tool only when the user explicitly runs that command.
   Linux's generic D-Bus code is restricted to the AccessKit/AT-SPI path and
   viewr's reviewed desktop-portal OpenURI and read-only Settings calls.
   Every command except `viewr update` permits Unix-domain socket creation only

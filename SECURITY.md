@@ -56,8 +56,8 @@ The documented immediate identity check before a pathname-based Trash, restore, 
 permanent-delete operation is not claimed to be atomic. A report is still valuable
 if it demonstrates a stronger impact, a wider attacker model, or a practical way
 to preserve native Trash and exact Undo semantics while closing that boundary. See
-the curation safety contract in [README.md](README.md) and the security boundaries
-in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+the curation safety contract in [README.md](README.md) and [docs/DESIGN.md](docs/DESIGN.md),
+and the security boundaries in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 Use only systems and files you own or have explicit permission to test. Prefer
 disposable synthetic fixtures, keep recoverable backups, and stop before testing

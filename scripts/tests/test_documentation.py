@@ -736,9 +736,31 @@ class DocumentationTests(unittest.TestCase):
         self.assertIn("full commit SHA plus one non-publishing", publishing)
         self.assertLess(
             publishing.index("`docs/releases/v<version>.md`"),
-            publishing.index("git tag -a v0.8.0"),
+            publishing.index("git tag -a v0.9.0"),
         )
+        self.assertNotIn("git tag -a v0.8.0", publishing)
         self.assertNotIn("git tag -a v0.6.0", publishing)
+
+    def test_docs_do_not_claim_viewr_update_is_unreleased_after_v0711(self) -> None:
+        stale_phrases = (
+            "source after the v0.7.11 tag",
+            "not in the published v0.7.11 archives",
+            "The current unsigned attested preview is\nv0.7.11",
+        )
+        checked = (
+            "docs/ARCHITECTURE.md",
+            "docs/STANDARDS.md",
+            "docs/STACK.md",
+            "docs/PRODUCT-QUALITY.md",
+            "docs/ROADMAP.md",
+            "docs/PUBLISHING.md",
+            "docs/ACCESSIBILITY.md",
+        )
+        for relative_path in checked:
+            contents = (REPOSITORY_ROOT / relative_path).read_text(encoding="utf-8")
+            for phrase in stale_phrases:
+                with self.subTest(document=relative_path, phrase=phrase):
+                    self.assertNotIn(phrase, contents)
 
     def test_roadmap_uses_gates_instead_of_schedule_estimates(self) -> None:
         roadmap = (REPOSITORY_ROOT / "docs/ROADMAP.md").read_text(encoding="utf-8")

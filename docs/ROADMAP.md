@@ -20,7 +20,7 @@ Two rules hold across every phase:
 | --- | --- |
 | Published install target | Immutable [v0.8.1](https://github.com/blisspixel/viewr/releases/tag/v0.8.1), the security, two-up compare, and quality patch, with its uncollected acceptance rows disclosed |
 | Workspace version | `0.8.1`, the published security, two-up compare, and quality patch |
-| Source after that tag | Status-only publication record for `v0.8.1` |
+| Source after that tag | Post-v0.8.1 security, compare, accessibility, latency-qualification, and documentation updates on `main` |
 | Active milestone | **v0.9.0** publisher authentication (Windows Authenticode, macOS Developer ID signing and notarization, verified Linux package) plus remaining representative-hardware and assistive-technology acceptance rows |
 | Next version update | Advance to v0.9.0 only in a reviewed release-preparation change after signing credentials and acceptance gates are ready |
 | Next tag allowed | **v0.9.0** after publisher authentication and remaining acceptance gates close (narrow patch tags or post-v0.8 feature work stay on `main` first) |
@@ -43,22 +43,22 @@ TIFF page and ICO frame navigation, eight-way
 EXIF orientation, RGB ICC-to-sRGB normalization, trilinear GPU mips, GPU-limited
 previews with full-resolution export, last-good-frame navigation, async crop and
 Save As, image information, Reload (`F5`), Spot Heal, About, and System, Light,
-Dark, and Console appearances. The current product also includes a transient
-full-image collage. Up steps from 4 to 9 to 12 aspect-aware tiles without a
-catalog or thumbnail substitution. View can open the next photo after an accepted rating
+Dark, and Console appearances. It also includes a transient full-image collage
+(Up steps from 4 to 9 to 12 aspect-aware tiles without a catalog or thumbnail
+substitution), transient Two-Up Compare at linked zoom (`Shift+C`), and user-run
+`viewr update`. View can open the next photo after an accepted rating
 for this session, and the rating filter can show only unrated photos. Neither
-choice is saved. Current development opens a folder on the first photo
-it can show, newest-modified by default, retains a saved natural-name
-alternative, keeps routine Trash outcomes in top chrome,
-makes Spot Heal persistence explicit, provides an opt-in platform association
-guide for PNG, JPEG, and other selected types, accepts repeated fully presented
-images through one bounded serialized Trash queue, and bundles English, Spanish,
-French, and German interface catalogs covering first-run, About, Trash, wait
-copy, rating failures, every top-chrome toast and navigation notice, and every
-dialog, panel, and control including accessible names, enforced by a
-pseudo-language render test. A DNG or Sony ARW with an embedded baseline
-JPEG shows that preview, labelled with its pixel size; the sensor image
-stays unread.
+choice is saved. Opening a folder starts on the first photo it can show,
+newest-modified by default, retains a saved natural-name alternative, keeps
+routine Trash outcomes in top chrome, makes Spot Heal persistence explicit,
+provides an opt-in platform association guide for PNG, JPEG, and other selected
+types, accepts repeated fully presented images through one bounded serialized
+Trash queue, and bundles English, Spanish, French, and German interface catalogs
+covering first-run, About, Trash, wait copy, rating failures, every top-chrome
+toast and navigation notice, and every dialog, panel, and control including
+accessible names, enforced by a pseudo-language render test. A DNG or Sony ARW
+with an embedded baseline JPEG shows that preview, labelled with its pixel size;
+the sensor image stays unread.
 File > Save Path types a destination when the
 native Save As chooser returns no path. Appearance, default folder sort,
 and language are the only persistent UI preferences. Each stores one validated
@@ -178,7 +178,7 @@ v1.0.0  Broadly recommended release
 Developer ID signing and notarization, verified Linux package) while closing the
 uncollected representative-hardware and assistive-technology rows.**
 
-The product scope for v0.6.0 through v0.8.0 is public, but its artifact-bound
+The product scope for v0.6.0 through v0.8.1 is public, but its artifact-bound
 Windows, macOS, and Linux acceptance rows and eight performance reports were not
 collected. That missing evidence is carried forward as open acceptance work. It
 is not a claim attached retroactively to the immutable published releases.
@@ -267,6 +267,7 @@ the open hardware or accessibility evidence gates.
 | Composed interface language | Shipped v0.7.10 | Spanish, French, and German own the status sentences that join a name, a count, or a measurement to the rest of the line. English wording stays the same. Native review of the whole catalog remains open. |
 | Failed open beside a preview | Shipped v0.7.11 | A kept RAW preview beside a file that cannot open keeps its filename. The failed-open status stays a reading gap away from the notice. The preview does not gain an Unrated or Reading chip. A rating key names the failed file and says to move to a photo. |
 | Failed-open filename slice | Shipped v0.8.0 | A failed open in the default 1000 by 720 window keeps the 120px filename slice in German, French, Spanish, and English. The rating notice uses the shorter move-to-a-photo sentence when the full sentence does not fit in two lines beside that slice. When the shorter sentence also does not fit, it truncates and the open status yields until the notice clears. The full sentence stays the tooltip and the accessible value. A wider window keeps the full sentence. |
+| Two-up compare at linked zoom | Shipped v0.8.1 | `Shift+C` or View > Two-Up Compare compares two photos side by side inside the existing 640 MiB transient budget with linked zoom and pan, pixel-aligned or relative alignment status, `Tab` pane focus, rating/Trash/Undo support on the focused pane, and `Enter`/`Escape` exit to single photo or collage. |
 
 Clipboard image open, touch gestures, and slideshow remain separately tracked
 candidates. The viewing-control changes add no preference, catalog, or activity
@@ -276,7 +277,7 @@ history.
 
 | State | Version shown by builds | Durable identity | What changes next |
 | --- | --- | --- | --- |
-| Public release | `0.8.0` | Immutable tag and release assets | Never rewritten; a shipped correction uses a new patch tag |
+| Public release | `0.8.1` | Immutable tag and release assets | Never rewritten; a shipped correction uses a new patch tag |
 | Focused patch released | `0.7.3` | Candidate commit `4ecac81ba39a01ea905a2c2d30f21363df009cfe`, [candidate run 37109729410](https://github.com/blisspixel/viewr/actions/runs/37109729410), and tag commit `10002a0f8e13de160b41bf95978ab96df2e404a9` | [Release run 37112869774](https://github.com/blisspixel/viewr/actions/runs/37112869774) passed and published twelve immutable assets. Public archives, checksums, manifests, and provenance verified; v0.8 remains open |
 | Linux entry patch released | `0.7.4` | Candidate commit `884f2d60f241455ca2c7d28d68bee0928b122a8a`, [candidate run 37149506754](https://github.com/blisspixel/viewr/actions/runs/37149506754), and tag commit `e9c12c336da0a8a6cb4284ae94c2739ddcf7cafc` | [Release run 37152808216](https://github.com/blisspixel/viewr/actions/runs/37152808216) passed and published twelve immutable assets. Public archives, checksums, manifests, and provenance verified; installed Windows binaries match. v0.8 remains open |
 | Copy and recovery patch released | `0.7.5` | Candidate commit `933e6aa44d961e961b53292306f54c54518d3530`, [candidate run 39552315440](https://github.com/blisspixel/viewr/actions/runs/39552315440), and tag commit `653b0a7f5606b1cafb02cf37ad93f1939a946688` | [Release run 39557759631](https://github.com/blisspixel/viewr/actions/runs/39557759631) passed and published twelve immutable assets. Public archives, checksums, manifests, and provenance verified; installed Windows binaries match. v0.8 remains open |
@@ -322,7 +323,7 @@ but completed history does not override an open gate here.
 | Display correctness | Complete for tagged SDR | Released as [v0.3.0](https://github.com/blisspixel/viewr/releases/tag/v0.3.0) from [CI run 32281431906](https://github.com/blisspixel/viewr/actions/runs/32281431906), [fuzz run 32281431889](https://github.com/blisspixel/viewr/actions/runs/32281431889), and [release run 32282658062](https://github.com/blisspixel/viewr/actions/runs/32282658062) on commit `4cbcca1`. Tagged SDR output matches published reference conversions; unmanaged Windows-legacy and real X11 apply the admitted display ICC and refresh it when the window changes monitor; worker-decoded images keep an explicit color status; managed compositors stay tagged sRGB; wide-gamut and HDR remain off. |
 | File coherence | Complete for v0.4 | Released as [v0.4.0](https://github.com/blisspixel/viewr/releases/tag/v0.4.0) from [CI run 32310138360](https://github.com/blisspixel/viewr/actions/runs/32310138360), [fuzz run 32310138375](https://github.com/blisspixel/viewr/actions/runs/32310138375), and [release run 32310142370](https://github.com/blisspixel/viewr/actions/runs/32310142370) on commit `645edcd`. External replacement reloads when edits are safe, reminds with F5 when they are not, keeps a durable last-good-frame status when the path is gone, follows a rename by object identity, and rescans folder membership; Open With uses native user-mediated choosers on Windows, macOS, and Linux. |
 | Format contract | Complete for v0.5 | Released as [v0.5.0](https://github.com/blisspixel/viewr/releases/tag/v0.5.0) from [CI run 32333137825](https://github.com/blisspixel/viewr/actions/runs/32333137825), [fuzz run 32333137800](https://github.com/blisspixel/viewr/actions/runs/32333137800), and [release run 32333672485](https://github.com/blisspixel/viewr/actions/runs/32333672485) on commit `1a1eec1`. Multi-page TIFF and ICO expose bounded identifiable navigation without auto-play. The format table distinguishes decode, animation, page, metadata, and color. Camera RAW is explicitly deferred from 1.0. |
-| Integrated product quality | Shipped through v0.8.0; hardware matrix open | The representative-hardware acceptance evidence was not collected for the published tags. The matrix and candidate-artifact contract remain in [PRODUCT-QUALITY.md](PRODUCT-QUALITY.md). Three platform records, eight performance reports, and an accepted validator result are still needed to claim that evidence. This claim does not gate preview development. |
+| Integrated product quality | Shipped through v0.8.1; hardware matrix open | The representative-hardware acceptance evidence was not collected for the published tags. The matrix and candidate-artifact contract remain in [PRODUCT-QUALITY.md](PRODUCT-QUALITY.md). Three platform records, eight performance reports, and an accepted validator result are still needed to claim that evidence. This claim does not gate preview development. |
 | Human accessibility evidence | Automated coverage shipped; manual acceptance open | Automated semantics, contrast, and Windows UI Automation checks cover the preview. Narrator, VoiceOver, and Orca records need a new exact candidate before claiming native assistive-technology acceptance. Their absence does not gate preview publication. |
 | Release readiness | Shipped in v0.8.0; manual rows open | [v0.8.0](https://github.com/blisspixel/viewr/releases/tag/v0.8.0) published twelve checksummed, attested immutable assets verified locally and in `release.yml` via `scripts/release_artifact.py verify-published`. Linux, Windows, and macOS Apple Silicon CI jobs exercise install, update from v0.7.4, `viewr doctor`, reinstall, explicit rollback, and uninstall while preserving preferences and leaving default associations untouched. Linux CI also checks desktop-ID migration and disposable XDG opt-in PNG/JPEG associations, and Windows CI checks isolated PATH and Start menu shortcut lifecycle. Application-bundle install, interactive Windows/macOS association acceptance, original-M1, representative-hardware, and screen-reader rows remain explicitly open. |
 | Native platform trust | Deferred to v0.9 | Authenticode, Developer ID + notarization, normal Linux package proof. |
@@ -367,7 +368,7 @@ hard links stay read-only.
 Why later: accessible implementation remains a baseline throughout development,
 but artifact-bound human evidence and publisher authentication should be gathered
 against a stable product candidate. The current unsigned attested preview is
-v0.7.11; v0.1.0 remains the first immutable preview. Reliability, fidelity,
+v0.8.1; v0.1.0 remains the first immutable preview. Reliability, fidelity,
 coherence, and formats are complete. Integrated product quality is released as
 code but still owes its representative-hardware evidence.
 
@@ -699,7 +700,7 @@ broad feature category. They prove and refine the accumulated viewer.
   identifiers and `scripts/product_quality_evidence.py` reject incomplete,
   placeholder, mixed-provenance, or failing gate records. The hardware rows and
   eight performance reports remain unrecorded and must use one fresh exact-head
-  candidate set from the current release line. v0.6.0 through v0.7.11 were
+  candidate set from the current release line. v0.6.0 through v0.8.1 were
   tagged and published before this box could be checked, so the
   shipped archives carry no representative-hardware evidence and the release
   notes say so.
@@ -806,8 +807,9 @@ approved behavior and safety contract is in `docs/RATINGS.md`.
   surfaces, numeric shortcuts, persistent active-filter status, filtered-empty
   state, and native accessibility coverage.
 - [x] Keep the existing 85 percent logic-coverage floor and 50,000-file memory,
-  startup, navigation, and idle budgets green. The earlier GUI probe did not
-  exercise rating discovery; that measurement is carried into v0.8.
+  startup, navigation, and idle budgets green. Six optimized Windows 50,000-file
+  rating-discovery runs passed on 2026-12-07 (see [PERFORMANCE.md](PERFORMANCE.md));
+  cross-platform representative-hardware rating runs remain carried into v0.9.
 
 Definition of done: ratings survive restart and ordinary rename, other compliant
 software sees the same value, filters govern every navigation surface, unsupported

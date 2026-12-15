@@ -1223,6 +1223,7 @@ impl DecodedImage {
             .read(std::io::Cursor::new(codestream))
             .map_err(|e| Error::Decode(format!("failed to init JXL decoder: {e}")))?;
         validate_dimensions(image.width(), image.height())?;
+        validate_jxl_loaded_frames(&image)?;
         if image.pixel_format().has_black()
             || (image.pixel_format().is_grayscale()
                 && (image.image_header().metadata.xyb_encoded
@@ -1949,14 +1950,30 @@ fn enforce_webp_icc_limit(reader: &mut (impl Read + Seek)) -> Result<(), Error> 
         let position = reader
             .stream_position()
             .map_err(|error| Error::Decode(format!("could not inspect WebP metadata: {error}")))?;
+        let Some(end) = position.checked_add(length) else {
+            return Err(Error::Decode("WebP chunk length overflowed".into()));
+        };
         let Some(next) = position.checked_add(padded) else {
             return Err(Error::Decode("WebP chunk length overflowed".into()));
         };
-        if next > file_len {
-            return Ok(());
-        }
         if kind == b"ANMF" {
+            if end > file_len {
+                return Err(Error::Decode("WebP animation frame is truncated".into()));
+            }
             validate_webp_anmf_chunk(reader, length)?;
+            if next > file_len {
+                return Ok(());
+            }
+            // `image-webp` advances `next_frame_start` by `anmf_size + 8` without
+            // rounding odd lengths to even, so an odd-length non-final ANMF chunk
+            // would desynchronize later frames from this preflight.
+            if length % 2 != 0 && next < file_len {
+                return Err(Error::Decode(
+                    "WebP animation frame length must be even before following chunks".into(),
+                ));
+            }
+        } else if next > file_len {
+            return Ok(());
         }
         reader
             .seek(std::io::SeekFrom::Start(next))
@@ -1972,12 +1989,12 @@ fn enforce_webp_icc_limit(reader: &mut (impl Read + Seek)) -> Result<(), Error> 
 /// the `ANMF` header dimensions, which can panic on out-of-bounds indexing.
 fn validate_webp_anmf_chunk(reader: &mut (impl Read + Seek), anmf_len: u64) -> Result<(), Error> {
     if anmf_len < 24 {
-        return Ok(());
+        return Err(Error::Decode("WebP animation frame is truncated".into()));
     }
     let mut frame_header = [0_u8; 16];
-    if reader.read_exact(&mut frame_header).is_err() {
-        return Ok(());
-    }
+    reader
+        .read_exact(&mut frame_header)
+        .map_err(|_| Error::Decode("WebP animation frame header is truncated".into()))?;
     let frame_width =
         u32::from_le_bytes([frame_header[6], frame_header[7], frame_header[8], 0]) + 1;
     let frame_height =
@@ -1986,9 +2003,9 @@ fn validate_webp_anmf_chunk(reader: &mut (impl Read + Seek), anmf_len: u64) -> R
 
     let remaining = anmf_len - 16;
     let mut sub_header = [0_u8; 8];
-    if reader.read_exact(&mut sub_header).is_err() {
-        return Ok(());
-    }
+    reader
+        .read_exact(&mut sub_header)
+        .map_err(|_| Error::Decode("WebP animation frame sub-chunk header is truncated".into()))?;
     let sub_kind = [sub_header[0], sub_header[1], sub_header[2], sub_header[3]];
     let sub_len = u64::from(u32::from_le_bytes([
         sub_header[4],
@@ -2002,7 +2019,9 @@ fn validate_webp_anmf_chunk(reader: &mut (impl Read + Seek), anmf_len: u64) -> R
         ));
     };
     if sub_len.saturating_add(8) > remaining {
-        return Ok(());
+        return Err(Error::Decode(
+            "WebP animation frame sub-chunk exceeds frame length".into(),
+        ));
     }
 
     match &sub_kind {
@@ -2010,18 +2029,20 @@ fn validate_webp_anmf_chunk(reader: &mut (impl Read + Seek), anmf_len: u64) -> R
         b"VP8L" => validate_webp_vp8l_dimensions(reader, sub_len, frame_width, frame_height),
         b"ALPH" => {
             if sub_padded.saturating_add(16) > remaining {
-                return Ok(());
+                return Err(Error::Decode(
+                    "WebP animation alpha chunk is missing its VP8 frame".into(),
+                ));
             }
             let Ok(skip) = i64::try_from(sub_padded) else {
                 return Err(Error::Decode("WebP alpha chunk length overflowed".into()));
             };
-            if reader.seek(SeekFrom::Current(skip)).is_err() {
-                return Ok(());
-            }
+            reader
+                .seek(SeekFrom::Current(skip))
+                .map_err(|_| Error::Decode("WebP animation alpha chunk is truncated".into()))?;
             let mut next_header = [0_u8; 8];
-            if reader.read_exact(&mut next_header).is_err() {
-                return Ok(());
-            }
+            reader
+                .read_exact(&mut next_header)
+                .map_err(|_| Error::Decode("WebP animation VP8 header is truncated".into()))?;
             let next_kind = [
                 next_header[0],
                 next_header[1],
@@ -2039,9 +2060,16 @@ fn validate_webp_anmf_chunk(reader: &mut (impl Read + Seek), anmf_len: u64) -> R
                     "WebP animation alpha chunk must be followed by a VP8 frame".into(),
                 ));
             }
+            if sub_padded.saturating_add(16).saturating_add(next_len) > remaining {
+                return Err(Error::Decode(
+                    "WebP animation VP8 frame exceeds ANMF length".into(),
+                ));
+            }
             validate_webp_vp8_dimensions(reader, next_len, frame_width, frame_height)
         }
-        _ => Ok(()),
+        _ => Err(Error::Decode(
+            "WebP animation frame payload chunk is invalid".into(),
+        )),
     }
 }
 
@@ -2052,20 +2080,25 @@ fn validate_webp_vp8_dimensions(
     expected_height: u32,
 ) -> Result<(), Error> {
     if chunk_len < 10 {
-        return Ok(());
+        return Err(Error::Decode(
+            "WebP animation VP8 frame is truncated".into(),
+        ));
     }
     let mut hdr = [0_u8; 10];
-    if reader.read_exact(&mut hdr).is_err() {
-        return Ok(());
+    reader
+        .read_exact(&mut hdr)
+        .map_err(|_| Error::Decode("WebP animation VP8 frame is truncated".into()))?;
+    if (hdr[0] & 1) != 0 || hdr[3..6] != [0x9d, 0x01, 0x2a] {
+        return Err(Error::Decode(
+            "WebP animation VP8 frame header is invalid".into(),
+        ));
     }
-    if (hdr[0] & 1) == 0 && hdr[3..6] == [0x9d, 0x01, 0x2a] {
-        let width = u32::from(u16::from_le_bytes([hdr[6], hdr[7]]) & 0x3fff);
-        let height = u32::from(u16::from_le_bytes([hdr[8], hdr[9]]) & 0x3fff);
-        if width != expected_width || height != expected_height {
-            return Err(Error::Decode(
-                "WebP animation frame dimensions do not match VP8 bitstream".into(),
-            ));
-        }
+    let width = u32::from(u16::from_le_bytes([hdr[6], hdr[7]]) & 0x3fff);
+    let height = u32::from(u16::from_le_bytes([hdr[8], hdr[9]]) & 0x3fff);
+    if width != expected_width || height != expected_height {
+        return Err(Error::Decode(
+            "WebP animation frame dimensions do not match VP8 bitstream".into(),
+        ));
     }
     Ok(())
 }
@@ -2077,21 +2110,26 @@ fn validate_webp_vp8l_dimensions(
     expected_height: u32,
 ) -> Result<(), Error> {
     if chunk_len < 5 {
-        return Ok(());
+        return Err(Error::Decode(
+            "WebP animation VP8L frame is truncated".into(),
+        ));
     }
     let mut hdr = [0_u8; 5];
-    if reader.read_exact(&mut hdr).is_err() {
-        return Ok(());
+    reader
+        .read_exact(&mut hdr)
+        .map_err(|_| Error::Decode("WebP animation VP8L frame is truncated".into()))?;
+    if hdr[0] != 0x2f {
+        return Err(Error::Decode(
+            "WebP animation VP8L frame header is invalid".into(),
+        ));
     }
-    if hdr[0] == 0x2f {
-        let bits = u32::from_le_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]);
-        let width = (bits & 0x3fff) + 1;
-        let height = ((bits >> 14) & 0x3fff) + 1;
-        if width != expected_width || height != expected_height {
-            return Err(Error::Decode(
-                "WebP animation frame dimensions do not match VP8L bitstream".into(),
-            ));
-        }
+    let bits = u32::from_le_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]);
+    let width = (bits & 0x3fff) + 1;
+    let height = ((bits >> 14) & 0x3fff) + 1;
+    if width != expected_width || height != expected_height {
+        return Err(Error::Decode(
+            "WebP animation frame dimensions do not match VP8L bitstream".into(),
+        ));
     }
     Ok(())
 }
@@ -2131,12 +2169,41 @@ fn validate_dimensions(width: u32, height: u32) -> Result<usize, Error> {
 }
 
 const MAX_JXL_CONTAINER_BOXES: usize = 1024;
+const MAX_JXL_FRAMES: usize = 1024;
+// `jxl-frame`'s `Splines::parse` pre-allocates `Vec<QuantSpline>::with_capacity`
+// up to `min(1 << 24, num_pixels / 4)` without consulting `AllocTracker`.
+// Capping frames with splines to 65,536 pixels bounds that untracked allocation
+// to ~9 MiB instead of multi-gigabyte OOM aborts.
+const MAX_JXL_SPLINE_FRAME_PIXELS: u64 = 65_536;
 const OPENEXR_MAGIC: [u8; 4] = [0x76, 0x2f, 0x31, 0x01];
 const MAX_EXR_HEADER_BYTES: usize = 4 * 1024 * 1024;
 const MAX_EXR_PARTS: usize = 64;
 const MAX_EXR_ATTRIBUTES_PER_PART: usize = 512;
 const MAX_EXR_CHANNELS: usize = 64;
 const MAX_EXR_CHUNKS: u64 = 262_144;
+
+fn validate_jxl_loaded_frames(image: &jxl_oxide::JxlImage) -> Result<(), Error> {
+    let loaded_frames = image.num_loaded_frames();
+    if loaded_frames > MAX_JXL_FRAMES {
+        return Err(Error::Decode(
+            "JXL frame count exceeds safety limits".into(),
+        ));
+    }
+    for index in 0..loaded_frames {
+        let Some(frame) = image.frame(index) else {
+            continue;
+        };
+        let header = frame.header();
+        validate_dimensions(header.width, header.height)?;
+        let frame_pixels = u64::from(header.width).saturating_mul(u64::from(header.height));
+        if header.flags.splines() && frame_pixels > MAX_JXL_SPLINE_FRAME_PIXELS {
+            return Err(Error::Decode(
+                "JXL splines on large frames exceed safety limits".into(),
+            ));
+        }
+    }
+    Ok(())
+}
 
 fn read_bounded_jxl_bytes(reader: impl Read) -> Result<Vec<u8>, Error> {
     let limit = viewr_protocol::MAX_ENCODED_INPUT_BYTES;
@@ -2772,15 +2839,27 @@ fn validate_hdr_header(reader: &mut impl Read) -> Result<(), Error> {
     let hit_cap = buf.len() > MAX_TEXT_HEADER_BYTES;
 
     let mut pos = 0_usize;
+    // Skip the signature line (`#?RADIANCE` / `#?RGBE`) just like
+    // `image::codecs::hdr::HdrDecoder` before scanning for the empty terminator
+    // line. `HdrDecoder::read_line_u8` splits strictly on `\n` without stripping
+    // `\r`, so `\r\n` is NOT treated as the blank line.
+    if buf.starts_with(b"#?") {
+        let Some(first_nl) = buf.iter().position(|&b| b == b'\n') else {
+            if hit_cap {
+                return Err(Error::Decode("HDR header exceeds safety limit".into()));
+            }
+            return Ok(());
+        };
+        pos = first_nl + 1;
+    }
     let mut saw_blank_line = false;
     while pos < buf.len() {
         let Some(rel_nl) = buf[pos..].iter().position(|&b| b == b'\n') else {
             break;
         };
         let line = &buf[pos..pos + rel_nl];
-        let trimmed = line.strip_suffix(b"\r").unwrap_or(line);
         pos += rel_nl + 1;
-        if trimmed.is_empty() {
+        if line.is_empty() {
             saw_blank_line = true;
             break;
         }
@@ -2802,7 +2881,7 @@ fn validate_hdr_header(reader: &mut impl Read) -> Result<(), Error> {
     let Ok(res_str) = std::str::from_utf8(res_line) else {
         return Ok(());
     };
-    let parts: Vec<&str> = res_str.split_ascii_whitespace().collect();
+    let parts: Vec<&str> = res_str.split_whitespace().collect();
     if parts.len() == 4 {
         let parse_dim = |text: &str| -> Result<u32, Error> {
             let value = text
@@ -5308,6 +5387,13 @@ mod tests {
         let err = super::validate_hdr_header(&mut Cursor::new(huge_hdr_header)).unwrap_err();
         assert!(err.to_string().contains("HDR header"), "{err}");
 
+        // `\r\n` is NOT treated as the blank header terminator by `image`'s
+        // HdrDecoder, so a `\r\n` followed by an oversized header must be caught.
+        let mut crlf_bypass = b"#?RADIANCE\n\r\n".to_vec();
+        crlf_bypass.resize(super::MAX_TEXT_HEADER_BYTES + 128, b'b');
+        let err = super::validate_hdr_header(&mut Cursor::new(crlf_bypass)).unwrap_err();
+        assert!(err.to_string().contains("HDR header"), "{err}");
+
         let huge_hdr_dims = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 99999 +X 99999\n";
         assert!(super::validate_hdr_header(&mut Cursor::new(&huge_hdr_dims[..])).is_err());
 
@@ -5323,5 +5409,72 @@ mod tests {
         huge_ppm_comment.resize(super::MAX_TEXT_HEADER_BYTES + 128, b'c');
         let err = super::validate_pnm_header(&mut Cursor::new(huge_ppm_comment)).unwrap_err();
         assert!(err.to_string().contains("PNM header"), "{err}");
+    }
+
+    #[test]
+    fn webp_anmf_preflight_blocks_unpadded_final_and_odd_multiframe_bypasses() {
+        let build_anmf_alph_non_vp8 = |anmf_len: u32, payload_len: usize| {
+            let mut webp = Vec::new();
+            webp.extend_from_slice(b"RIFF");
+            webp.extend_from_slice(&0_u32.to_le_bytes());
+            webp.extend_from_slice(b"WEBP");
+            webp.extend_from_slice(b"ANMF");
+            webp.extend_from_slice(&anmf_len.to_le_bytes());
+            // 16-byte ANMF header: 4x4 frame.
+            let mut hdr = [0_u8; 16];
+            hdr[6..9].copy_from_slice(&[3, 0, 0]);
+            hdr[9..12].copy_from_slice(&[3, 0, 0]);
+            webp.extend_from_slice(&hdr);
+            // ALPH sub-chunk (2 bytes) + invalid VP8L follower (9 bytes) -> odd total 16 + 10 + 17 = 43.
+            webp.extend_from_slice(b"ALPH");
+            webp.extend_from_slice(&2_u32.to_le_bytes());
+            webp.extend_from_slice(&[0, 0]);
+            webp.extend_from_slice(b"VP8L");
+            let rem = payload_len.saturating_sub(16 + 10 + 8);
+            webp.extend_from_slice(&(rem as u32).to_le_bytes());
+            webp.extend(std::iter::repeat_n(0_u8, rem));
+            let riff_len = (webp.len() - 8) as u32;
+            webp[4..8].copy_from_slice(&riff_len.to_le_bytes());
+            webp
+        };
+
+        // Bypass A: final odd-length ANMF with NO trailing pad byte (`next > file_len`
+        // while `end == file_len`) must still validate and reject `ALPH + VP8L`.
+        let unpadded_odd_final = build_anmf_alph_non_vp8(43, 43);
+        let err = super::enforce_webp_icc_limit(&mut Cursor::new(unpadded_odd_final)).unwrap_err();
+        assert!(err.to_string().contains("VP8 frame"), "{err}");
+
+        // Bypass B: odd-length ANMF followed by another chunk must be rejected
+        // because `image-webp` does not round odd ANMF lengths when stepping frames.
+        let mut odd_multiframe = Vec::new();
+        odd_multiframe.extend_from_slice(b"RIFF");
+        odd_multiframe.extend_from_slice(&0_u32.to_le_bytes());
+        odd_multiframe.extend_from_slice(b"WEBP");
+        odd_multiframe.extend_from_slice(b"ANMF");
+        odd_multiframe.extend_from_slice(&35_u32.to_le_bytes()); // odd length
+        let mut hdr = [0_u8; 16];
+        hdr[6..9].copy_from_slice(&[1, 0, 0]); // 2x2
+        hdr[9..12].copy_from_slice(&[1, 0, 0]);
+        odd_multiframe.extend_from_slice(&hdr);
+        odd_multiframe.extend_from_slice(b"VP8 ");
+        odd_multiframe.extend_from_slice(&11_u32.to_le_bytes());
+        let mut vp8 = [0_u8; 11];
+        vp8[3..6].copy_from_slice(&[0x9d, 0x01, 0x2a]);
+        vp8[6..8].copy_from_slice(&2_u16.to_le_bytes());
+        vp8[8..10].copy_from_slice(&2_u16.to_le_bytes());
+        odd_multiframe.extend_from_slice(&vp8);
+        odd_multiframe.push(0); // trailing pad byte followed by another chunk
+        odd_multiframe.extend_from_slice(b"ANMF");
+        odd_multiframe.extend_from_slice(&24_u32.to_le_bytes());
+        odd_multiframe.extend_from_slice(&[0_u8; 24]);
+        let riff_len = (odd_multiframe.len() - 8) as u32;
+        odd_multiframe[4..8].copy_from_slice(&riff_len.to_le_bytes());
+        let err = super::enforce_webp_icc_limit(&mut Cursor::new(odd_multiframe)).unwrap_err();
+        assert!(err.to_string().contains("even"), "{err}");
+
+        // Truncated ANMF chunk (declared length exceeds EOF) must fail closed.
+        let truncated = build_anmf_alph_non_vp8(200, 44);
+        let err = super::enforce_webp_icc_limit(&mut Cursor::new(truncated)).unwrap_err();
+        assert!(err.to_string().contains("truncated"), "{err}");
     }
 }

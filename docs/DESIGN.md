@@ -139,9 +139,11 @@ disappears. This spec is the converged result of two rounds of design critique
   XMP write path, `Delete`/`Shift+Delete`/`U` trash, permanently delete, and
   undo, `Space` or `Ctrl/Cmd+0` fits, `Ctrl/Cmd+1` shows 100%, double-click
   toggles Fit/100%, `+`/`-`/wheel and drag zoom and pan both panes together,
-  `Enter` opens the focused photo, and `Escape` returns to the previous view
-  (single photo or collage). Edit tools (Crop and Spot Heal) are refused with a
-  status notice while compare is active.
+  `Enter` opens the focused photo, and `Escape` (or `Shift+C`) returns to the
+  previous view (single photo or collage). If removals leave fewer than two
+  matching photos, compare exits cleanly to the surviving photo (or back to
+  collage when entered from collage). Edit tools (Crop and Spot Heal) are
+  refused with a status notice while compare is active.
 - Image Information: an optional 304px panel contains file facts and the explicit
   export-privacy checkbox. Its Source Privacy section reports bounded EXIF tag and
   risk-category presence without displaying raw sensitive values, and states that
@@ -665,9 +667,8 @@ generative fill, and an unbounded Poisson solve are outside this focused tool.
 
 - Help > Keyboard Shortcuts, `?`, and F1 open a centered modal with the same
   shortcut catalog as About. It blocks background input. Close, a backdrop
-  click, Escape, or another key dismisses it and returns focus to the photo.
-  Holding the key that opened the list does not dismiss it.
-  Crop, Spot Heal, and a text field keep those keys. Opening the list does
+  click, or Escape dismisses it and returns focus to the photo.
+  Crop, Spot Heal, and a text field keep `?`. Opening the list does
   not cancel a decode or a neighbor prefetch.
 - Help > About viewr opens a centered modal that blocks background input and
   closes with its Close button, backdrop click, or Escape. On a short window the

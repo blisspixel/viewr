@@ -145,14 +145,12 @@ mutation testing.
   action path, not only inspect an in-process semantic tree. Windows CI runs the
   dependency-free UI Automation smoke script. Manual Narrator, VoiceOver, and
   Orca acceptance remains a distinct release gate in `docs/ACCESSIBILITY.md`.
-- Property tests (`proptest`) on the pure logic: transform math, natural-sort
-  ordering, index preservation after delete, cache eviction.
-- Golden-file/snapshot tests (`insta`) for decode output on a corpus of known-good
-  images across every supported format, so a decoder regression is caught
-  immediately.
-- Mutation testing (`cargo-mutants`) run regularly. It changes the code and checks
-  that a test fails; surviving mutants reveal tests that cover a line without
-  actually asserting its behavior. This is how we keep the 85 percent honest.
+- Deterministic corpus and round-trip decode tests (`tests/corpus.rs` and
+  format unit suites) on synthetic known-good and adversarial images across
+  every supported format, so a decoder regression is caught immediately.
+- Optional deeper verification techniques (property testing, snapshot testing,
+  or mutation testing) remain supplementary developer checks rather than
+  always-on dependencies of the trusted build.
 
 ## The untrusted-input path gets extra rigor
 
@@ -207,15 +205,14 @@ higher standard than the rest of the app.
   and verified release archives include that inventory with LICENSE and NOTICE.
 - The privacy invariant is layered and deterministic. `cargo-deny` rejects HTTP,
   TLS, websocket, QUIC, and remote-service clients, and permits Linux's generic
-  D-Bus implementation only behind AccessKit/AT-SPI and the reviewed OpenURI
-  Open With chooser. Linux startup accepts only
+  D-Bus implementation only behind AccessKit/AT-SPI and the reviewed desktop-portal
+  OpenURI Open With chooser and read-only Settings calls. Linux startup accepts only
   Unix D-Bus environment transports. Every command except `viewr update`
   installs `no_new_privs`, denies non-Unix socket creation and io_uring before
   application threads, covers x32 syscall aliases on x86-64, verifies `EPERM`,
-  and fails closed. `viewr update` skips that socket deny so a user-run check
-  can spawn the system HTTPS tool. It is source after the v0.7.11 tag and is
-  not in the published archives. Package profiles add an independent
-  whole-application boundary.
+  and fails closed. `viewr update` skips that socket deny only when the user
+  explicitly runs that command so it can spawn the system HTTPS tool.
+  Package profiles add an independent whole-application boundary.
   Together these controls check that ordinary use cannot phone home, and they
   name the one user-run command that can.
 - Every new dependency is a deliberate decision. Fewer, well-chosen crates over
@@ -268,7 +265,9 @@ rules keep it honest.
 
 ## Releases
 
-- Semantic versioning, with `cargo-semver-checks` guarding public API changes.
+- Semantic versioning; the workspace binary crates are not published to crates.io,
+  so breaking CLI or protocol changes are guarded directly by unit, integration,
+  and documentation contract tests.
 - Release builds use the exact compiler in `rust-toolchain.toml`, the committed
   lockfile, and `--locked`. The two required executables are target-validated and
   assembled into a deterministic stored ZIP with normalized documentation,

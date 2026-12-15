@@ -405,10 +405,17 @@ impl RenderContext {
     }
 }
 
+const MAX_LOADED_FRAMES: usize = 1024;
+
 impl RenderContext {
     pub fn load_frame_header(&mut self, bitstream: &mut Bitstream) -> Result<&mut IndexedFrame> {
         if self.loading_frame.is_some() && !self.try_finalize_current_frame() {
             panic!("another frame is still loading");
+        }
+        if self.frames.len() >= MAX_LOADED_FRAMES {
+            return Err(
+                jxl_bitstream::Error::ValidationFailed("frame count exceeds safety limit").into(),
+            );
         }
 
         let image_header = &self.image_header;

@@ -2,9 +2,13 @@
 
 ## Application startup policy
 
-`crates/viewr/src/privacy.rs` applies the shared
-`viewr_seccomp::apply_application_internet_policy` before logging, worker setup,
-GUI initialization, or application threads. The policy:
+`crates/viewr/src/privacy.rs` runs at the earliest startup boundary before
+logging, worker setup, GUI initialization, or application threads. Every command
+except user-run `viewr update` (`StartupNetworkPolicy::DenyInternet`) applies
+the shared `viewr_seccomp::apply_application_internet_policy`. `viewr update`
+(`StartupNetworkPolicy::AllowExplicitUpdate`) still enforces step 1 (Unix-only
+D-Bus transports) while skipping the Internet-socket deny so the system HTTPS
+tool can run when the user explicitly invokes that command. The full policy:
 
 1. requires every configured `DBUS_SESSION_BUS_ADDRESS` and `AT_SPI_BUS_ADDRESS`
    entry to use a `unix:` transport;

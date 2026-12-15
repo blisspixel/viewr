@@ -75,9 +75,9 @@ pipeline instead of inheriting one.
   default-feature-disabled `accesskit_winit` adapter delivers them to native
   assistive technology on all three targets. On Linux, cargo-deny confines the
   generic D-Bus implementation to the AccessKit/AT-SPI path and viewr's reviewed
-  OpenURI Open With chooser, environment validation
-  accepts only Unix transports, and startup seccomp denies Internet socket creation
-  before the adapter or application threads begin.
+  desktop-portal OpenURI Open With chooser and read-only Settings calls,
+  environment validation accepts only Unix transports, and startup seccomp
+  denies Internet socket creation before the adapter or application threads begin.
 
 This yields the smallest, most auditable dependency tree, which directly serves the
 trust and privacy goals, and total control over the details that separate
@@ -165,8 +165,9 @@ the bounded animation sequence without auto-play.
 loop, for System and native decoration. View > Appearance also offers explicit
 Light, Dark, and Console choices. Each resolved mode supplies complete tokens for
 the GPU canvas, standard widgets, custom-painted controls, focus, overlays, and
-text. Console switches interface type to monospace. Black, neutral gray, and white
-remain independent image-inspection background overrides.
+text. Console switches interface type to monospace. Black, neutral gray, white,
+and checkerboard remain independent session-only image-inspection background
+overrides.
 
 The explicit choice is persisted as one validated lower-case word in the platform
 configuration directory. Reads are capped at 32 bytes. Saves sync a complete
@@ -190,15 +191,14 @@ users who explicitly want it.
 ## Decision 7: Security posture: sandboxed, no network
 
 - **No remote-service client is linked.** The application implements no HTTP,
-  TLS, or telemetry crate. In source after the v0.7.11 tag, `viewr update`
-  spawns the system HTTPS tool only when the user runs that command. That
-  command is not in the published v0.7.11 archives, and it skips the
-  Internet-socket deny so the system tool can run. Every other command is
-  protected by a verified Internet-socket deny policy before threads start.
+  TLS, or telemetry crate. `viewr update` spawns the system HTTPS tool only when
+  the user explicitly runs that command, skipping the Internet-socket deny for
+  that invocation. Every other command is protected by a verified Internet-socket
+  deny policy before threads start.
   Linux local accessibility IPC uses the generic D-Bus code supplied upstream,
-  restricted to the AccessKit dependency path and the reviewed OpenURI Open
-  With chooser. This layered invariant is enforced in CI and at runtime
-  (see `PRIVACY.md`).
+  restricted to the AccessKit dependency path and the reviewed desktop-portal
+  OpenURI Open With chooser and read-only Settings calls. This layered invariant
+  is enforced in CI and at runtime (see `PRIVACY.md`).
   Photos stored on local network storage (NAS, SMB, CIFS, NFS) are accessed
   as standard operating-system filesystem paths; no userland network client or
   remote protocol stack exists in viewr.
@@ -284,11 +284,11 @@ meets the isolated-worker bar.
 | Decode JPEG XL | `jxl-oxide` | pure-Rust; reviewed local `jxl-color` and `jxl-render` patches enforce the 10 MiB ICC initialization ceiling and reject a malformed unused LF-frame level without panicking |
 | Input ICC conversion | `moxcms` | bounded pure-Rust RGB profile transform into the current sRGB path; stays 0.8.1 because image and jxl-oxide require that line |
 | Trash / recycle | `trash` | recoverable deletes |
-| OS theme | `winit` window theme | default image background only; no extra dependency |
+| OS theme | `winit` window theme | resolves System appearance and native decoration; no extra dependency |
 | File dialogs | `rfd` | native open, folder, save, and warning dialogs; OS-managed recent-item history is documented as a platform boundary |
 | EXIF retain (opt-in) | `little_exif` | Save As strips by default; retain is session-only |
 | Spot heal | no additional crate | pure-Rust bounded patch matching and in-memory undo |
-| Error handling | `thiserror` / `anyhow` | app-level ergonomics |
+| Error handling | `thiserror` | typed application errors (`anyhow` is dev/example-only, not a runtime dependency) |
 | App icon | `winres` | embeds custom SVG/ICO app icons |
 
 The dependency list is treated as a liability, not an asset: every crate added is

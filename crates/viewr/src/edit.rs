@@ -9,7 +9,7 @@ use std::io::{BufWriter, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use image::{ColorType, ImageFormat};
+use image::{ColorType, ExtendedColorType, ImageEncoder as _, ImageFormat};
 use little_exif::exif_tag::ExifTag;
 use little_exif::filetype::FileExtension;
 use little_exif::metadata::Metadata;
@@ -608,9 +608,18 @@ fn save_to_destination(
     } else {
         MetadataDisposition::Stripped
     };
-    encode_pixels_only(image, temporary.as_file_mut(), dest, format, expected_len)?;
-    if let Some(metadata) = retained_metadata.as_mut() {
-        write_metadata_to_open_file(metadata, temporary.as_file_mut(), format)?;
+    if format == ImageFormat::WebP {
+        encode_webp_with_optional_exif(
+            image,
+            temporary.as_file_mut(),
+            dest,
+            retained_metadata.as_ref(),
+        )?;
+    } else {
+        encode_pixels_only(image, temporary.as_file_mut(), dest, format, expected_len)?;
+        if let Some(metadata) = retained_metadata.as_mut() {
+            write_metadata_to_open_file(metadata, temporary.as_file_mut(), format)?;
+        }
     }
     commit_temporary(destination, temporary)?;
     Ok(metadata_disposition)
@@ -784,6 +793,69 @@ fn linear_to_srgb_u8(linear: f32) -> u8 {
     }
 }
 
+/// Encode RGBA pixels directly to WebP using `image-webp`'s native VP8X/EXIF
+/// container writer so non-square dimensions and alpha flags stay valid.
+fn encode_webp_with_optional_exif(
+    image: &DecodedImage,
+    writer: &mut (impl Write + Seek),
+    output_path: &Path,
+    metadata: Option<&Metadata>,
+) -> Result<(), Error> {
+    let name = output_path
+        .file_name()
+        .map_or_else(|| "output".into(), |s| s.to_string_lossy().into_owned());
+    let encode = |e: image::ImageError| Error::Encode(format!("{name}: {e}"));
+    let mut writer = BufWriter::new(writer);
+    let mut encoder = image::codecs::webp::WebPEncoder::new_lossless(&mut writer);
+    if let Some(metadata) = metadata {
+        let exif = webp_exif_chunk_payload(metadata)?;
+        encoder
+            .set_exif_metadata(exif)
+            .map_err(|_| Error::Encode("could not attach EXIF metadata to WebP output".into()))?;
+    }
+    encoder
+        .write_image(
+            &image.rgba,
+            image.width,
+            image.height,
+            ExtendedColorType::Rgba8,
+        )
+        .map_err(encode)?;
+    writer
+        .flush()
+        .map_err(|_| Error::Encode("could not flush the temporary output".into()))
+}
+
+fn webp_exif_chunk_payload(metadata: &Metadata) -> Result<Vec<u8>, Error> {
+    let chunk = metadata
+        .as_u8_vec(FileExtension::WEBP)
+        .map_err(|_| Error::Encode("could not encode EXIF metadata for WebP".into()))?;
+    let header = chunk
+        .get(..8)
+        .ok_or_else(|| Error::Encode("encoded WebP EXIF chunk is truncated".into()))?;
+    if &header[..4] != b"EXIF" {
+        return Err(Error::Encode(
+            "encoded WebP EXIF chunk has an unexpected header".into(),
+        ));
+    }
+    let payload_len = usize::try_from(u32::from_le_bytes([
+        header[4], header[5], header[6], header[7],
+    ]))
+    .map_err(|_| Error::Encode("encoded WebP EXIF chunk length overflowed".into()))?;
+    let end = 8_usize
+        .checked_add(payload_len)
+        .ok_or_else(|| Error::Encode("encoded WebP EXIF chunk length overflowed".into()))?;
+    let payload = chunk
+        .get(8..end)
+        .ok_or_else(|| Error::Encode("encoded WebP EXIF chunk payload is truncated".into()))?;
+    if payload.is_empty() {
+        return Err(Error::Encode(
+            "encoded WebP EXIF chunk payload is empty".into(),
+        ));
+    }
+    Ok(payload.to_vec())
+}
+
 fn write_metadata_to_open_file(
     metadata: &Metadata,
     file: &mut std::fs::File,
@@ -794,7 +866,6 @@ fn write_metadata_to_open_file(
         ImageFormat::Png => FileExtension::PNG {
             as_zTXt_chunk: true,
         },
-        ImageFormat::WebP => FileExtension::WEBP,
         _ => {
             return Err(Error::Encode("destination format cannot carry EXIF".into()));
         }
@@ -1832,6 +1903,44 @@ mod tests {
                 pixel.0
             );
         }
+    }
+
+    #[test]
+    fn retain_exif_webp_export_preserves_non_square_dimensions_alpha_and_exif() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_jpg = dir.path().join("source.jpg");
+        let dst_webp = dir.path().join("export.webp");
+        let (width, height) = (24_u32, 11_u32);
+        let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                let alpha = if x < 12 { 128 } else { 255 };
+                rgba.extend_from_slice(&[(x * 9) as u8, (y * 20) as u8, 200, alpha]);
+            }
+        }
+        let image = DecodedImage {
+            rgba: rgba.clone(),
+            width,
+            height,
+            color_profile: crate::decode::ColorProfileStatus::AssumedSrgb,
+            working_color: WorkingColorEncoding::SRGB_RGBA8,
+            decode_proof: None,
+        };
+        encode_and_stamp_description(&image, &src_jpg, "webp-retain-exif-check");
+
+        let disposition = save_with_options(
+            &image,
+            &dst_webp,
+            Some(&src_jpg),
+            SaveOptions::retain_exif(),
+        )
+        .unwrap();
+        assert_eq!(disposition, MetadataDisposition::Retained);
+
+        let round_tripped = DecodedImage::load(&dst_webp).unwrap();
+        assert_eq!((round_tripped.width, round_tripped.height), (width, height));
+        assert_eq!(round_tripped.rgba, rgba);
+        assert!(file_has_description(&dst_webp, "webp-retain-exif-check"));
     }
 
     fn encode_and_stamp_description(img: &DecodedImage, path: &Path, text: &str) {

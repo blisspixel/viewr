@@ -503,6 +503,49 @@ pub(crate) fn run_documented_installer(windows_command: &str, unix_command: &str
         .is_ok_and(|status| status.success())
 }
 
+/// Harden the Unix installer pipeline when executed by `viewr update`.
+///
+/// Putting `-q` first disables `~/.curlrc` so a local config file cannot inject
+/// unexpected curl options; explicit HTTPS-only protocol, TLS 1.2+, timeouts,
+/// and redirect bounds prevent plaintext downgrades and hangs.
+#[cfg_attr(
+    windows,
+    allow(
+        dead_code,
+        reason = "Windows spawns powershell; Unix builds and the tests use this helper"
+    )
+)]
+pub(crate) fn hardened_unix_installer_command(unix_command: &str) -> String {
+    if let Some(rest) = unix_command.strip_prefix("curl -fsSL ") {
+        format!(
+            "curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 60 --max-redirs 5 -fsSL {rest}"
+        )
+    } else {
+        unix_command.to_owned()
+    }
+}
+
+/// Harden the Windows installer command when executed by `viewr update` on
+/// Windows PowerShell 5.1 by pinning TLS 1.2/1.3, bounding redirects and
+/// timeouts on `irm`, and stopping on download errors.
+#[cfg_attr(
+    not(windows),
+    allow(
+        dead_code,
+        reason = "Unix spawns bash; Windows builds and the tests use this helper"
+    )
+)]
+pub(crate) fn hardened_windows_installer_command(windows_command: &str) -> String {
+    let command = if let Some(rest) = windows_command.strip_prefix("irm ") {
+        format!("irm -TimeoutSec 60 -MaximumRedirection 5 {rest}")
+    } else {
+        windows_command.to_owned()
+    };
+    format!(
+        "$ErrorActionPreference = 'Stop'; $tls = [Net.SecurityProtocolType]::Tls12; if ([Enum]::GetNames([Net.SecurityProtocolType]) -contains 'Tls13') {{ $tls = $tls -bor [Net.SecurityProtocolType]::Tls13 }}; [Net.ServicePointManager]::SecurityProtocol = $tls; {command}"
+    )
+}
+
 /// Program and arguments for the Unix installer.
 ///
 /// `sh -c` reports only the last stage of a pipeline. `curl | sh` exits 0
@@ -524,7 +567,7 @@ pub(crate) fn unix_installer_program_and_args(unix_command: &str) -> (String, Ve
             "-o".to_owned(),
             "pipefail".to_owned(),
             "-c".to_owned(),
-            unix_command.to_owned(),
+            hardened_unix_installer_command(unix_command),
         ],
     )
 }
@@ -547,8 +590,9 @@ fn documented_installer(windows_command: &str, unix_command: &str) -> Command {
         let _ = unix_command;
         let program =
             windows_system_binary(r"WindowsPowerShell\v1.0\powershell.exe", "powershell.exe");
+        let hardened = hardened_windows_installer_command(windows_command);
         let mut command = Command::new(program);
-        command.args(["-NoProfile", "-NonInteractive", "-Command", windows_command]);
+        command.args(["-NoProfile", "-NonInteractive", "-Command", &hardened]);
         command
     };
     #[cfg(not(windows))]
@@ -569,9 +613,10 @@ fn documented_installer(windows_command: &str, unix_command: &str) -> Command {
 mod tests {
     use super::{
         FLATPAK_ID, InstallMethod, LATEST_REDIRECT_URL, ReleaseGuidance, classify_install,
-        confirmation_accepts, is_bundled_or_store_binary, is_cargo_target_binary,
-        latest_redirect_curl_args, manual_guidance, parse_stable_version, report_checked,
-        report_local, stable_tag_from_latest_redirect, unix_installer_program_and_args,
+        confirmation_accepts, hardened_unix_installer_command, hardened_windows_installer_command,
+        is_bundled_or_store_binary, is_cargo_target_binary, latest_redirect_curl_args,
+        manual_guidance, parse_stable_version, report_checked, report_local,
+        stable_tag_from_latest_redirect, unix_installer_program_and_args,
     };
     use std::fs;
 
@@ -671,9 +716,21 @@ mod tests {
                 "-o",
                 "pipefail",
                 "-c",
-                "curl -fsSL https://github.com/blisspixel/viewr/releases/download/v0.7.11/install.sh | sh",
+                "curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 60 --max-redirs 5 -fsSL https://github.com/blisspixel/viewr/releases/download/v0.7.11/install.sh | sh",
             ]
         );
+        assert_eq!(
+            hardened_unix_installer_command("sh custom.sh"),
+            "sh custom.sh"
+        );
+        let win = hardened_windows_installer_command(
+            "irm https://github.com/blisspixel/viewr/releases/download/v0.8.1/install.ps1 | iex",
+        );
+        assert!(win.contains("$ErrorActionPreference = 'Stop'"));
+        assert!(win.contains("Tls12"));
+        assert!(win.contains("Tls13"));
+        assert!(win.contains("irm -TimeoutSec 60 -MaximumRedirection 5 https://github.com/blisspixel/viewr/releases/download/v0.8.1/install.ps1 | iex"));
+        assert!(hardened_windows_installer_command("custom-cmd").ends_with("custom-cmd"));
         #[cfg(unix)]
         {
             let status = std::process::Command::new("bash")

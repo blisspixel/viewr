@@ -8,7 +8,10 @@ checksum for the unmodified source archive is
 
 The local deviations are deliberately narrow:
 
-- `src/lib.rs` checks whether a progressive frame actually references an LF
+- `src/lib.rs` bounds `RenderContext::load_frame_header` at `MAX_LOADED_FRAMES`
+  (1024) before parsing additional frames so a minimal multi-frame codestream
+  cannot exhaust untracked per-frame metadata memory during `JxlImage::read`,
+  and checks whether a progressive frame actually references an LF
   frame before indexing the four-entry LF-frame table. A malformed stream can
   legally carry an otherwise-unused out-of-range level, which upstream 0.12.4
   indexed before checking the reference flag and therefore panicked.
@@ -34,11 +37,14 @@ The local deviations are deliberately narrow:
   overflows. Upstream 0.12.4 asserts on that mismatch. A chroma-subsampled or
   malformed stream can reach this routine with different channel lengths, and
   a release build would abort the process.
-- `src/features/spline.rs` bounds `Spline::get_samples` against non-finite
+- `src/features/spline.rs` bounds `Spline::get_samples` against empty splines,
+  excessive control-point counts (`MAX_SPLINE_CONTROL_POINTS = MAX_SPLINE_SAMPLES / 16`)
+  before `get_upsampled_points` allocates, non-finite
   coordinates, non-advancing `f32` steps at large `start_point` values (where
   `prev + 1.0 == prev` loops forever until OOM), and excessive sample counts
   (`MAX_SPLINE_SAMPLES = 1 << 20`) that bypass zero-width `estimate_area`.
   `render_spline` also bounds total splines per frame (`MAX_SPLINES_PER_FRAME`),
+  per-spline control points before `Spline::dequant`,
   cumulative samples across splines, non-finite `sigma`/`max_distance`, and
   cumulative pixel-channel evaluations (`MAX_SPLINE_PIXEL_WORK`).
 

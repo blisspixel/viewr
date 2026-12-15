@@ -291,6 +291,39 @@ impl ComparePair {
     }
 }
 
+/// Choose the catalog index to present when fewer than two matching photos
+/// remain and two-up compare must exit.
+///
+/// Prefers a remaining photo that was already displayed in compare (focused
+/// side first, then opposite side) before falling back to the first visible
+/// entry. Returns `None` when no matching photos remain.
+#[must_use]
+pub(crate) fn exit_target_after_shortfall(
+    previous_paths: [Option<&Path>; 2],
+    files: &[PathBuf],
+    projection: &[usize],
+    focused: CompareSide,
+) -> Option<usize> {
+    if projection.is_empty() {
+        return None;
+    }
+    let find_visible = |path: &Path| {
+        files
+            .iter()
+            .position(|candidate| candidate.as_path() == path)
+            .or_else(|| {
+                files
+                    .iter()
+                    .position(|candidate| crate::fs::catalog_paths_match(candidate, path))
+            })
+            .filter(|index| projection.binary_search(index).is_ok())
+    };
+    previous_paths[focused.slot()]
+        .and_then(find_visible)
+        .or_else(|| previous_paths[focused.other().slot()].and_then(find_visible))
+        .or_else(|| projection.first().copied())
+}
+
 /// Linked zoom and pan camera shared by both compare panes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CompareCamera {
@@ -924,6 +957,55 @@ mod tests {
                 Some(&"prefetch"),
             ),
             Some(&"prefetch")
+        );
+    }
+
+    #[test]
+    fn exit_target_after_shortfall_selects_remaining_visible_compare_photo() {
+        let files = vec![
+            PathBuf::from("a.jpg"),
+            PathBuf::from("b.jpg"),
+            PathBuf::from("c.jpg"),
+        ];
+        // Focused left photo (b.jpg) was rated out of Unrated; right photo (c.jpg) remains.
+        assert_eq!(
+            exit_target_after_shortfall(
+                [Some(files[1].as_path()), Some(files[2].as_path())],
+                &files,
+                &[2],
+                CompareSide::Left,
+            ),
+            Some(2)
+        );
+        // Focused side stays visible while opposite photo left the projection.
+        assert_eq!(
+            exit_target_after_shortfall(
+                [Some(files[1].as_path()), Some(files[2].as_path())],
+                &files,
+                &[1],
+                CompareSide::Left,
+            ),
+            Some(1)
+        );
+        // Neither previously displayed pane matches; fall back to first visible photo.
+        assert_eq!(
+            exit_target_after_shortfall(
+                [Some(files[0].as_path()), Some(files[1].as_path())],
+                &files,
+                &[2],
+                CompareSide::Right,
+            ),
+            Some(2)
+        );
+        // No visible photos remain -> None.
+        assert_eq!(
+            exit_target_after_shortfall(
+                [Some(files[0].as_path()), Some(files[1].as_path())],
+                &files,
+                &[],
+                CompareSide::Left,
+            ),
+            None
         );
     }
 }

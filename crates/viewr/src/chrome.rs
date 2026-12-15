@@ -886,6 +886,12 @@ impl ChromeViewModel {
     #[must_use]
     pub fn rating_menu_label(self) -> String {
         let language = self.input.language;
+        if self.input.is_opening {
+            return language.text(COPY_RATING_LOADING_IMAGE).to_owned();
+        }
+        if self.input.load_failed {
+            return language.text(COPY_RATING_IMAGE_UNAVAILABLE).to_owned();
+        }
         if self.input.dock.has_image {
             // A format with no rating reader or writer has nothing to show as
             // Unrated. Name the supported scope instead of a dead-end state.
@@ -897,15 +903,7 @@ impl ChromeViewModel {
             }
             return rating_status_label(language, self.input.rating_state);
         }
-        language
-            .text(if self.input.is_opening {
-                COPY_RATING_LOADING_IMAGE
-            } else if self.input.load_failed {
-                COPY_RATING_IMAGE_UNAVAILABLE
-            } else {
-                COPY_RATING_OPEN_AN_IMAGE
-            })
-            .to_owned()
+        language.text(COPY_RATING_OPEN_AN_IMAGE).to_owned()
     }
 
     #[must_use]
@@ -944,13 +942,13 @@ impl ChromeViewModel {
         if self.input.rating_recovery_unsettled {
             return RATING_RECOVERY_STATUS;
         }
+        if self.input.is_opening {
+            return COPY_RATING_WAIT_FOR_LOAD;
+        }
+        if self.input.load_failed {
+            return COPY_RATING_RELOAD_FIRST;
+        }
         if !self.input.dock.has_image {
-            if self.input.is_opening {
-                return COPY_RATING_WAIT_FOR_LOAD;
-            }
-            if self.input.load_failed {
-                return COPY_RATING_RELOAD_FIRST;
-            }
             return COPY_RATING_OPEN_TO_ASSIGN;
         }
         match self.input.rating_capability {
@@ -2284,6 +2282,32 @@ mod tests {
         assert_eq!(
             ChromeViewModel::new(input).rating_menu_label(),
             "Rating: Open an image"
+        );
+    }
+
+    #[test]
+    fn rating_menu_prioritizes_loading_and_load_failure_when_previous_image_stays_visible() {
+        let mut input = ready_input();
+        input.dock.has_image = true;
+        input.rating_state = crate::ratings::RatingState::Rated(
+            crate::ratings::Rating::new(5).expect("valid rating"),
+        );
+        input.rating_capability = crate::ratings::RatingWriteCapability::UnsafeSource;
+        input.load_failed = true;
+        let failed = ChromeViewModel::new(input);
+        assert_eq!(failed.rating_menu_label(), "Rating: Image unavailable");
+        assert_eq!(
+            failed.rating_unavailable_text(),
+            super::COPY_RATING_RELOAD_FIRST
+        );
+
+        input.load_failed = false;
+        input.is_opening = true;
+        let opening = ChromeViewModel::new(input);
+        assert_eq!(opening.rating_menu_label(), "Rating: Loading image");
+        assert_eq!(
+            opening.rating_unavailable_text(),
+            super::COPY_RATING_WAIT_FOR_LOAD
         );
     }
 

@@ -1190,6 +1190,7 @@ $firstImage = Join-Path $testDirectory "first.png"
 $secondImage = Join-Path $testDirectory "second.png"
 $ratedImage = Join-Path $testDirectory "rated.jpg"
 $collageDirectory = Join-Path $testDirectory "collage"
+$cullDirectory = Join-Path $testDirectory "cull"
 $navigationDirectory = Join-Path $testDirectory "navigation"
 $appearanceDirectory = Join-Path $testDirectory "viewr"
 $appearanceFile = Join-Path $appearanceDirectory "appearance"
@@ -1719,6 +1720,9 @@ try {
     $ratingModal = Wait-ForElement -Name "Save rating 4 of 5?" -Prefix -ControlType (
         [System.Windows.Automation.ControlType]::Window
     )
+    if ($ratingModal.Current.Name -notlike "*File: rated.jpg.*") {
+        throw "rating disclosure modal did not name the target file: $($ratingModal.Current.Name)"
+    }
     $cancelRating = Wait-ForElement -Name "Cancel" -Root $ratingModal -ControlType (
         [System.Windows.Automation.ControlType]::Button
     )
@@ -1982,36 +1986,42 @@ try {
     }
     Activate-Element -Element $twoUpCompare
     Wait-ForSelectionState `
-        -Name "Left compare pane, photo 2 of 13" `
+        -Name "Left compare pane, photo-02.png, photo 2 of 13" `
         -Selected $true `
         -ControlType ([System.Windows.Automation.ControlType]::ListItem) | Out-Null
     Wait-ForSelectionState `
-        -Name "Right compare pane, photo 3 of 13" `
+        -Name "Right compare pane, photo-03.png, photo 3 of 13" `
         -Selected $false `
         -ControlType ([System.Windows.Automation.ControlType]::ListItem) | Out-Null
     Wait-ForResult -Description "two-up compare pixel-aligned status" -Probe {
-        $status = Get-Element -Name "Two-up compare" -Prefix
-        if ($null -ne $status -and $status.Current.Name -like "*Pixel-aligned*") {
+        $status = Get-Element -Name "Two-up compare" -Prefix -ControlType (
+            [System.Windows.Automation.ControlType]::Text
+        )
+        if ($null -ne $status -and
+            $status.Current.Name -like "*Pixel-aligned*" -and
+            $status.Current.Name -notlike "*Tab switches side*") {
             return $status
         }
         return $null
     } | Out-Null
     Send-ApplicationKey -VirtualKey 0x09
     Wait-ForSelectionState `
-        -Name "Right compare pane, photo 3 of 13" `
+        -Name "Right compare pane, photo-03.png, photo 3 of 13" `
         -Selected $true `
         -ControlType ([System.Windows.Automation.ControlType]::ListItem) | Out-Null
     Wait-ForSelectionState `
-        -Name "Left compare pane, photo 2 of 13" `
+        -Name "Left compare pane, photo-02.png, photo 2 of 13" `
         -Selected $false `
         -ControlType ([System.Windows.Automation.ControlType]::ListItem) | Out-Null
     Send-ApplicationKey -VirtualKey 0x23
     Wait-ForSelectionState `
-        -Name "Right compare pane, photo 13 of 13" `
+        -Name "Right compare pane, photo-13.png, photo 13 of 13" `
         -Selected $true `
         -ControlType ([System.Windows.Automation.ControlType]::ListItem) | Out-Null
     Wait-ForResult -Description "two-up compare relative alignment status" -Probe {
-        $status = Get-Element -Name "Two-up compare" -Prefix
+        $status = Get-Element -Name "Two-up compare" -Prefix -ControlType (
+            [System.Windows.Automation.ControlType]::Text
+        )
         if ($null -ne $status -and $status.Current.Name -like "*Relative alignment*") {
             return $status
         }
@@ -2025,11 +2035,11 @@ try {
     Activate-Element -Element (Wait-ForElement -Name "View")
     Activate-Element -Element (Wait-ForElement -Name "Two-Up Compare" -Prefix)
     Wait-ForSelectionState `
-        -Name "Left compare pane, photo 12 of 13" `
+        -Name "Left compare pane, photo-12.png, photo 12 of 13" `
         -Selected $false `
         -ControlType ([System.Windows.Automation.ControlType]::ListItem) | Out-Null
     Wait-ForSelectionState `
-        -Name "Right compare pane, photo 13 of 13" `
+        -Name "Right compare pane, photo-13.png, photo 13 of 13" `
         -Selected $true `
         -ControlType ([System.Windows.Automation.ControlType]::ListItem) | Out-Null
     Send-ApplicationKey -VirtualKey 0x1B
@@ -2037,6 +2047,106 @@ try {
     Wait-ForElement -Name "13 / 13" -ControlType (
         [System.Windows.Automation.ControlType]::Text
     ) | Out-Null
+
+    # Failed-load rating safety recovery (#202) and keyboard two-up Unrated
+    # culling flow (#364): 3 unrated JPEGs plus 1 corrupt JPEG.
+    Stop-TestApplication
+    [IO.Directory]::CreateDirectory($cullDirectory) | Out-Null
+    [IO.File]::WriteAllText($folderSortFile, "name")
+    foreach ($cullName in @("cull-a.jpg", "cull-b.jpg", "cull-c.jpg")) {
+        $cullPath = Join-Path $cullDirectory $cullName
+        $cullPixels = [byte[]]@(40, 120, 200, 255)
+        $cullBitmap = [System.Windows.Media.Imaging.BitmapSource]::Create(
+            1, 1, 96, 96,
+            [System.Windows.Media.PixelFormats]::Bgra32,
+            $null, $cullPixels, 4
+        )
+        $cullEncoder = [System.Windows.Media.Imaging.JpegBitmapEncoder]::new()
+        $cullEncoder.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($cullBitmap))
+        $cullStream = [IO.File]::Create($cullPath)
+        try {
+            $cullEncoder.Save($cullStream)
+        }
+        finally {
+            $cullStream.Dispose()
+        }
+    }
+    [IO.File]::WriteAllBytes(
+        (Join-Path $cullDirectory "cull-corrupt.jpg"),
+        [byte[]]@(0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x02)
+    )
+    Start-TestApplication -ImagePath (Join-Path $cullDirectory "cull-a.jpg")
+    Wait-ForElement -Name "cull-a.jpg" -ControlType (
+        [System.Windows.Automation.ControlType]::Text
+    ) | Out-Null
+    Wait-ForElement -Name "Rating: Unrated" -ControlType (
+        [System.Windows.Automation.ControlType]::Text
+    ) | Out-Null
+    Send-ApplicationKey -VirtualKey 0x27
+    Wait-ForElement -Name "cull-b.jpg" -ControlType (
+        [System.Windows.Automation.ControlType]::Text
+    ) | Out-Null
+    Send-ApplicationKey -VirtualKey 0x27
+    Wait-ForElement -Name "cull-c.jpg" -ControlType (
+        [System.Windows.Automation.ControlType]::Text
+    ) | Out-Null
+    Send-ApplicationKey -VirtualKey 0x27
+    Wait-ForElement -Name "Could not open cull-corrupt.jpg" -Prefix | Out-Null
+    Send-ApplicationKey -VirtualKey 0x34
+    Wait-ForElement -Name "cull-corrupt.jpg could not be opened. Move to a photo to rate it." | Out-Null
+    Send-ApplicationKey -VirtualKey 0x25
+    Wait-ForElement -Name "cull-c.jpg" -ControlType (
+        [System.Windows.Automation.ControlType]::Text
+    ) | Out-Null
+    Send-ApplicationKey -VirtualKey 0x34
+    $cullModal = Wait-ForElement -Name "Save rating 4 of 5?" -Prefix -ControlType (
+        [System.Windows.Automation.ControlType]::Window
+    )
+    if ($cullModal.Current.Name -notlike "*File: cull-c.jpg.*") {
+        throw "cull rating disclosure did not name cull-c.jpg: $($cullModal.Current.Name)"
+    }
+    Activate-Element -Element (Wait-ForElement -Name "Save rating" -Root $cullModal -ControlType (
+        [System.Windows.Automation.ControlType]::Button
+    ))
+    Wait-ForElement -Name "Rating 4 of 5 saved for cull-c.jpg." | Out-Null
+    Send-ApplicationKey -VirtualKey 0x30
+    Wait-ForElement -Name "Rating cleared for cull-c.jpg." | Out-Null
+
+    Open-ViewSubmenu `
+        -Name "Rating Filter: All images" `
+        -ExpectedChildName "All images" `
+        -ExpectedChildControlType ([System.Windows.Automation.ControlType]::RadioButton)
+    Select-Element -Element (Wait-ForSelectionState -Name "Rating filter: Unrated" -Selected $false)
+    Send-ApplicationKey -VirtualKey 0x24
+    Wait-ForElement -Name "cull-a.jpg" -ControlType (
+        [System.Windows.Automation.ControlType]::Text
+    ) | Out-Null
+    Activate-Element -Element (Wait-ForElement -Name "View")
+    Activate-Element -Element (Wait-ForElement -Name "Two-Up Compare" -Prefix)
+    Wait-ForSelectionState `
+        -Name "Left compare pane, cull-a.jpg, photo 1 of 3" `
+        -Selected $true `
+        -ControlType ([System.Windows.Automation.ControlType]::ListItem) | Out-Null
+    Wait-ForSelectionState `
+        -Name "Right compare pane, cull-b.jpg, photo 2 of 3" `
+        -Selected $false `
+        -ControlType ([System.Windows.Automation.ControlType]::ListItem) | Out-Null
+    Send-ApplicationKey -VirtualKey 0x34
+    Wait-ForElement -Name "Rating 4 of 5 saved for cull-a.jpg." | Out-Null
+    Wait-ForSelectionState `
+        -Name "Left compare pane, cull-c.jpg, photo 2 of 2" `
+        -Selected $true `
+        -ControlType ([System.Windows.Automation.ControlType]::ListItem) | Out-Null
+    Wait-ForSelectionState `
+        -Name "Right compare pane, cull-b.jpg, photo 1 of 2" `
+        -Selected $false `
+        -ControlType ([System.Windows.Automation.ControlType]::ListItem) | Out-Null
+    Send-ApplicationKey -VirtualKey 0x33
+    Wait-ForElementAbsent -Name "Two-up compare" -Prefix | Out-Null
+    Wait-ForElement -Name "cull-b.jpg" -ControlType (
+        [System.Windows.Automation.ControlType]::Text
+    ) | Out-Null
+    Wait-ForElement -Name "Rating 3 of 5 saved for cull-c.jpg. Returned to single-photo view." | Out-Null
 
     Stop-TestApplication
     Add-Type -AssemblyName System.Drawing
@@ -2173,6 +2283,13 @@ finally {
             }
         }
         [IO.Directory]::Delete($collageDirectory, $false)
+    }
+    if ([IO.Directory]::Exists($cullDirectory)) {
+        foreach ($cullName in @("cull-a.jpg", "cull-b.jpg", "cull-c.jpg", "cull-corrupt.jpg")) {
+            $cullPath = Join-Path $cullDirectory $cullName
+            if ([IO.File]::Exists($cullPath)) { [IO.File]::Delete($cullPath) }
+        }
+        [IO.Directory]::Delete($cullDirectory, $false)
     }
     if ([IO.Directory]::Exists($navigationDirectory)) {
         for ($index = 1; $index -le 319; $index++) {

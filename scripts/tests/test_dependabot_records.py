@@ -154,6 +154,13 @@ class DependabotRecordTests(unittest.TestCase):
         self.assertNotIn("scripts/select_dependabot_records_pull.py", push)
         self.assertIn("contents: write", push)
         self.assertIn("persist-credentials: true", push)
+        self.assertIn(
+            'if [[ "${#names[@]}" -lt 1 || "${#names[@]}" -gt 2 ]]; then', push
+        )
+        self.assertIn(
+            "THIRD_PARTY_LICENSES.txt|packaging/flatpak/cargo-sources.json) ;;",
+            push,
+        )
         for line in self.workflow.splitlines():
             stripped = line.strip()
             if not stripped.startswith("uses:"):

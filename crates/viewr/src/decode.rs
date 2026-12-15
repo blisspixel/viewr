@@ -396,18 +396,44 @@ fn try_schedule_background(
 #[derive(Default)]
 struct DecodeGateState {
     active: usize,
+    active_background: usize,
     waiting_foreground: usize,
+}
+
+/// Background decode concurrency cap under a shared `limit`, reserving one slot
+/// for foreground opens whenever `limit > 1` so selected photos do not queue
+/// behind in-flight thumbnails or neighbor prefetches.
+#[must_use]
+pub(crate) const fn background_decode_limit_for(limit: usize) -> usize {
+    if limit > 1 { limit - 1 } else { 1 }
 }
 
 struct DecodeGate {
     limit: usize,
+    background_limit: usize,
     state: std::sync::Mutex<DecodeGateState>,
     available: std::sync::Condvar,
+    peak_active: AtomicUsize,
 }
 
-struct DecodePermit(std::sync::Arc<DecodeGate>);
+impl DecodeGate {
+    fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            background_limit: background_decode_limit_for(limit),
+            state: std::sync::Mutex::new(DecodeGateState::default()),
+            available: std::sync::Condvar::new(),
+            peak_active: AtomicUsize::new(0),
+        }
+    }
+}
 
-#[derive(Clone, Copy)]
+struct DecodePermit {
+    gate: std::sync::Arc<DecodeGate>,
+    priority: DecodePriority,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
 enum DecodePriority {
     Foreground,
     Background,
@@ -416,25 +442,48 @@ enum DecodePriority {
 impl Drop for DecodePermit {
     fn drop(&mut self) {
         let mut state = self
-            .0
+            .gate
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.active = state.active.saturating_sub(1);
-        self.0.available.notify_all();
+        if self.priority == DecodePriority::Background {
+            state.active_background = state.active_background.saturating_sub(1);
+        }
+        self.gate.available.notify_all();
     }
 }
 
-fn acquire_decode_permit(priority: DecodePriority) -> DecodePermit {
+fn decode_gate() -> &'static std::sync::Arc<DecodeGate> {
     static GATE: std::sync::OnceLock<std::sync::Arc<DecodeGate>> = std::sync::OnceLock::new();
-    let gate = GATE.get_or_init(|| {
-        std::sync::Arc::new(DecodeGate {
-            limit: max_concurrent_file_decodes(),
-            state: std::sync::Mutex::new(DecodeGateState::default()),
-            available: std::sync::Condvar::new(),
-        })
-    });
-    acquire_decode_permit_from(std::sync::Arc::clone(gate), priority)
+    GATE.get_or_init(|| std::sync::Arc::new(DecodeGate::new(max_concurrent_file_decodes())))
+}
+
+/// High-water mark of simultaneously active file decodes since the last reset.
+#[must_use]
+pub(crate) fn peak_active_file_decodes() -> usize {
+    decode_gate().peak_active.load(Ordering::Acquire)
+}
+
+/// Reset the active-decode high-water mark to the currently held permit count.
+pub(crate) fn reset_peak_active_file_decodes() {
+    let gate = decode_gate();
+    let active = gate
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .active;
+    gate.peak_active.store(active, Ordering::Release);
+}
+
+/// Maximum concurrent background file decodes allowed by the current gate.
+#[must_use]
+pub(crate) fn max_background_file_decodes() -> usize {
+    background_decode_limit_for(max_concurrent_file_decodes())
+}
+
+fn acquire_decode_permit(priority: DecodePriority) -> DecodePermit {
+    acquire_decode_permit_from(std::sync::Arc::clone(decode_gate()), priority)
 }
 
 fn acquire_decode_permit_from(
@@ -445,7 +494,7 @@ fn acquire_decode_permit_from(
         .state
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if matches!(priority, DecodePriority::Foreground) {
+    if priority == DecodePriority::Foreground {
         state.waiting_foreground += 1;
         while state.active >= gate.limit {
             state = gate
@@ -455,16 +504,22 @@ fn acquire_decode_permit_from(
         }
         state.waiting_foreground = state.waiting_foreground.saturating_sub(1);
     } else {
-        while state.active >= gate.limit || state.waiting_foreground > 0 {
+        while state.active >= gate.limit
+            || state.active_background >= gate.background_limit
+            || state.waiting_foreground > 0
+        {
             state = gate
                 .available
                 .wait(state)
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
+        state.active_background += 1;
     }
     state.active += 1;
+    let active = state.active;
     drop(state);
-    DecodePermit(gate)
+    gate.peak_active.fetch_max(active, Ordering::AcqRel);
+    DecodePermit { gate, priority }
 }
 
 /// Decoder-owned RGBA8 pixels that have not entered the working color space.
@@ -761,41 +816,33 @@ impl DecodedImage {
         Self::load_file(path)
     }
 
-    /// Decode a speculative thumbnail or neighbor without overtaking foreground work.
-    pub(crate) fn load_background(path: &Path) -> Result<Self, Error> {
-        let _permit = acquire_decode_permit(DecodePriority::Background);
-        Self::load_file(path)
-    }
-
-    /// Decode a scan-bound thumbnail without following a replaced entry.
-    pub(crate) fn load_scanned_background(
-        path: &Path,
-        provenance: crate::fs::ScanProvenance,
-    ) -> Result<Self, Error> {
-        let _permit = acquire_decode_permit(DecodePriority::Background);
-        let loaded = Self::load_file_if_current(
-            path,
-            DecodeGeneration::unconditional(),
-            SourceOpen::Scanned(provenance),
-        )?
-        .ok_or_else(|| {
-            Error::Decode("unconditional image decode stopped before completion".into())
-        })?;
-        take_decoded_image(loaded)
-    }
-
     /// Speculatively decode only while its per-job cancellation generation is current.
     pub(crate) fn load_background_if_current(
         path: &Path,
         current_generation: &AtomicU64,
         generation: u64,
     ) -> Result<Option<LoadedImage>, Error> {
+        Self::load_background_if_current_with_hook(path, current_generation, generation, || {})
+    }
+
+    /// Speculatively decode only while its per-job cancellation generation is
+    /// current, invoking `on_permit_acquired` once the background permit is held.
+    pub(crate) fn load_background_if_current_with_hook(
+        path: &Path,
+        current_generation: &AtomicU64,
+        generation: u64,
+        on_permit_acquired: impl FnOnce(),
+    ) -> Result<Option<LoadedImage>, Error> {
+        let tracked = DecodeGeneration::tracked(current_generation, generation);
+        if !tracked.is_current() {
+            return Ok(None);
+        }
         let _permit = acquire_decode_permit(DecodePriority::Background);
-        Self::load_file_if_current(
-            path,
-            DecodeGeneration::tracked(current_generation, generation),
-            SourceOpen::Direct,
-        )
+        if !tracked.is_current() {
+            return Ok(None);
+        }
+        on_permit_acquired();
+        Self::load_file_if_current(path, tracked, SourceOpen::Direct)
     }
 
     /// Speculatively decode a scan-bound neighbor without following a replaced entry.
@@ -805,12 +852,34 @@ impl DecodedImage {
         current_generation: &AtomicU64,
         generation: u64,
     ) -> Result<Option<LoadedImage>, Error> {
-        let _permit = acquire_decode_permit(DecodePriority::Background);
-        Self::load_file_if_current(
+        Self::load_scanned_background_if_current_with_hook(
             path,
-            DecodeGeneration::tracked(current_generation, generation),
-            SourceOpen::Scanned(provenance),
+            provenance,
+            current_generation,
+            generation,
+            || {},
         )
+    }
+
+    /// Speculatively decode a scan-bound neighbor or thumbnail while current,
+    /// invoking `on_permit_acquired` once the background permit is held.
+    pub(crate) fn load_scanned_background_if_current_with_hook(
+        path: &Path,
+        provenance: crate::fs::ScanProvenance,
+        current_generation: &AtomicU64,
+        generation: u64,
+        on_permit_acquired: impl FnOnce(),
+    ) -> Result<Option<LoadedImage>, Error> {
+        let tracked = DecodeGeneration::tracked(current_generation, generation);
+        if !tracked.is_current() {
+            return Ok(None);
+        }
+        let _permit = acquire_decode_permit(DecodePriority::Background);
+        if !tracked.is_current() {
+            return Ok(None);
+        }
+        on_permit_acquired();
+        Self::load_file_if_current(path, tracked, SourceOpen::Scanned(provenance))
     }
 
     /// Decode only if `generation` still identifies the latest foreground request.
@@ -819,12 +888,12 @@ impl DecodedImage {
         current_generation: &AtomicU64,
         generation: u64,
     ) -> Result<Option<LoadedImage>, Error> {
+        let tracked = DecodeGeneration::tracked(current_generation, generation);
+        if !tracked.is_current() {
+            return Ok(None);
+        }
         let _permit = acquire_decode_permit(DecodePriority::Foreground);
-        Self::load_file_if_current(
-            path,
-            DecodeGeneration::tracked(current_generation, generation),
-            SourceOpen::Direct,
-        )
+        Self::load_file_if_current(path, tracked, SourceOpen::Direct)
     }
 
     /// Decode a scan-bound selection only if its original regular object remains.
@@ -834,12 +903,12 @@ impl DecodedImage {
         current_generation: &AtomicU64,
         generation: u64,
     ) -> Result<Option<LoadedImage>, Error> {
+        let tracked = DecodeGeneration::tracked(current_generation, generation);
+        if !tracked.is_current() {
+            return Ok(None);
+        }
         let _permit = acquire_decode_permit(DecodePriority::Foreground);
-        Self::load_file_if_current(
-            path,
-            DecodeGeneration::tracked(current_generation, generation),
-            SourceOpen::Scanned(provenance),
-        )
+        Self::load_file_if_current(path, tracked, SourceOpen::Scanned(provenance))
     }
 
     /// Explicitly refresh a scan-bound selection from the current regular
@@ -849,12 +918,29 @@ impl DecodedImage {
         current_generation: &AtomicU64,
         generation: u64,
     ) -> Result<Option<LoadedImage>, Error> {
+        let tracked = DecodeGeneration::tracked(current_generation, generation);
+        if !tracked.is_current() {
+            return Ok(None);
+        }
         let _permit = acquire_decode_permit(DecodePriority::Foreground);
-        Self::load_file_if_current(
-            path,
-            DecodeGeneration::tracked(current_generation, generation),
-            SourceOpen::RefreshedRegular,
-        )
+        Self::load_file_if_current(path, tracked, SourceOpen::RefreshedRegular)
+    }
+
+    /// Decode only if `generation` still identifies the latest foreground request,
+    /// invoking `before_publish` after decoding and before final currency verification.
+    #[cfg(test)]
+    pub(crate) fn load_if_current_with_before_publish(
+        path: &Path,
+        current_generation: &AtomicU64,
+        generation: u64,
+        before_publish: impl FnOnce(),
+    ) -> Result<Option<LoadedImage>, Error> {
+        let tracked = DecodeGeneration::tracked(current_generation, generation);
+        if !tracked.is_current() {
+            return Ok(None);
+        }
+        let _permit = acquire_decode_permit(DecodePriority::Foreground);
+        Self::load_file_if_current_with_hook(path, tracked, SourceOpen::Direct, before_publish)
     }
 
     fn load_file(path: &Path) -> Result<Self, Error> {
@@ -3139,13 +3225,14 @@ pub(crate) fn positive_f32_to_px(v: f32) -> u32 {
 mod tests {
     use super::{
         CloseLatestJobQueueOnLastExit, ColorNormalizer, ColorProfileStatus, DecodeGate,
-        DecodeGateState, DecodeGeneration, DecodePriority, DecodeRoute, DecodedImage,
-        GenerationReader, LatestJobQueue, MAX_CONCURRENT_FILE_DECODES, MAX_DECODE_DIMENSION,
-        MAX_ICC_PROFILE_BYTES, MAX_SVG_ATTRIBUTE_BYTES, MAX_SVG_ATTRIBUTES,
-        MAX_SVG_GEOMETRY_TOKENS, MIN_CONCURRENT_FILE_DECODES, PNG_SIGNATURE, SourceImage,
-        SourceOpen, acquire_decode_permit_from, decode_route, format_decode_milliseconds,
-        max_concurrent_file_decodes_for, positive_f32_to_px, run_guarded_latest_queue,
-        svg_geometry_tokens, try_schedule_background, validate_dimensions,
+        DecodeGeneration, DecodePriority, DecodeRoute, DecodedImage, GenerationReader,
+        LatestJobQueue, MAX_CONCURRENT_FILE_DECODES, MAX_DECODE_DIMENSION, MAX_ICC_PROFILE_BYTES,
+        MAX_SVG_ATTRIBUTE_BYTES, MAX_SVG_ATTRIBUTES, MAX_SVG_GEOMETRY_TOKENS,
+        MIN_CONCURRENT_FILE_DECODES, PNG_SIGNATURE, SourceImage, SourceOpen,
+        acquire_decode_permit_from, background_decode_limit_for, decode_route,
+        format_decode_milliseconds, max_concurrent_file_decodes_for, positive_f32_to_px,
+        run_guarded_latest_queue, svg_geometry_tokens, try_schedule_background,
+        validate_dimensions,
     };
     use crate::color::WorkingColorEncoding;
     use crate::ephemeral::TempWorkspace;
@@ -3155,7 +3242,7 @@ mod tests {
     use std::io::{Cursor, Read, Write};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-    use std::sync::{Arc, Condvar, Mutex, mpsc};
+    use std::sync::{Arc, mpsc};
     use std::time::{Duration, Instant};
     use viewr_protocol::MAX_DECODE_PIXELS;
 
@@ -4510,30 +4597,54 @@ mod tests {
     }
 
     #[test]
-    fn decode_gate_caps_concurrency_and_prioritizes_foreground_waiters() {
-        let gate = Arc::new(DecodeGate {
-            limit: MIN_CONCURRENT_FILE_DECODES,
-            state: Mutex::new(DecodeGateState::default()),
-            available: Condvar::new(),
-        });
+    fn decode_gate_reserves_a_foreground_slot_and_preserves_total_cap() {
+        assert_eq!(background_decode_limit_for(1), 1);
+        assert_eq!(background_decode_limit_for(2), 1);
+        assert_eq!(background_decode_limit_for(6), 5);
+
+        let gate = Arc::new(DecodeGate::new(MIN_CONCURRENT_FILE_DECODES));
+        // Background fills its full bounded share (limit - 1 = 1), leaving one
+        // slot reserved for foreground work.
         let first_background =
             acquire_decode_permit_from(Arc::clone(&gate), DecodePriority::Background);
-        let second_background =
-            acquire_decode_permit_from(Arc::clone(&gate), DecodePriority::Background);
+        assert_eq!(gate.state.lock().unwrap().active, 1);
+        assert_eq!(gate.state.lock().unwrap().active_background, 1);
+
+        // A second background worker must block instead of taking the reserved
+        // foreground slot.
+        let blocked_bg_gate = Arc::clone(&gate);
+        let (bg_acquired, bg_order) = mpsc::channel();
+        let blocked_bg = std::thread::spawn(move || {
+            let _permit = acquire_decode_permit_from(blocked_bg_gate, DecodePriority::Background);
+            bg_acquired.send("background").unwrap();
+        });
+        assert!(
+            bg_order.recv_timeout(Duration::from_millis(25)).is_err(),
+            "background must not consume the reserved foreground slot"
+        );
+
+        // Foreground acquires the reserved slot immediately while background
+        // stays held, reaching the exact total concurrency cap without waiting.
+        let active_foreground =
+            acquire_decode_permit_from(Arc::clone(&gate), DecodePriority::Foreground);
         assert_eq!(
             gate.state.lock().unwrap().active,
             MIN_CONCURRENT_FILE_DECODES
         );
+        assert_eq!(
+            gate.peak_active.load(Ordering::Acquire),
+            MIN_CONCURRENT_FILE_DECODES
+        );
 
-        let (acquired, acquisition_order) = mpsc::channel();
-        let (release_foreground, foreground_release) = mpsc::channel();
-        let foreground_gate = Arc::clone(&gate);
-        let foreground = std::thread::spawn(move || {
-            let _permit = acquire_decode_permit_from(foreground_gate, DecodePriority::Foreground);
-            acquired.send("foreground").unwrap();
-            foreground_release.recv().unwrap();
+        // A second foreground waiter outranks the already-waiting background job.
+        let (fg_acquired, fg_order) = mpsc::channel();
+        let (release_fg, fg_release) = mpsc::channel();
+        let fg_gate = Arc::clone(&gate);
+        let second_fg = std::thread::spawn(move || {
+            let _permit = acquire_decode_permit_from(fg_gate, DecodePriority::Foreground);
+            fg_acquired.send("foreground").unwrap();
+            fg_release.recv().unwrap();
         });
-
         let deadline = Instant::now() + Duration::from_secs(1);
         while gate.state.lock().unwrap().waiting_foreground == 0 {
             assert!(
@@ -4543,32 +4654,65 @@ mod tests {
             std::thread::yield_now();
         }
 
-        let background_gate = Arc::clone(&gate);
-        let (background_acquired, background_order) = mpsc::channel();
-        let background = std::thread::spawn(move || {
-            let _permit = acquire_decode_permit_from(background_gate, DecodePriority::Background);
-            background_acquired.send("background").unwrap();
-        });
-
-        drop(first_background);
+        drop(active_foreground);
         assert_eq!(
-            acquisition_order
-                .recv_timeout(Duration::from_secs(1))
-                .unwrap(),
+            fg_order.recv_timeout(Duration::from_secs(1)).unwrap(),
             "foreground"
         );
-        assert!(background_order.try_recv().is_err());
+        assert!(bg_order.try_recv().is_err());
 
-        release_foreground.send(()).unwrap();
+        // Releasing the foreground permit frees the reserved slot, while the
+        // held first background permit still fills the background lane.
+        release_fg.send(()).unwrap();
+        second_fg.join().unwrap();
+        assert!(
+            bg_order.recv_timeout(Duration::from_millis(25)).is_err(),
+            "background must remain capped at background_limit while first background runs"
+        );
+
+        // Dropping the first background permit lets the queued background run.
+        drop(first_background);
         assert_eq!(
-            background_order
-                .recv_timeout(Duration::from_secs(1))
-                .unwrap(),
+            bg_order.recv_timeout(Duration::from_secs(1)).unwrap(),
             "background"
         );
-        drop(second_background);
-        foreground.join().unwrap();
-        background.join().unwrap();
+        blocked_bg.join().unwrap();
+        assert_eq!(gate.state.lock().unwrap().active, 0);
+        assert_eq!(gate.state.lock().unwrap().active_background, 0);
+    }
+
+    #[test]
+    fn superseded_generation_exits_before_acquiring_a_decode_permit() {
+        let generation = AtomicU64::new(2);
+        let hook_ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let hook_flag = Arc::clone(&hook_ran);
+        let missing = std::path::Path::new("definitely-missing-superseded.jpg");
+        assert!(
+            DecodedImage::load_if_current(missing, &generation, 1)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            DecodedImage::load_refreshed_regular_if_current(missing, &generation, 1)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            DecodedImage::load_background_if_current_with_hook(
+                missing,
+                &generation,
+                1,
+                move || {
+                    hook_flag.store(true, Ordering::Release);
+                }
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert!(
+            !hook_ran.load(Ordering::Acquire),
+            "superseded background decode must exit before acquiring a permit or running its hook"
+        );
     }
 
     #[test]

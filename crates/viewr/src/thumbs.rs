@@ -7,6 +7,8 @@
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::job::{JobPoll, OneShotJob, try_schedule_one_shot};
 
@@ -97,9 +99,11 @@ impl ThumbRgba {
 struct ThumbnailJobContext {
     path: PathBuf,
     generation: u64,
+    cancellation: Arc<AtomicU64>,
 }
 
 type ThumbnailResult = Result<ThumbRgba, ThumbnailFailure>;
+type ThumbnailWorkerResult = Result<Option<ThumbRgba>, ThumbnailFailure>;
 
 /// A current completion whose path came from event-loop-owned job context.
 #[derive(Debug)]
@@ -116,20 +120,33 @@ pub(crate) struct ThumbnailPoll {
     pub(crate) made_progress: bool,
 }
 
+type BackgroundDecodeHook = Arc<dyn Fn() + Send + Sync>;
+
 /// Event-loop-owned thumbnail generation, active jobs, and terminal failures.
 #[derive(Default)]
 pub(crate) struct ThumbnailSchedule {
     generation: u64,
-    active: HashMap<PathBuf, OneShotJob<ThumbnailJobContext, ThumbnailResult>>,
+    active: HashMap<PathBuf, OneShotJob<ThumbnailJobContext, ThumbnailWorkerResult>>,
     terminal_failures: HashSet<PathBuf>,
+    on_background_decode_start: Option<BackgroundDecodeHook>,
 }
 
 impl ThumbnailSchedule {
-    /// Invalidate results from the current playlist or disk snapshot.
+    /// Attach an explicit qualification/test hook invoked after a thumbnail
+    /// worker acquires its background decode permit.
+    pub(crate) fn set_background_decode_hook(&mut self, hook: Option<BackgroundDecodeHook>) {
+        self.on_background_decode_start = hook;
+    }
+
+    /// Invalidate results from the current playlist or disk snapshot and signal
+    /// cooperative cancellation to every queued or in-flight thumbnail worker.
     ///
     /// Existing owners remain until workers finish so their terminal transition
     /// can wake the event loop and free shared decode capacity deterministically.
     pub(crate) fn reset(&mut self) {
+        for job in self.active.values() {
+            job.context().cancellation.store(1, Ordering::Release);
+        }
         self.generation = self.generation.wrapping_add(1);
         self.terminal_failures.clear();
     }
@@ -137,6 +154,16 @@ impl ThumbnailSchedule {
     /// Forget failure suppression after a path leaves the visible window.
     pub(crate) fn retain_visible_failures(&mut self, visible: &HashSet<PathBuf>) {
         self.terminal_failures.retain(|path| visible.contains(path));
+    }
+
+    /// Cooperatively cancel queued or in-flight thumbnails that have scrolled
+    /// outside the currently visible filmstrip window.
+    pub(crate) fn cancel_off_window(&mut self, visible: &HashSet<PathBuf>) {
+        for (path, job) in &self.active {
+            if job.context().generation == self.generation && !visible.contains(path) {
+                job.context().cancellation.store(1, Ordering::Release);
+            }
+        }
     }
 
     /// Schedule one eligible path through a caller-supplied bounded executor.
@@ -149,7 +176,10 @@ impl ThumbnailSchedule {
         N: FnOnce() + Send + 'static,
         S: FnOnce(Box<dyn FnOnce() + Send>) -> bool,
     {
-        self.request_with(path, notify, schedule, generate_thumb)
+        let hook = self.on_background_decode_start.clone();
+        self.request_cancellable_with(path, notify, schedule, move |path, cancellation| {
+            generate_thumb_with_hook(path, cancellation, hook.as_deref())
+        })
     }
 
     /// Schedule a thumbnail bound to the regular object observed by folder scanning.
@@ -164,16 +194,35 @@ impl ThumbnailSchedule {
         N: FnOnce() + Send + 'static,
         S: FnOnce(Box<dyn FnOnce() + Send>) -> bool,
     {
-        self.request_with(path, notify, schedule, move |path| {
-            generate_scanned_thumb(path, provenance)
+        let hook = self.on_background_decode_start.clone();
+        self.request_cancellable_with(path, notify, schedule, move |path, cancellation| {
+            generate_scanned_thumb_with_hook(path, provenance, cancellation, hook.as_deref())
         })
     }
 
+    #[cfg(test)]
     fn request_with<N, S, W>(&mut self, path: PathBuf, notify: N, schedule: S, worker: W) -> bool
     where
         N: FnOnce() + Send + 'static,
         S: FnOnce(Box<dyn FnOnce() + Send>) -> bool,
         W: FnOnce(&Path) -> ThumbnailResult + Send + 'static,
+    {
+        self.request_cancellable_with(path, notify, schedule, move |path, _| {
+            worker(path).map(Some)
+        })
+    }
+
+    fn request_cancellable_with<N, S, W>(
+        &mut self,
+        path: PathBuf,
+        notify: N,
+        schedule: S,
+        worker: W,
+    ) -> bool
+    where
+        N: FnOnce() + Send + 'static,
+        S: FnOnce(Box<dyn FnOnce() + Send>) -> bool,
+        W: FnOnce(&Path, &AtomicU64) -> ThumbnailWorkerResult + Send + 'static,
     {
         if self.active.len() >= MAX_ACTIVE_THUMBNAILS
             || self.active.contains_key(&path)
@@ -182,9 +231,11 @@ impl ThumbnailSchedule {
             return false;
         }
 
+        let cancellation = Arc::new(AtomicU64::new(0));
         let context = ThumbnailJobContext {
             path: path.clone(),
             generation: self.generation,
+            cancellation: Arc::clone(&cancellation),
         };
         let worker_path = path.clone();
         let owner_path = path;
@@ -193,7 +244,7 @@ impl ThumbnailSchedule {
             notify,
             schedule,
             move || {
-                catch_unwind(AssertUnwindSafe(|| worker(&worker_path)))
+                catch_unwind(AssertUnwindSafe(|| worker(&worker_path, &cancellation)))
                     .unwrap_or(Err(ThumbnailFailure::WorkerPanicked))
             },
             |owner| {
@@ -226,10 +277,11 @@ impl ThumbnailSchedule {
                 continue;
             }
             match result {
-                Some(Ok(thumbnail)) => completions.push(ThumbnailCompletion::Ready {
+                Some(Ok(Some(thumbnail))) => completions.push(ThumbnailCompletion::Ready {
                     path: context.path,
                     thumbnail,
                 }),
+                Some(Ok(None)) => {}
                 Some(Err(failure)) => {
                     self.terminal_failures.insert(context.path.clone());
                     completions.push(ThumbnailCompletion::Failed { failure });
@@ -265,16 +317,69 @@ impl ThumbnailSchedule {
 }
 
 /// Decode `path` and downscale to fit inside a [`THUMB_EDGE`] box.
+#[cfg(test)]
 fn generate_thumb(path: &Path) -> ThumbnailResult {
-    let decoded =
-        crate::decode::DecodedImage::load_background(path).map_err(|_| ThumbnailFailure::Decode)?;
-    resize_decoded(decoded)
+    let never = AtomicU64::new(0);
+    generate_thumb_with_hook(path, &never, None)?.ok_or(ThumbnailFailure::Decode)
 }
 
-fn generate_scanned_thumb(path: &Path, provenance: crate::fs::ScanProvenance) -> ThumbnailResult {
-    let decoded = crate::decode::DecodedImage::load_scanned_background(path, provenance)
-        .map_err(|_| ThumbnailFailure::Decode)?;
-    resize_decoded(decoded)
+fn generate_thumb_with_hook(
+    path: &Path,
+    cancellation: &AtomicU64,
+    on_permit_acquired: Option<&(dyn Fn() + Send + Sync)>,
+) -> ThumbnailWorkerResult {
+    let loaded = if let Some(hook) = on_permit_acquired {
+        crate::decode::DecodedImage::load_background_if_current_with_hook(
+            path,
+            cancellation,
+            0,
+            hook,
+        )
+    } else {
+        crate::decode::DecodedImage::load_background_if_current(path, cancellation, 0)
+    }
+    .map_err(|_| ThumbnailFailure::Decode)?;
+    finish_decoded_thumb(loaded, cancellation)
+}
+
+fn generate_scanned_thumb_with_hook(
+    path: &Path,
+    provenance: crate::fs::ScanProvenance,
+    cancellation: &AtomicU64,
+    on_permit_acquired: Option<&(dyn Fn() + Send + Sync)>,
+) -> ThumbnailWorkerResult {
+    let loaded = if let Some(hook) = on_permit_acquired {
+        crate::decode::DecodedImage::load_scanned_background_if_current_with_hook(
+            path,
+            provenance,
+            cancellation,
+            0,
+            hook,
+        )
+    } else {
+        crate::decode::DecodedImage::load_scanned_background_if_current(
+            path,
+            provenance,
+            cancellation,
+            0,
+        )
+    }
+    .map_err(|_| ThumbnailFailure::Decode)?;
+    finish_decoded_thumb(loaded, cancellation)
+}
+
+fn finish_decoded_thumb(
+    loaded: Option<crate::decode::LoadedImage>,
+    cancellation: &AtomicU64,
+) -> ThumbnailWorkerResult {
+    let Some(loaded) = loaded else {
+        return Ok(None);
+    };
+    if cancellation.load(Ordering::Acquire) != 0 {
+        return Ok(None);
+    }
+    let decoded = Arc::try_unwrap(loaded.image).map_err(|_| ThumbnailFailure::InvalidRgbaBuffer)?;
+    resize_decoded(decoded).map(Some)
 }
 
 fn resize_decoded(decoded: crate::decode::DecodedImage) -> ThumbnailResult {
@@ -979,5 +1084,82 @@ mod tests {
             straight_right_red > 0,
             "straight resize did not place red on the opaque side"
         );
+    }
+
+    #[test]
+    fn reset_and_off_window_cancel_active_thumbnails_without_recording_failures() {
+        let mut schedule = ThumbnailSchedule::default();
+        let queued = Arc::new(Mutex::new(Vec::new()));
+        let seen_cancelled = Arc::new(Mutex::new(Vec::new()));
+
+        for name in ["keep.png", "leave.png"] {
+            let queued_worker = Arc::clone(&queued);
+            let seen_worker = Arc::clone(&seen_cancelled);
+            assert!(schedule.request_cancellable_with(
+                PathBuf::from(name),
+                || {},
+                move |task| {
+                    queued_worker.lock().unwrap().push(task);
+                    true
+                },
+                move |path, cancellation| {
+                    let cancelled = cancellation.load(std::sync::atomic::Ordering::Acquire) != 0;
+                    seen_worker
+                        .lock()
+                        .unwrap()
+                        .push((path.to_path_buf(), cancelled));
+                    if cancelled {
+                        Ok(None)
+                    } else {
+                        Ok(Some(valid_thumbnail()))
+                    }
+                },
+            ));
+        }
+
+        schedule.cancel_off_window(&visible(&["keep.png"]));
+        let tasks: Vec<_> = queued.lock().unwrap().drain(..).collect();
+        for task in tasks {
+            task();
+        }
+        let poll = schedule.poll(&visible(&["keep.png"]));
+        assert!(poll.made_progress);
+        assert_eq!(poll.completions.len(), 1);
+        assert!(matches!(
+            &poll.completions[0],
+            ThumbnailCompletion::Ready { path, .. } if path == std::path::Path::new("keep.png")
+        ));
+        assert!(!schedule.has_terminal_failure(std::path::Path::new("leave.png")));
+        let recorded = seen_cancelled.lock().unwrap().clone();
+        assert!(recorded.contains(&(PathBuf::from("keep.png"), false)));
+        assert!(recorded.contains(&(PathBuf::from("leave.png"), true)));
+
+        // Reset also signals cancellation to every active job.
+        let queued_reset = Arc::clone(&queued);
+        let reset_observed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reset_worker = Arc::clone(&reset_observed);
+        assert!(schedule.request_cancellable_with(
+            PathBuf::from("folder-a.png"),
+            || {},
+            move |task| {
+                queued_reset.lock().unwrap().push(task);
+                true
+            },
+            move |_, cancellation| {
+                reset_worker.store(
+                    cancellation.load(std::sync::atomic::Ordering::Acquire) != 0,
+                    Ordering::Release,
+                );
+                Ok(None)
+            },
+        ));
+        schedule.reset();
+        let task = queued.lock().unwrap().pop().unwrap();
+        task();
+        assert!(reset_observed.load(Ordering::Acquire));
+        let reset_poll = schedule.poll(&visible(&["folder-a.png"]));
+        assert!(reset_poll.made_progress);
+        assert!(reset_poll.completions.is_empty());
+        assert!(!schedule.has_terminal_failure(std::path::Path::new("folder-a.png")));
     }
 }

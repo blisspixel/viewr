@@ -350,6 +350,26 @@ impl PrefetchSchedule {
         }
     }
 
+    /// Clear prior terminal suppression for a newly requested foreground path.
+    ///
+    /// When `cancel_in_flight` is false, a full-resolution speculative neighbor
+    /// decode already running for `path` is allowed to race to completion and
+    /// present immediately via [`PrefetchDestination::PresentSelected`]. Collage
+    /// jobs produce downscaled display images and are always cancelled, as are
+    /// explicit reload requests (`cancel_in_flight == true`).
+    pub(crate) fn prepare_for_foreground_load(&mut self, path: &Path, cancel_in_flight: bool) {
+        self.terminal.remove(path);
+        if let Some(job) = self
+            .active
+            .iter_mut()
+            .find(|job| job.context().generation == self.generation && job.context().path == path)
+            && (cancel_in_flight || job.context().collage)
+        {
+            job.context().cancellation.store(1, Ordering::Release);
+            job.context_mut().foreground_proven = true;
+        }
+    }
+
     /// Cancel in-flight speculative jobs whose paths are no longer in `keep`.
     pub(crate) fn cancel_superseded_except(&mut self, keep: &HashSet<&Path>) {
         for job in &mut self.active {
@@ -1500,5 +1520,95 @@ mod tests {
         assert!(cache.contains(std::path::Path::new("rank3")));
         assert!(!cache.contains(std::path::Path::new("rank1")));
         assert_eq!(cache.bytes(), 250);
+    }
+
+    #[test]
+    fn prepare_for_foreground_load_keeps_full_neighbor_but_cancels_collage_or_refresh() {
+        let mut schedule = PrefetchSchedule::default();
+        let neighbor = PathBuf::from("neighbor.jpg");
+        let collage_path = PathBuf::from("collage.jpg");
+        let neighbor_cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let collage_cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let queued = Arc::new(std::sync::Mutex::new(Vec::new()));
+
+        let q1 = Arc::clone(&queued);
+        let nc = Arc::clone(&neighbor_cancelled);
+        assert!(schedule.submit(
+            neighbor.clone(),
+            || {},
+            move |task| {
+                q1.lock().unwrap().push(task);
+                true
+            },
+            false,
+            move |_, cancel| {
+                nc.store(
+                    cancel.load(std::sync::atomic::Ordering::Acquire) != 0,
+                    std::sync::atomic::Ordering::Release,
+                );
+                Ok(None)
+            },
+        ));
+        let q2 = Arc::clone(&queued);
+        let cc = Arc::clone(&collage_cancelled);
+        assert!(schedule.submit(
+            collage_path.clone(),
+            || {},
+            move |task| {
+                q2.lock().unwrap().push(task);
+                true
+            },
+            true,
+            move |_, cancel| {
+                cc.store(
+                    cancel.load(std::sync::atomic::Ordering::Acquire) != 0,
+                    std::sync::atomic::Ordering::Release,
+                );
+                Ok(None)
+            },
+        ));
+
+        // Normal foreground selection preserves an in-flight full neighbor
+        // decode, while cancelling downscaled collage decodes.
+        schedule.prepare_for_foreground_load(&neighbor, false);
+        schedule.prepare_for_foreground_load(&collage_path, false);
+
+        let tasks: Vec<_> = queued.lock().unwrap().drain(..).collect();
+        for task in tasks {
+            task();
+        }
+        assert!(
+            !neighbor_cancelled.load(std::sync::atomic::Ordering::Acquire),
+            "full-resolution in-flight neighbor prefetch should continue racing"
+        );
+        assert!(
+            collage_cancelled.load(std::sync::atomic::Ordering::Acquire),
+            "collage prefetch must be cancelled before foreground selection"
+        );
+        let _ = schedule.poll();
+
+        // Explicit refresh cancels even a full-resolution in-flight neighbor.
+        let refresh_cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let rc = Arc::clone(&refresh_cancelled);
+        let q3 = Arc::clone(&queued);
+        assert!(schedule.submit(
+            neighbor.clone(),
+            || {},
+            move |task| {
+                q3.lock().unwrap().push(task);
+                true
+            },
+            false,
+            move |_, cancel| {
+                rc.store(
+                    cancel.load(std::sync::atomic::Ordering::Acquire) != 0,
+                    std::sync::atomic::Ordering::Release,
+                );
+                Ok(None)
+            },
+        ));
+        schedule.prepare_for_foreground_load(&neighbor, true);
+        queued.lock().unwrap().pop().unwrap()();
+        assert!(refresh_cancelled.load(std::sync::atomic::Ordering::Acquire));
     }
 }

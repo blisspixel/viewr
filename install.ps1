@@ -26,6 +26,34 @@ function Get-Sha256([string]$Path) {
     (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()
 }
 
+function Remove-DirectoryWithRetry([string]$Directory, [int]$MaxAttempts = 10) {
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        if (-not (Test-Path -LiteralPath $Directory)) {
+            return
+        }
+        try {
+            [IO.Directory]::Delete($Directory, $true)
+            return
+        }
+        catch {
+            $inner = if ($null -ne $_.Exception.InnerException) {
+                $_.Exception.InnerException
+            }
+            else {
+                $_.Exception
+            }
+            if ($inner -is [IO.DirectoryNotFoundException]) {
+                return
+            }
+            $transient = ($inner -is [IO.IOException]) -or ($inner -is [UnauthorizedAccessException])
+            if (-not $transient -or $attempt -eq $MaxAttempts) {
+                throw
+            }
+            Start-Sleep -Milliseconds (50 * $attempt)
+        }
+    }
+}
+
 function Invoke-ViewrProbe(
     [string]$Binary,
     [ValidateSet("--version", "doctor")][string]$Argument,
@@ -186,7 +214,7 @@ if ($Uninstall) {
     $removed = $false
     if (Test-Path -LiteralPath $InstallDir) {
         Test-OwnedViewrDirectory $InstallDir
-        [IO.Directory]::Delete($InstallDir, $true)
+        Remove-DirectoryWithRetry $InstallDir
         $removed = $true
     }
     if (-not $NoPath) {
@@ -642,7 +670,7 @@ try {
         }
         if ($hadPrevious -and (Test-Path -LiteralPath $backup)) {
             try {
-                [IO.Directory]::Delete($backup, $true)
+                Remove-DirectoryWithRetry $backup
             }
             catch {
                 Write-Warning "The previous installer-owned directory remains at $backup and can be removed after inspection."
@@ -651,7 +679,12 @@ try {
     }
     catch {
         if (Test-Path -LiteralPath $stage) {
-            [IO.Directory]::Delete($stage, $true)
+            try {
+                Remove-DirectoryWithRetry $stage
+            }
+            catch {
+                Write-Warning "The staging directory remains at $stage and can be removed after inspection."
+            }
         }
         throw
     }
@@ -731,6 +764,11 @@ try {
 }
 finally {
     if (Test-Path -LiteralPath $temporary) {
-        [IO.Directory]::Delete($temporary, $true)
+        try {
+            Remove-DirectoryWithRetry $temporary
+        }
+        catch {
+            Write-Warning "Temporary installer files remain at $temporary and can be removed after inspection."
+        }
     }
 }

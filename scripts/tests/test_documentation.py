@@ -303,6 +303,13 @@ class DocumentationTests(unittest.TestCase):
                 "notarized",
                 "Representative-hardware",
             ),
+            "docs/releases/v0.8.3.md": (
+                "security, reliability, accessibility, localization, and quality patch over",
+                "GitHub build-provenance attestations",
+                "not Authenticode-signed",
+                "notarized",
+                "Representative-hardware",
+            ),
             "CHANGELOG.md": (
                 "## 0.8.2 - 2026-12-15",
                 "## 0.8.1 - 2026-12-08",
@@ -407,9 +414,10 @@ class DocumentationTests(unittest.TestCase):
             roadmap,
         )
         self.assertIn(
-            "`0.8.2`, the published security, concurrency, compare-accessibility",
+            "`0.8.3`, prepared for the security, reliability, accessibility, localization",
             publishing,
         )
+        self.assertNotIn("`0.8.3`, verified candidate and tag-ready", publishing)
         self.assertNotIn("`0.8.2`, verified candidate and tag-ready", publishing)
         self.assertIn("candidate run 49472677149", publishing)
         self.assertIn("Tag release run 49487355356", publishing)

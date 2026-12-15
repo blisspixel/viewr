@@ -4,8 +4,9 @@
 macOS, and Linux. Semantic unit tests, contrast tests, keyboard tests, cross-target
 builds, and an external Windows UI Automation smoke test pass. Windows CI retries
 transient UI Automation focus rejection without weakening semantic assertions.
-Manual Narrator, VoiceOver, and Orca acceptance remains open. The v0.8.1 preview
-does not claim that native assistive-technology matrix has passed.
+Manual Narrator, VoiceOver, and Orca acceptance remains open. The current
+pre-1.0 preview does not claim that native assistive-technology matrix has
+passed.
 
 ## Product contract
 
@@ -38,21 +39,25 @@ The minimum contract is:
   accessible menu names. Tools and Folder Previews also expose collapse and expansion
   actions.
 - Full-Image Collage exposes every ready complete photo as a position-only list
-  item with native selected state, without putting a filename into the grid or
-  selection into the name. Keyboard focus follows the selected photo, so the
-  photo a screen reader announces is the one Delete acts on. Folder Previews
-  thumbnails are exposed the same way. Up enters at four photos. Another Up
-  shows nine, and another shows twelve. Left and Right move selection. Down
-  steps back and opens the focused photo from the four-photo page. Enter opens
-  from any level. Page Up and Page Down change groups, and Escape returns.
-  Loading and memory-constrained ready counts remain textual.
+  item inside an enclosing named `List` container (`Full-image collage photos`)
+  with native selected state, without putting a filename into the grid or
+  selection into the name. Keyboard focus follows the selected photo whenever
+  no modal or popup owns focus, so the photo a screen reader announces is the
+  one Delete acts on. Folder Previews thumbnails are exposed inside an enclosing
+  `List` container (`Folder previews`) the same way. Up enters at four photos.
+  Another Up shows nine, and another shows twelve. Left and Right move
+  selection. Down steps back and opens the focused photo from the four-photo
+  page. Enter opens from any level. Page Up and Page Down change groups, and
+  Escape returns. Loading and memory-constrained ready counts remain textual.
 - Two-Up Compare (`Shift+C` or View > Two-Up Compare) exposes both panes inside
-  a named list with per-pane selection and focus tracking. `Tab` switches pane
-  focus, navigation keys step the focused pane, `0` through `5` rate the focused
-  pane (showing the rating chip for that pane), Delete/Shift+Delete/U curate the
-  focused pane, and `Enter` or `Escape` exits to single photo or collage.
-  Alignment mode (`Pixel-aligned` versus relative position) and loading status
-  remain textual.
+  a named list with per-pane selection and focus tracking while deferring
+  cleanly to open modals. `Tab` and `Shift+Tab` switch pane focus, navigation
+  keys step the focused pane, `0` through `5` rate the focused pane (showing
+  the rating chip for that pane), `Ctrl/Cmd+C` copies the focused pane,
+  Delete/Shift+Delete/U curate the focused pane, `Shift+G` switches to or
+  returns to collage, and `Down`, `Enter`, or `Escape` exits to single photo or
+  collage. Alignment mode (`Pixel-aligned` versus relative position) and
+  loading status remain textual.
 - Edit > Rating exposes Unrated and ratings 1 through 5 as a selected radio group
   with `0` through `5` shortcut text. View > Rating Filter exposes All images,
   Unrated, and minimum ratings 1 through 5 as a separate selected radio group.

@@ -19,8 +19,8 @@ Two rules hold across every phase:
 | Item | State |
 | --- | --- |
 | Published install target | Immutable [v0.8.3](https://github.com/blisspixel/viewr/releases/tag/v0.8.3), the security, reliability, accessibility, localization, and quality patch, with its uncollected acceptance rows disclosed |
-| Workspace version | `0.8.4`, prepared for the security, reliability, accessibility, localization, and quality patch over `v0.8.3` |
-| Source after that tag | Candidate preparation for `v0.8.4` (`docs/releases/v0.8.4.md`, [Unreleased](../CHANGELOG.md)); `README.md` and `docs/INSTALL.md` stay on `v0.8.3` until tag-ready |
+| Workspace version | `0.8.4`, verified candidate and tag-ready for the security, reliability, accessibility, localization, and quality patch (not yet tagged or published) |
+| Source after that tag | Status-only tag-ready record for `v0.8.4` |
 | Active milestone | **v0.9.0** publisher authentication (Windows Authenticode, macOS Developer ID signing and notarization, verified Linux package) plus remaining representative-hardware and assistive-technology acceptance rows |
 | Next version update | Advance to v0.9.0 only in a reviewed release-preparation change after signing credentials and acceptance gates are ready |
 | Next tag allowed | **v0.9.0** after publisher authentication and remaining acceptance gates close (narrow patch tags or post-v0.8 feature work stay on `main` first) |
@@ -157,7 +157,7 @@ v0.8.2  Security, concurrency, QoL patch  [released, acceptance rows open]
 v0.8.3  Security, a11y, l10n, QoL patch   [released, acceptance rows open]
    |
    v
-v0.8.4  Security, a11y, l10n, QoL patch   [candidate, acceptance rows open]
+v0.8.4  Security, a11y, l10n, QoL patch   [tag-ready, acceptance rows open]
    |
    v
 v0.9.0  Publisher-authenticated RC        [next]
@@ -301,6 +301,7 @@ history.
 | Security and compare patch released | `0.8.1` | Candidate commit `8d93fb4a21568b650b4becadb082ee454e20d48d`, [candidate run 48098010386](https://github.com/blisspixel/viewr/actions/runs/48098010386), and tag commit `20dec71c7537426e84ad201d83c4b28ce736c516` | [Release run 48134207940](https://github.com/blisspixel/viewr/actions/runs/48134207940) passed and published twelve immutable assets. Local `verify-published` and extracted Windows `viewr doctor` passed; Linux GLIBC floor is 2.39. Hardware, screen-reader, macOS bundle, Windows/macOS interactive association, original-M1, and native catalog rows remain open |
 | Security, concurrency, and quality patch released | `0.8.2` | Candidate commit `1ff4d2067e35b3be34cd630ff198c5b2bd386742`, [candidate run 49472677149](https://github.com/blisspixel/viewr/actions/runs/49472677149), and tag commit `963314726bcb88feb1f8744eedfa78d7b096f9ae` | [Release run 49487355356](https://github.com/blisspixel/viewr/actions/runs/49487355356) passed and published twelve immutable assets. Local `verify-published` and extracted Windows `viewr doctor` passed; Linux GLIBC floor is 2.39. Hardware, screen-reader, macOS bundle, Windows/macOS interactive association, original-M1, and native catalog rows remain open |
 | Security, reliability, accessibility, and QoL patch released | `0.8.3` | Candidate commit `275287684cd3097081eab10567251ad0ca62789d`, [candidate run 49557180436](https://github.com/blisspixel/viewr/actions/runs/49557180436), and tag commit `29b1d000230758270378937215654b7377f147ac` | [Release run 49567726072](https://github.com/blisspixel/viewr/actions/runs/49567726072) passed and published twelve immutable assets. Local `verify-published` and extracted Windows `viewr doctor` passed; Linux GLIBC floor is 2.39. Hardware, screen-reader, macOS bundle, Windows/macOS interactive association, original-M1, and native catalog rows remain open |
+| Security, reliability, accessibility, and QoL patch candidate | `0.8.4` | Candidate commit `26ad2a27141456e2cce413ef042dde92e0fe5422` and [candidate run 49668036546](https://github.com/blisspixel/viewr/actions/runs/49668036546) | Tag-ready; verify CI and fuzz on the tag-ready commit, then publish annotated tag `v0.8.4` |
 
 The semantic version is not changed on every development commit. Before a
 milestone evidence cycle starts, it is advanced once to the intended tag so the

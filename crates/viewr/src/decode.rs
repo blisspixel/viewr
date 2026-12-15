@@ -1866,42 +1866,112 @@ fn enforce_png_icc_limit(reader: &mut (impl Read + Seek)) -> Result<(), Error> {
 fn read_next_jpeg_marker(
     reader: &mut (impl Read + Seek),
     pending_marker: &mut Option<u8>,
-) -> Option<u8> {
+    scanned_bytes: &mut u64,
+) -> Result<Option<u8>, Error> {
     if let Some(marker) = pending_marker.take() {
-        return Some(marker);
+        return Ok(Some(marker));
     }
     let mut byte = [0_u8; 1];
-    reader.read_exact(&mut byte).ok()?;
-    if byte[0] != 0xff {
-        return None;
+    loop {
+        if reader.read_exact(&mut byte).is_err() {
+            return Ok(None);
+        }
+        *scanned_bytes = scanned_bytes.saturating_add(1);
+        if *scanned_bytes > JPEG_EOI_MAX_STREAM {
+            return Err(Error::Decode("JPEG stream exceeds safety limit".into()));
+        }
+        if byte[0] == 0xff {
+            break;
+        }
     }
     loop {
-        reader.read_exact(&mut byte).ok()?;
+        if reader.read_exact(&mut byte).is_err() {
+            return Ok(None);
+        }
+        *scanned_bytes = scanned_bytes.saturating_add(1);
+        if *scanned_bytes > JPEG_EOI_MAX_STREAM {
+            return Err(Error::Decode("JPEG stream exceeds safety limit".into()));
+        }
         if byte[0] != 0xff {
-            return Some(byte[0]);
+            return Ok(Some(byte[0]));
         }
     }
 }
 
-fn skip_progressive_sos_scan(
-    reader: &mut (impl Read + Seek),
-    entropy_scanned_bytes: &mut u64,
-) -> Result<Option<u8>, Error> {
+fn read_sos_components_and_skip_header(reader: &mut (impl Read + Seek)) -> Option<u8> {
     let mut len_buf = [0_u8; 2];
-    if reader.read_exact(&mut len_buf).is_err() {
-        return Ok(None);
-    }
+    reader.read_exact(&mut len_buf).ok()?;
     let length = u16::from_be_bytes(len_buf);
-    if length < 2 {
-        return Ok(None);
+    if length < 3 {
+        return None;
     }
-    if reader
-        .seek(SeekFrom::Current(i64::from(length - 2)))
-        .is_err()
-    {
-        return Ok(None);
+    let mut ns = [0_u8; 1];
+    reader.read_exact(&mut ns).ok()?;
+    reader.seek(SeekFrom::Current(i64::from(length - 3))).ok()?;
+    Some(ns[0])
+}
+
+#[derive(Default)]
+struct JpegMetadataTotals {
+    icc: u64,
+    exif: u64,
+    comment: u64,
+    total: u64,
+}
+
+fn account_jpeg_metadata_segment(
+    reader: &mut (impl Read + Seek),
+    marker: u8,
+    payload_len: u64,
+    max_icc: u64,
+    totals: &mut JpegMetadataTotals,
+) -> Result<Option<u64>, Error> {
+    totals.total = totals.total.saturating_add(payload_len);
+    if totals.total > MAX_JPEG_METADATA_BYTES {
+        return Err(Error::Decode(
+            "JPEG embedded metadata exceeds safety limit".into(),
+        ));
     }
-    scan_jpeg_entropy_to_next_marker(reader, entropy_scanned_bytes)
+    if marker == 0xfe {
+        totals.comment = totals.comment.saturating_add(payload_len);
+        if totals.comment > MAX_JPEG_COMMENT_BYTES {
+            return Err(Error::Decode(
+                "JPEG comment metadata exceeds safety limit".into(),
+            ));
+        }
+        return Ok(Some(0));
+    }
+    if marker == 0xe1 && payload_len >= 6 {
+        let mut prefix = [0_u8; 6];
+        if reader.read_exact(&mut prefix).is_err() {
+            return Ok(None);
+        }
+        if &prefix == b"Exif\0\0" {
+            totals.exif = totals.exif.saturating_add(payload_len - 6);
+            if totals.exif > crate::image_info::MAX_EXIF_BYTES {
+                return Err(Error::Decode(
+                    "JPEG EXIF payload exceeds safety limit".into(),
+                ));
+            }
+        }
+        return Ok(Some(6));
+    }
+    if marker == 0xe2 && payload_len >= 14 {
+        let mut prefix = [0_u8; 12];
+        if reader.read_exact(&mut prefix).is_err() {
+            return Ok(None);
+        }
+        if &prefix == b"ICC_PROFILE\0" {
+            totals.icc = totals.icc.saturating_add(payload_len - 14);
+            if totals.icc > max_icc {
+                return Err(Error::Decode(
+                    "JPEG ICC profile exceeds safety limit".into(),
+                ));
+            }
+        }
+        return Ok(Some(12));
+    }
+    Ok(Some(0))
 }
 
 fn enforce_jpeg_metadata_limit(reader: &mut (impl Read + Seek)) -> Result<(), Error> {
@@ -1910,17 +1980,17 @@ fn enforce_jpeg_metadata_limit(reader: &mut (impl Read + Seek)) -> Result<(), Er
         return Ok(());
     }
 
-    let mut icc_bytes = 0_u64;
-    let mut exif_bytes = 0_u64;
-    let mut comment_bytes = 0_u64;
-    let mut total_metadata_bytes = 0_u64;
+    let mut totals = JpegMetadataTotals::default();
     let mut is_progressive = false;
+    let mut frame_components: Option<u8> = None;
     let mut pending_marker: Option<u8> = None;
-    let mut entropy_scanned_bytes = 0_u64;
+    let mut entropy_scanned_bytes = 2_u64;
     let max_icc = u64::try_from(MAX_ICC_PROFILE_BYTES).unwrap_or(u64::MAX);
 
     for _ in 0..MAX_CONTAINER_CHUNKS {
-        let Some(marker) = read_next_jpeg_marker(reader, &mut pending_marker) else {
+        let Some(marker) =
+            read_next_jpeg_marker(reader, &mut pending_marker, &mut entropy_scanned_bytes)?
+        else {
             return Ok(());
         };
         if marker == 0xd9 {
@@ -1928,10 +1998,16 @@ fn enforce_jpeg_metadata_limit(reader: &mut (impl Read + Seek)) -> Result<(), Er
         }
         is_progressive |= matches!(marker, 0xc2 | 0xc6 | 0xca | 0xce);
         if marker == 0xda {
-            if !is_progressive {
+            let Some(scan_components) = read_sos_components_and_skip_header(reader) else {
+                return Ok(());
+            };
+            let multi_scan =
+                is_progressive || frame_components.is_some_and(|total| scan_components < total);
+            if !multi_scan {
                 return Ok(());
             }
-            let Some(next) = skip_progressive_sos_scan(reader, &mut entropy_scanned_bytes)? else {
+            let Some(next) = scan_jpeg_entropy_to_next_marker(reader, &mut entropy_scanned_bytes)?
+            else {
                 return Ok(());
             };
             pending_marker = Some(next);
@@ -1949,53 +2025,25 @@ fn enforce_jpeg_metadata_limit(reader: &mut (impl Read + Seek)) -> Result<(), Er
             return Ok(());
         }
         let payload_len = u64::from(length - 2);
-        let mut consumed = 0_u64;
-
-        if matches!(marker, 0xe0..=0xef | 0xfe) {
-            total_metadata_bytes = total_metadata_bytes.saturating_add(payload_len);
-            if total_metadata_bytes > MAX_JPEG_METADATA_BYTES {
-                return Err(Error::Decode(
-                    "JPEG embedded metadata exceeds safety limit".into(),
-                ));
-            }
-        }
-        if marker == 0xfe {
-            comment_bytes = comment_bytes.saturating_add(payload_len);
-            if comment_bytes > MAX_JPEG_COMMENT_BYTES {
-                return Err(Error::Decode(
-                    "JPEG comment metadata exceeds safety limit".into(),
-                ));
-            }
-        } else if marker == 0xe1 && payload_len >= 6 {
-            let mut prefix = [0_u8; 6];
-            if reader.read_exact(&mut prefix).is_err() {
+        let consumed = if matches!(marker, 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf)
+            && payload_len >= 6
+        {
+            let mut sof = [0_u8; 6];
+            if reader.read_exact(&mut sof).is_err() {
                 return Ok(());
             }
-            consumed = 6;
-            if &prefix == b"Exif\0\0" {
-                exif_bytes = exif_bytes.saturating_add(payload_len - 6);
-                if exif_bytes > crate::image_info::MAX_EXIF_BYTES {
-                    return Err(Error::Decode(
-                        "JPEG EXIF payload exceeds safety limit".into(),
-                    ));
-                }
-            }
-        } else if marker == 0xe2 && payload_len >= 14 {
-            let mut prefix = [0_u8; 12];
-            if reader.read_exact(&mut prefix).is_err() {
+            frame_components = Some(sof[5]);
+            6
+        } else if matches!(marker, 0xe0..=0xef | 0xfe) {
+            let Some(consumed) =
+                account_jpeg_metadata_segment(reader, marker, payload_len, max_icc, &mut totals)?
+            else {
                 return Ok(());
-            }
-            consumed = 12;
-            if &prefix == b"ICC_PROFILE\0" {
-                icc_bytes = icc_bytes.saturating_add(payload_len - 14);
-                if icc_bytes > max_icc {
-                    return Err(Error::Decode(
-                        "JPEG ICC profile exceeds safety limit".into(),
-                    ));
-                }
-            }
-        }
-
+            };
+            consumed
+        } else {
+            0
+        };
         let Ok(offset) = i64::try_from(payload_len.saturating_sub(consumed)) else {
             return Ok(());
         };
@@ -2027,7 +2075,7 @@ fn scan_jpeg_entropy_to_next_marker(
                     continue;
                 }
                 saw_ff = false;
-                if byte == 0x00 || (0xd0..=0xd7).contains(&byte) {
+                if matches!(byte, 0x00 | 0x01 | 0xd0..=0xd8) {
                     continue;
                 }
                 let unread = read - index - 1;
@@ -2038,6 +2086,9 @@ fn scan_jpeg_entropy_to_next_marker(
                     }
                 }
                 *scanned_bytes = scanned_bytes.saturating_add((index + 1) as u64);
+                if *scanned_bytes > JPEG_EOI_MAX_STREAM {
+                    return Err(Error::Decode("JPEG stream exceeds safety limit".into()));
+                }
                 return Ok(Some(byte));
             }
             if byte == 0xff {
@@ -2664,6 +2715,7 @@ fn validate_openexr_header(reader: &mut (impl Read + Seek)) -> Result<(), Error>
         ));
     }
     let is_multipart = (version_field & 0x1000) != 0;
+    let is_single_layer_tiled = (version_field & 0x0200) != 0;
     let max_parts = if is_multipart { MAX_EXR_PARTS } else { 1 };
     let mut offset = 8usize;
     let mut total_chunks = 0_u64;
@@ -2677,7 +2729,7 @@ fn validate_openexr_header(reader: &mut (impl Read + Seek)) -> Result<(), Error>
             return Ok(());
         }
         let (next_offset, part_chunks, part_layer_bytes) =
-            validate_openexr_part_header(&header_bytes, offset)?;
+            validate_openexr_part_header(&header_bytes, offset, is_single_layer_tiled)?;
         total_chunks = total_chunks
             .checked_add(part_chunks)
             .ok_or_else(|| Error::Decode("OpenEXR chunk count overflowed".into()))?;
@@ -2874,6 +2926,7 @@ fn parse_openexr_channels_bpp(value: &[u8]) -> Result<u64, Error> {
 fn check_openexr_part_limits(
     data_window: Option<(u64, u64)>,
     tile_desc: Option<ExrTileDesc>,
+    is_tiled: bool,
     channel_bytes_per_pixel: Option<u64>,
     compression: Option<u8>,
 ) -> Result<(u64, u64), Error> {
@@ -2899,7 +2952,10 @@ fn check_openexr_part_limits(
     let max_layer_bytes = pixels
         .checked_mul(bpp)
         .ok_or_else(|| Error::Decode("OpenEXR layer size overflowed".into()))?;
-    let (chunks, max_block_bytes) = if let Some(tiles) = tile_desc {
+    let (chunks, max_block_bytes) = if is_tiled {
+        let tiles = tile_desc.ok_or_else(|| {
+            Error::Decode("OpenEXR tiled header is missing tiles attribute".into())
+        })?;
         if tiles.width == 0
             || tiles.height == 0
             || tiles.width > u64::from(MAX_DECODE_DIMENSION)
@@ -2942,11 +2998,13 @@ fn check_openexr_part_limits(
 fn validate_openexr_part_header(
     bytes: &[u8],
     mut offset: usize,
+    is_single_layer_tiled: bool,
 ) -> Result<(usize, u64, u64), Error> {
     let mut data_window: Option<(u64, u64)> = None;
     let mut tile_desc: Option<ExrTileDesc> = None;
     let mut channel_bytes_per_pixel: Option<u64> = None;
     let mut compression: Option<u8> = None;
+    let mut part_type: Option<&[u8]> = None;
 
     for _ in 0..MAX_EXR_ATTRIBUTES_PER_PART {
         let Some(&first) = bytes.get(offset) else {
@@ -2955,9 +3013,20 @@ fn validate_openexr_part_header(
             ));
         };
         if first == 0 {
+            let is_tiled = match part_type {
+                None => is_single_layer_tiled,
+                Some(b"tiledimage") => true,
+                Some(b"deepscanline" | b"deeptile") => {
+                    return Err(Error::Decode(
+                        "OpenEXR deep data images are not supported".into(),
+                    ));
+                }
+                Some(_) => false,
+            };
             let (chunks, layer_bytes) = check_openexr_part_limits(
                 data_window,
                 tile_desc,
+                is_tiled,
                 channel_bytes_per_pixel,
                 compression,
             )?;
@@ -3002,6 +3071,8 @@ fn validate_openexr_part_header(
             channel_bytes_per_pixel = Some(parse_openexr_channels_bpp(value)?);
         } else if name == b"compression" && attr_type == b"compression" && value.len() == 1 {
             compression = Some(value[0]);
+        } else if name == b"type" && attr_type == b"string" {
+            part_type = Some(value);
         }
 
         offset = value_end;
@@ -5556,6 +5627,7 @@ mod tests {
         one_level_tile[0..4].copy_from_slice(&1_u32.to_le_bytes());
         one_level_tile[4..8].copy_from_slice(&1_u32.to_le_bytes());
         for _ in 0..2 {
+            push_attr(&mut multipart, b"type", b"string", b"tiledimage");
             push_attr(&mut multipart, b"dataWindow", b"box2i", &box2i(400, 400));
             push_attr(&mut multipart, b"tiles", b"tiledesc", &one_level_tile);
             multipart.push(0);
@@ -5672,9 +5744,14 @@ mod tests {
             level_mode: 0,
             rounding_mode: 0,
         };
-        let err =
-            super::check_openexr_part_limits(Some((1, 1)), Some(huge_tile), Some(16), Some(0))
-                .unwrap_err();
+        let err = super::check_openexr_part_limits(
+            Some((1, 1)),
+            Some(huge_tile),
+            true,
+            Some(16),
+            Some(0),
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("safety limits"), "{err}");
 
         // RLE compression (1) with a 2 MiB block could amplify 64x into 128 MiB+.
@@ -5687,7 +5764,26 @@ mod tests {
         let err = super::check_openexr_part_limits(
             Some((512, 256)),
             Some(large_rle_tile),
+            true,
             Some(16),
+            Some(1),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("safety limits"), "{err}");
+
+        // Scanline EXR (`is_tiled = false`) with a dummy small `tiles` attribute must
+        // still enforce the scanline RLE block limit (65535 * 256 = 16 MiB > 1 MiB).
+        let dummy_small_tile = super::ExrTileDesc {
+            width: 16,
+            height: 1,
+            level_mode: 0,
+            rounding_mode: 0,
+        };
+        let err = super::check_openexr_part_limits(
+            Some((65_535, 1)),
+            Some(dummy_small_tile),
+            false,
+            Some(256),
             Some(1),
         )
         .unwrap_err();
@@ -5704,6 +5800,7 @@ mod tests {
             super::check_openexr_part_limits(
                 Some((256, 256)),
                 Some(small_rle_tile),
+                true,
                 Some(16),
                 Some(1),
             )
@@ -5742,16 +5839,17 @@ mod tests {
     #[test]
     fn progressive_jpeg_inter_scan_metadata_flood_is_rejected() {
         let mut jpeg = Vec::new();
-        jpeg.extend_from_slice(&[0xff, 0xd8]); // SOI
+        jpeg.extend_from_slice(&[0xff, 0xd8, 0x00]); // SOI + non-0xFF padding byte
         // Minimal SOF2 (progressive) 1x1 marker.
         jpeg.extend_from_slice(&[0xff, 0xc2, 0x00, 0x0b, 8, 0, 1, 0, 1, 1, 1, 0x11, 0]);
-        // Minimal SOS header + 2 entropy bytes (including 0xFF 0x00 stuffed byte).
+        // Minimal SOS header + entropy bytes containing 0xFF 0x00 stuffing and 0xFF 0x01 TEM.
         jpeg.extend_from_slice(&[0xff, 0xda, 0x00, 0x08, 1, 1, 0, 0, 63, 0]);
-        jpeg.extend_from_slice(&[0x12, 0xff, 0x00, 0x34]);
-        // Inter-scan APP2 ICC_PROFILE segments totaling > 10 MiB.
+        jpeg.extend_from_slice(&[0x12, 0xff, 0x00, 0xff, 0x01, 0x34]);
+        // Inter-scan APP2 ICC_PROFILE segments totaling > 10 MiB (with 0x00 padding between markers).
         let chunk_payload = 60_000_usize;
         let seg_len = u16::try_from(2 + 14 + chunk_payload).unwrap();
         for seq in 1..=180_u8 {
+            jpeg.push(0x00);
             jpeg.extend_from_slice(&[0xff, 0xe2]);
             jpeg.extend_from_slice(&seg_len.to_be_bytes());
             jpeg.extend_from_slice(b"ICC_PROFILE\0");
@@ -5761,6 +5859,27 @@ mod tests {
         jpeg.extend_from_slice(&[0xff, 0xd9]); // EOI
 
         let err = super::enforce_jpeg_metadata_limit(&mut Cursor::new(jpeg)).unwrap_err();
+        assert!(err.to_string().contains("ICC profile"), "{err}");
+
+        // Multi-scan non-interleaved baseline SOF0 (3 components, SOS has 1 component) must
+        // also enforce inter-scan metadata limits.
+        let mut baseline_multiscan = Vec::new();
+        baseline_multiscan.extend_from_slice(&[0xff, 0xd8]);
+        baseline_multiscan.extend_from_slice(&[
+            0xff, 0xc0, 0x00, 0x11, 8, 0, 1, 0, 1, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0,
+        ]);
+        baseline_multiscan.extend_from_slice(&[0xff, 0xda, 0x00, 0x08, 1, 1, 0, 0, 63, 0]);
+        baseline_multiscan.extend_from_slice(&[0x12, 0x34]);
+        for seq in 1..=180_u8 {
+            baseline_multiscan.extend_from_slice(&[0xff, 0xe2]);
+            baseline_multiscan.extend_from_slice(&seg_len.to_be_bytes());
+            baseline_multiscan.extend_from_slice(b"ICC_PROFILE\0");
+            baseline_multiscan.extend_from_slice(&[seq, 180]);
+            baseline_multiscan.extend(std::iter::repeat_n(0_u8, chunk_payload));
+        }
+        baseline_multiscan.extend_from_slice(&[0xff, 0xd9]);
+        let err =
+            super::enforce_jpeg_metadata_limit(&mut Cursor::new(baseline_multiscan)).unwrap_err();
         assert!(err.to_string().contains("ICC profile"), "{err}");
     }
 }

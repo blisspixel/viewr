@@ -1471,6 +1471,12 @@ pub(crate) fn replace_file_no_follow(target: &Path, replacement: &Path) -> io::R
         .open(replacement)?;
 
     let wide_target = target.as_os_str().encode_wide().collect::<Vec<u16>>();
+    if wide_target.is_empty() || wide_target.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "target path is empty or contains an interior NUL",
+        ));
+    }
     let name_bytes = wide_target
         .len()
         .checked_mul(size_of::<u16>())
@@ -2696,18 +2702,28 @@ fn take_number(it: &mut Peekable<Chars>) -> (u64, u32) {
 }
 
 /// Whether `name` is a Windows reserved DOS device name (`CON`, `PRN`, `AUX`,
-/// `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`, with any extension or trailing spaces)
-/// or ends with a trailing dot or space, which Win32 path normalization mangles
-/// when a `\\?\` verbatim prefix is stripped.
+/// `NUL`, `CONIN$`, `CONOUT$`, `COM1`-`COM9`, `COM¹`-`COM³`, `LPT1`-`LPT9`,
+/// `LPT¹`-`LPT³`, with any extension, ADS colon, or trailing spaces) or ends
+/// with a trailing dot or space, which Win32 path normalization mangles when a
+/// `\\?\` verbatim prefix is stripped.
+#[cfg_attr(
+    not(target_os = "windows"),
+    allow(
+        dead_code,
+        reason = "exercised on Windows and by cross-platform unit tests"
+    )
+)]
 #[must_use]
 pub(crate) fn is_windows_reserved_filename(name: &OsStr) -> bool {
-    let Some(text) = name.to_str() else {
-        return false;
-    };
-    if text.is_empty() || text.ends_with('.') || text.ends_with(' ') {
+    let text = name.to_string_lossy();
+    if text.is_empty() || text.ends_with('.') || text.ends_with(' ') || text.contains(':') {
         return true;
     }
-    let stem = text.split('.').next().unwrap_or(text).trim_end_matches(' ');
+    let stem = text
+        .split(['.', ':'])
+        .next()
+        .unwrap_or(text.as_ref())
+        .trim_end_matches(' ');
     let upper = stem.to_ascii_uppercase();
     matches!(
         upper.as_str(),
@@ -2715,6 +2731,8 @@ pub(crate) fn is_windows_reserved_filename(name: &OsStr) -> bool {
             | "PRN"
             | "AUX"
             | "NUL"
+            | "CONIN$"
+            | "CONOUT$"
             | "COM1"
             | "COM2"
             | "COM3"
@@ -2724,6 +2742,9 @@ pub(crate) fn is_windows_reserved_filename(name: &OsStr) -> bool {
             | "COM7"
             | "COM8"
             | "COM9"
+            | "COM\u{00b9}"
+            | "COM\u{00b2}"
+            | "COM\u{00b3}"
             | "LPT1"
             | "LPT2"
             | "LPT3"
@@ -2733,6 +2754,9 @@ pub(crate) fn is_windows_reserved_filename(name: &OsStr) -> bool {
             | "LPT7"
             | "LPT8"
             | "LPT9"
+            | "LPT\u{00b9}"
+            | "LPT\u{00b2}"
+            | "LPT\u{00b3}"
     )
 }
 
@@ -3921,8 +3945,13 @@ mod tests {
             "NUL.png",
             "PRN.tiff",
             "AUX.webp",
+            "CONIN$",
+            "conout$.png",
             "COM1.jpg",
+            "com\u{00b9}.jpg",
             "lpt9.png",
+            "LPT\u{00b3}.png",
+            "CON:stream.jpg",
             "CON .jpg",
             "photo.jpg.",
             "photo.jpg ",

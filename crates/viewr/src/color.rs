@@ -201,10 +201,7 @@ fn validate_icc_mluc_tag(
     else {
         return false;
     };
-    if record_count == 0 {
-        return true;
-    }
-    if record_count > MAX_ICC_MLUC_RECORDS_PER_TAG || record_size < 12 {
+    if record_count == 0 || record_count > MAX_ICC_MLUC_RECORDS_PER_TAG || record_size != 12 {
         return false;
     }
     let Some(next_total_records) = total_records.checked_add(record_count) else {
@@ -331,6 +328,24 @@ mod tests {
         let icc = synthetic_icc_with_tags(&[(*b"desc", &mluc)]);
         assert!(!validate_icc_profile_structure(&icc));
         assert!(parse_bounded_icc_profile(&icc).is_none());
+
+        // Non-12 record_size must be rejected because moxcms steps by hardcoded 12 bytes.
+        let mut bad_stride = Vec::new();
+        bad_stride.extend_from_slice(b"mluc\0\0\0\0");
+        bad_stride.extend_from_slice(&1_u32.to_be_bytes());
+        bad_stride.extend_from_slice(&24_u32.to_be_bytes());
+        bad_stride.extend_from_slice(&[0_u8; 24]);
+        let bad_stride_icc = synthetic_icc_with_tags(&[(*b"desc", &bad_stride)]);
+        assert!(!validate_icc_profile_structure(&bad_stride_icc));
+
+        // Zero record_count must be rejected because moxcms still parses record 0.
+        let mut zero_count = Vec::new();
+        zero_count.extend_from_slice(b"mluc\0\0\0\0");
+        zero_count.extend_from_slice(&0_u32.to_be_bytes());
+        zero_count.extend_from_slice(&12_u32.to_be_bytes());
+        zero_count.extend_from_slice(&[0_u8; 12]);
+        let zero_count_icc = synthetic_icc_with_tags(&[(*b"desc", &zero_count)]);
+        assert!(!validate_icc_profile_structure(&zero_count_icc));
     }
 
     #[test]

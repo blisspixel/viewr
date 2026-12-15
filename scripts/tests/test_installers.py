@@ -757,6 +757,9 @@ class WindowsInstallerContractTests(unittest.TestCase):
         self,
     ) -> None:
         ps1 = (REPOSITORY_ROOT / "install.ps1").read_text(encoding="utf-8")
+        self.assertIn("TimeoutSec         = 60", ps1)
+        self.assertIn("MaximumRedirection = 5", ps1)
+        self.assertIn("OperationTimeoutSeconds", ps1)
         for line in ps1.splitlines():
             stripped = line.strip()
             if stripped.startswith(
@@ -766,8 +769,7 @@ class WindowsInstallerContractTests(unittest.TestCase):
                     "Invoke-WebRequest ",
                 )
             ):
-                self.assertIn("-TimeoutSec 60", stripped)
-                self.assertIn("-MaximumRedirection 5", stripped)
+                self.assertIn("@webParams", stripped)
         self.assertNotIn("ExtractToDirectory(", ps1)
         self.assertIn("$extractedBytes += [int64]$read", ps1)
         self.assertIn("$extractedBytes -gt $maxUncompressedBytes", ps1)

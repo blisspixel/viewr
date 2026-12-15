@@ -649,14 +649,25 @@ pub(crate) fn permanent_delete_source(
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
-        let parent = crate::fs::DirectorySource::open(parent_path).map_err(|error| {
+        let canonical_parent = parent_path.canonicalize().map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                GuardedActionError::Missing
+            } else {
+                GuardedActionError::OperationFailed(file_access_failure(error.kind()).to_owned())
+            }
+        })?;
+        let parent = crate::fs::DirectorySource::open(&canonical_parent).map_err(|error| {
             GuardedActionError::OperationFailed(file_access_failure(error.kind()).to_owned())
         })?;
         let entry_identity = parent.open_image_identity(file_name).map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
                 GuardedActionError::Missing
-            } else {
+            } else if error.kind() == std::io::ErrorKind::InvalidInput
+                || error.raw_os_error() == Some(libc::ELOOP)
+            {
                 GuardedActionError::Changed
+            } else {
+                GuardedActionError::Unavailable
             }
         })?;
         if !entry_identity.same_object(source) {
@@ -704,6 +715,13 @@ fn classify_source_match(
     }
 }
 
+#[cfg_attr(
+    unix,
+    allow(
+        dead_code,
+        reason = "used by non-Unix permanent_delete_source and unit tests"
+    )
+)]
 fn guarded_source_action_with<T>(
     path: &Path,
     source: &crate::fs::ImageSource,

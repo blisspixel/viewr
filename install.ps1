@@ -305,12 +305,21 @@ else {
             Stop-Install "requested release tag is not a supported semantic version"
         }
     }
+    $webParams = @{
+        UseBasicParsing    = $true
+        TimeoutSec         = 60
+        MaximumRedirection = 5
+        Headers            = $headers
+    }
+    if ((Get-Command Invoke-WebRequest).Parameters.ContainsKey("OperationTimeoutSeconds")) {
+        $webParams["OperationTimeoutSeconds"] = 60
+    }
     try {
         if ($Version -eq "latest") {
-            $release = Invoke-RestMethod -UseBasicParsing -TimeoutSec 60 -MaximumRedirection 5 -Headers $headers -Uri "$apiBase/releases/latest"
+            $release = Invoke-RestMethod @webParams -Uri "$apiBase/releases/latest"
         }
         else {
-            $release = Invoke-RestMethod -UseBasicParsing -TimeoutSec 60 -MaximumRedirection 5 -Headers $headers -Uri "$apiBase/releases/tags/$requestedTag"
+            $release = Invoke-RestMethod @webParams -Uri "$apiBase/releases/tags/$requestedTag"
         }
     }
     catch {
@@ -364,8 +373,8 @@ try {
     }
     else {
         Write-Host "Downloading viewr $releaseVersion for Windows x64..."
-        Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -MaximumRedirection 5 -Headers $headers -Uri $archiveAsset[0].browser_download_url -OutFile $archivePath
-        Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -MaximumRedirection 5 -Headers $headers -Uri $checksumAsset[0].browser_download_url -OutFile $checksumPath
+        Invoke-WebRequest @webParams -Uri $archiveAsset[0].browser_download_url -OutFile $archivePath
+        Invoke-WebRequest @webParams -Uri $checksumAsset[0].browser_download_url -OutFile $checksumPath
     }
 
     $checksumText = [IO.File]::ReadAllText($checksumPath).Replace("`r", "")

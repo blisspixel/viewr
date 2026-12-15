@@ -1566,7 +1566,7 @@ fn rewrite_start(
                 let key = format!("{prefix}:Rating");
                 rewritten.push_attribute((key.as_str(), value.as_str()));
             } else {
-                let prefix = unique_rating_prefix(&retained)?;
+                let prefix = unique_rating_prefix(&retained, retained_prefixes)?;
                 let declaration = format!("xmlns:{prefix}");
                 let key = format!("{prefix}:Rating");
                 rewritten.push_attribute((declaration.as_str(), XMP_NAMESPACE));
@@ -1586,7 +1586,10 @@ fn escape_double_quotes(raw_value: &str) -> String {
     }
 }
 
-fn unique_rating_prefix(attributes: &[(String, String)]) -> Result<String, MetadataError> {
+fn unique_rating_prefix(
+    attributes: &[(String, String)],
+    retained_prefixes: &std::collections::HashSet<String>,
+) -> Result<String, MetadataError> {
     for suffix in 0_u8..=64 {
         let candidate = if suffix == 0 {
             "viewrRating".to_owned()
@@ -1594,7 +1597,9 @@ fn unique_rating_prefix(attributes: &[(String, String)]) -> Result<String, Metad
             format!("viewrRating{suffix}")
         };
         let declaration = format!("xmlns:{candidate}");
-        if attributes.iter().all(|(key, _)| key != &declaration) {
+        if !retained_prefixes.contains(&candidate)
+            && attributes.iter().all(|(key, _)| key != &declaration)
+        {
             return Ok(candidate);
         }
     }
@@ -3551,10 +3556,15 @@ mod tests {
             String::from_utf8_lossy(&fs::read(&path_no_prefix).unwrap()).into_owned();
         assert!(final_no_prefix.contains("xmlns:viewrRating=\"http://ns.adobe.com/xap/1.0/\""));
         assert!(!final_no_prefix.contains("viewrRating1"));
+    }
+
+    #[test]
+    fn xmp_rewrite_preserves_referenced_viewr_prefix_and_avoids_shadowing_ancestor_prefix() {
+        let dir = tempfile::tempdir().unwrap();
 
         // If an input XMP packet uses `viewrRating` on another attribute, keep
         // the namespace declaration instead of leaving an unbound prefix.
-        let path_reused_prefix = workspace.path().join("viewr_prefix_in_use.jpg");
+        let path_reused_prefix = dir.path().join("viewr_prefix_in_use.jpg");
         let custom_xmp = b"http://ns.adobe.com/xap/1.0/\0<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" xmlns:viewrRating=\"http://ns.adobe.com/xap/1.0/\" viewrRating:CreatorTool=\"test\"/></rdf:RDF></x:xmpmeta>";
         fs::write(&path_reused_prefix, jpeg(&[segment(0xe1, custom_xmp)])).unwrap();
         let src_custom = ImageSource::open(&path_reused_prefix).unwrap();
@@ -3569,6 +3579,26 @@ mod tests {
             String::from_utf8_lossy(&fs::read(&path_reused_prefix).unwrap()).into_owned();
         assert!(final_custom.contains(r#"viewrRating:CreatorTool="test""#));
         assert!(final_custom.contains(r#"viewrRating:Rating="4""#));
+
+        // If an ancestor declares `xmlns:viewrRating` for a different namespace,
+        // `unique_rating_prefix` must choose `viewrRating1` instead of shadowing it.
+        let path_ancestor = dir.path().join("ancestor_viewr_prefix.jpg");
+        let ancestor_xmp = b"http://ns.adobe.com/xap/1.0/\0<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:viewrRating=\"http://example.com/other/\"><rdf:Description rdf:about=\"\" viewrRating:Tag=\"keep\"/></rdf:RDF></x:xmpmeta>";
+        fs::write(&path_ancestor, jpeg(&[segment(0xe1, ancestor_xmp)])).unwrap();
+        let src_ancestor = ImageSource::open(&path_ancestor).unwrap();
+        let written = write_rating(
+            &path_ancestor,
+            &src_ancestor,
+            RatingAssignment::Set(Rating::new(3).unwrap()),
+        )
+        .expect("ancestor non-XMP viewrRating prefix must not be shadowed");
+        assert_eq!(written.state, RatingState::Rated(Rating::new(3).unwrap()));
+        let final_ancestor =
+            String::from_utf8_lossy(&fs::read(&path_ancestor).unwrap()).into_owned();
+        assert!(final_ancestor.contains(r#"xmlns:viewrRating="http://example.com/other/""#));
+        assert!(final_ancestor.contains(r#"viewrRating:Tag="keep""#));
+        assert!(final_ancestor.contains(r#"xmlns:viewrRating1="http://ns.adobe.com/xap/1.0/""#));
+        assert!(final_ancestor.contains(r#"viewrRating1:Rating="3""#));
     }
 
     #[test]

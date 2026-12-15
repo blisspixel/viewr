@@ -226,9 +226,8 @@ fn harden_worker_process() -> Result<(), String> {
             return Err(format!("{label}: {}", std::io::Error::last_os_error()));
         }
     }
-    #[cfg(any(feature = "avif", feature = "heic"))]
     viewr_seccomp::apply_production_c_decoder_policy()
-        .map_err(|error| format!("C-decoder seccomp allowlist: {error}"))?;
+        .map_err(|error| format!("worker seccomp allowlist: {error}"))?;
     Ok(())
 }
 

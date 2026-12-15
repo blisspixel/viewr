@@ -305,12 +305,21 @@ else {
             Stop-Install "requested release tag is not a supported semantic version"
         }
     }
+    $webParams = @{
+        UseBasicParsing    = $true
+        TimeoutSec         = 60
+        MaximumRedirection = 5
+        Headers            = $headers
+    }
+    if ((Get-Command Invoke-WebRequest).Parameters.ContainsKey("OperationTimeoutSeconds")) {
+        $webParams["OperationTimeoutSeconds"] = 60
+    }
     try {
         if ($Version -eq "latest") {
-            $release = Invoke-RestMethod -UseBasicParsing -Headers $headers -Uri "$apiBase/releases/latest"
+            $release = Invoke-RestMethod @webParams -Uri "$apiBase/releases/latest"
         }
         else {
-            $release = Invoke-RestMethod -UseBasicParsing -Headers $headers -Uri "$apiBase/releases/tags/$requestedTag"
+            $release = Invoke-RestMethod @webParams -Uri "$apiBase/releases/tags/$requestedTag"
         }
     }
     catch {
@@ -364,8 +373,8 @@ try {
     }
     else {
         Write-Host "Downloading viewr $releaseVersion for Windows x64..."
-        Invoke-WebRequest -UseBasicParsing -Headers $headers -Uri $archiveAsset[0].browser_download_url -OutFile $archivePath
-        Invoke-WebRequest -UseBasicParsing -Headers $headers -Uri $checksumAsset[0].browser_download_url -OutFile $checksumPath
+        Invoke-WebRequest @webParams -Uri $archiveAsset[0].browser_download_url -OutFile $archivePath
+        Invoke-WebRequest @webParams -Uri $checksumAsset[0].browser_download_url -OutFile $checksumPath
     }
 
     $checksumText = [IO.File]::ReadAllText($checksumPath).Replace("`r", "")
@@ -383,6 +392,12 @@ try {
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $prefix = "viewr-$releaseVersion-$target"
+    $extractRoot = Join-Path $temporary "extract"
+    [IO.Directory]::CreateDirectory($extractRoot) | Out-Null
+    $extractRootFull = [IO.Path]::GetFullPath($extractRoot)
+    if (-not $extractRootFull.EndsWith([IO.Path]::DirectorySeparatorChar)) {
+        $extractRootFull += [IO.Path]::DirectorySeparatorChar
+    }
     $archive = [IO.Compression.ZipFile]::OpenRead($archivePath)
     try {
         $entries = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -416,13 +431,43 @@ try {
                 Stop-Install "release archive exceeds uncompressed size limits"
             }
         }
+        $extractedBytes = [int64]0
+        $copyBuffer = New-Object byte[] 65536
+        foreach ($entry in $archive.Entries) {
+            $relativeDestination = $entry.FullName.Replace('/', [IO.Path]::DirectorySeparatorChar)
+            $destinationPath = [IO.Path]::GetFullPath((Join-Path $extractRoot $relativeDestination))
+            if (-not $destinationPath.StartsWith($extractRootFull, [StringComparison]::OrdinalIgnoreCase)) {
+                Stop-Install "release archive contains an unsafe path"
+            }
+            $destinationDir = [IO.Path]::GetDirectoryName($destinationPath)
+            if (-not [string]::IsNullOrEmpty($destinationDir)) {
+                [IO.Directory]::CreateDirectory($destinationDir) | Out-Null
+            }
+            $inStream = $entry.Open()
+            try {
+                $outStream = [IO.File]::Create($destinationPath)
+                try {
+                    while (($read = $inStream.Read($copyBuffer, 0, $copyBuffer.Length)) -gt 0) {
+                        $extractedBytes += [int64]$read
+                        if ($extractedBytes -gt $maxUncompressedBytes) {
+                            Stop-Install "release archive exceeds uncompressed size limits"
+                        }
+                        $outStream.Write($copyBuffer, 0, $read)
+                    }
+                }
+                finally {
+                    $outStream.Dispose()
+                }
+            }
+            finally {
+                $inStream.Dispose()
+            }
+        }
     }
     finally {
         $archive.Dispose()
     }
 
-    $extractRoot = Join-Path $temporary "extract"
-    [IO.Compression.ZipFile]::ExtractToDirectory($archivePath, $extractRoot)
     $sourceRoot = Join-Path $extractRoot $prefix
     $manifestPath = Join-Path $sourceRoot "release-manifest.json"
     foreach ($required in @(

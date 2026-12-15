@@ -639,7 +639,48 @@ pub(crate) fn permanent_delete_source(
     path: &Path,
     source: &crate::fs::ImageSource,
 ) -> Result<(), GuardedActionError> {
-    guarded_source_action_with(path, source, permanent_delete)
+    #[cfg(unix)]
+    {
+        verify_accepted_source(path, source)?;
+        let Some(file_name) = path.file_name().filter(|name| !name.is_empty()) else {
+            return Err(GuardedActionError::Unavailable);
+        };
+        let parent_path = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let canonical_parent = parent_path.canonicalize().map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                GuardedActionError::Missing
+            } else {
+                GuardedActionError::OperationFailed(file_access_failure(error.kind()).to_owned())
+            }
+        })?;
+        let parent = crate::fs::DirectorySource::open(&canonical_parent).map_err(|error| {
+            GuardedActionError::OperationFailed(file_access_failure(error.kind()).to_owned())
+        })?;
+        let entry_identity = parent.open_image_identity(file_name).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                GuardedActionError::Missing
+            } else if error.kind() == std::io::ErrorKind::InvalidInput
+                || error.raw_os_error() == Some(libc::ELOOP)
+            {
+                GuardedActionError::Changed
+            } else {
+                GuardedActionError::Unavailable
+            }
+        })?;
+        if !entry_identity.same_object(source) {
+            return Err(GuardedActionError::Changed);
+        }
+        parent.unlink_regular_entry(file_name).map_err(|error| {
+            GuardedActionError::OperationFailed(file_access_failure(error.kind()).to_owned())
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        guarded_source_action_with(path, source, permanent_delete)
+    }
 }
 
 /// Verify that `path` still identifies the source which supplied accepted pixels.
@@ -674,6 +715,13 @@ fn classify_source_match(
     }
 }
 
+#[cfg_attr(
+    unix,
+    allow(
+        dead_code,
+        reason = "used by non-Unix permanent_delete_source and unit tests"
+    )
+)]
 fn guarded_source_action_with<T>(
     path: &Path,
     source: &crate::fs::ImageSource,

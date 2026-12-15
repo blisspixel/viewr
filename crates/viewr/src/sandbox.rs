@@ -464,9 +464,18 @@ impl DaemonWorker {
         let decode_exe = resolve_worker_binary()?;
 
         let mut cmd = Command::new(decode_exe);
-        cmd.stdin(Stdio::piped())
+        cmd.env_clear()
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            for key in ["SystemRoot", "WINDIR"] {
+                if let Some(value) = std::env::var_os(key) {
+                    cmd.env(key, value);
+                }
+            }
+        }
         worker_limit::configure_command(&mut cmd)
             .map_err(|e| Error::Decode(format!("failed to configure worker sandbox: {e}")))?;
 

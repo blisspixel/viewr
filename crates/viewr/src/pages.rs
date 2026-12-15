@@ -698,6 +698,9 @@ fn read_ico_entries<R: Read + Seek>(reader: &mut R) -> Result<Vec<IcoEntry>, Err
         )));
     }
     let mut entries = Vec::with_capacity(count);
+    let mut ranges = Vec::with_capacity(count);
+    let mut total_encoded_bytes = 0_u64;
+    let max_total_encoded_bytes = u64::try_from(MAX_PAGE_BYTES).unwrap_or(u64::MAX);
     for _ in 0..count {
         let mut raw = [0_u8; ICO_ENTRY_LEN as usize];
         reader
@@ -721,7 +724,25 @@ fn read_ico_entries<R: Read + Seek>(reader: &mut R) -> Result<Vec<IcoEntry>, Err
         if length == 0 || end > file_len {
             return Err(Error::Decode("ICO image data is outside the file".into()));
         }
+        total_encoded_bytes = total_encoded_bytes
+            .checked_add(length)
+            .ok_or_else(|| Error::Decode("ICO encoded image size overflowed".into()))?;
+        if total_encoded_bytes > max_total_encoded_bytes {
+            return Err(Error::Decode(format!(
+                "document exceeds the {} MiB playback limit",
+                MAX_PAGE_BYTES / (1024 * 1024)
+            )));
+        }
+        ranges.push((start, end));
         entries.push(entry);
+    }
+    ranges.sort_unstable_by_key(|&(start, _)| start);
+    for pair in ranges.windows(2) {
+        if pair[0].1 > pair[1].0 {
+            return Err(Error::Decode(
+                "ICO directory contains overlapping image entries".into(),
+            ));
+        }
     }
     Ok(entries)
 }
@@ -1193,5 +1214,28 @@ mod tests {
         });
         tiff_cursor.select_matching(16, 16);
         assert_eq!(tiff_cursor.index(), 0);
+    }
+
+    #[test]
+    fn ico_rejects_overlapping_directory_entries() {
+        let mut ico = Vec::new();
+        ico.extend_from_slice(&0_u16.to_le_bytes()); // reserved
+        ico.extend_from_slice(&1_u16.to_le_bytes()); // icon
+        ico.extend_from_slice(&2_u16.to_le_bytes()); // 2 entries
+        let payload_offset = u32::try_from(ICO_HEADER_LEN + ICO_ENTRY_LEN * 2).unwrap();
+        let payload = [0_u8; 64];
+        for _ in 0..2 {
+            ico.extend_from_slice(&[1, 1, 0, 0]);
+            ico.extend_from_slice(&1_u16.to_le_bytes());
+            ico.extend_from_slice(&32_u16.to_le_bytes());
+            ico.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            ico.extend_from_slice(&payload_offset.to_le_bytes());
+        }
+        ico.extend_from_slice(&payload);
+
+        let Err(err) = super::read_ico_entries(&mut Cursor::new(ico)) else {
+            panic!("overlapping ICO directory entries must be rejected");
+        };
+        assert!(err.to_string().contains("overlapping"), "{err}");
     }
 }

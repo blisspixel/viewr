@@ -6,7 +6,7 @@
 //! data stored with compression 7. The returned pixels are the preview after
 //! its own JPEG orientation is applied.
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 use std::io::Cursor;
 
 use image::ImageDecoder;
@@ -88,8 +88,8 @@ fn baseline_previews(bytes: &[u8]) -> Vec<Candidate> {
         return Vec::new();
     };
     let mut queue = vec![first];
-    let mut seen = HashSet::new();
-    let mut seen_ranges = HashSet::new();
+    let mut seen = BTreeSet::new();
+    let mut seen_ranges = BTreeSet::new();
     let mut found = Vec::new();
     while let Some(offset) = queue.pop() {
         if seen.contains(&offset) {

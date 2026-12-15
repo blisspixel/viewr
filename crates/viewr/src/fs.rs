@@ -1181,6 +1181,34 @@ impl DirectorySource {
         PathIdentitySource::from_opened_file(self.open_regular(name)?)
     }
 
+    /// Remove a regular entry directly within this retained directory object
+    /// without re-traversing the parent pathname.
+    #[cfg(unix)]
+    #[allow(unsafe_code)] // one audited handle-relative unlinkat boundary
+    pub(crate) fn unlink_regular_entry(&self, name: &OsStr) -> io::Result<()> {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::io::AsRawFd;
+
+        let raw = name.as_bytes();
+        if raw.is_empty() || raw == b"." || raw == b".." || raw.contains(&b'/') || raw.contains(&0)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid single-component filename for handle-relative delete",
+            ));
+        }
+        let c_name = CString::new(raw)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "filename contains NUL"))?;
+        // SAFETY: `self.file` is an open directory fd owned by `self`, `c_name`
+        // is a valid NUL-terminated single-component name, and `flags = 0`
+        // unlinks only a non-directory entry inside `self.file`.
+        if unsafe { libc::unlinkat(self.file.as_raw_fd(), c_name.as_ptr(), 0) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
     /// Whether `path` still resolves to the retained directory object.
     #[must_use]
     pub(crate) fn matches_path(&self, path: &Path) -> bool {
@@ -1406,6 +1434,104 @@ pub(crate) fn config_file_path(file_name: &str) -> Option<PathBuf> {
     None
 }
 
+/// Atomically replace an existing Windows file without following a symlink
+/// swapped into `target`.
+///
+/// Uses `SetFileInformationByHandle(FileRenameInfoEx)` with
+/// `FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS`,
+/// which replaces a reparse point entry itself (never opening through a
+/// symlink, unlike `ReplaceFileW`) and succeeds while the caller retains an
+/// open `FILE_SHARE_DELETE` identity handle to `target`. On non-NTFS volumes
+/// that do not support `FileRenameInfoEx` (FAT32/exFAT, which lack symlinks),
+/// falls back to `ReplaceFileW` only after re-checking `target` is not a
+/// reparse point.
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)] // one audited no-follow Windows replacement boundary
+pub(crate) fn replace_file_no_follow(target: &Path, replacement: &Path) -> io::Result<()> {
+    use std::mem::{offset_of, size_of};
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{
+        ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, HANDLE,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_RENAME_INFO, FILE_RENAME_INFO_0,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileRenameInfoEx, SYNCHRONIZE,
+        SetFileInformationByHandle,
+    };
+
+    const FILE_RENAME_FLAG_REPLACE_IF_EXISTS: u32 = 0x0000_0001;
+    const FILE_RENAME_FLAG_POSIX_SEMANTICS: u32 = 0x0000_0002;
+
+    let replacement_file = std::fs::OpenOptions::new()
+        .access_mode(DELETE | SYNCHRONIZE)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(replacement)?;
+
+    let wide_target = target.as_os_str().encode_wide().collect::<Vec<u16>>();
+    if wide_target.is_empty() || wide_target.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "target path is empty or contains an interior NUL",
+        ));
+    }
+    let name_bytes = wide_target
+        .len()
+        .checked_mul(size_of::<u16>())
+        .and_then(|bytes| u32::try_from(bytes).ok())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "target path is too long"))?;
+    let header_name_offset = offset_of!(FILE_RENAME_INFO, FileName);
+    let total_bytes = header_name_offset
+        .checked_add(usize::try_from(name_bytes).unwrap_or(usize::MAX))
+        .and_then(|n| n.checked_add(size_of::<u16>()))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "target path is too long"))?;
+    let buffer_len = u32::try_from(total_bytes)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "target path is too long"))?;
+    let word_count = total_bytes.div_ceil(size_of::<usize>());
+    let mut aligned_buf = vec![0_usize; word_count];
+    let info_ptr = aligned_buf.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+    // SAFETY: `aligned_buf` is `usize`-aligned (meeting `FILE_RENAME_INFO`'s
+    // alignment) and has length >= `header_name_offset + name_bytes + 2`.
+    // `SetFileInformationByHandle` reads `buffer_len` bytes synchronously while
+    // `replacement_file` and `aligned_buf` remain alive.
+    let succeeded = unsafe {
+        (*info_ptr).Anonymous = FILE_RENAME_INFO_0 {
+            Flags: FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS,
+        };
+        (*info_ptr).RootDirectory = std::ptr::null_mut();
+        (*info_ptr).FileNameLength = name_bytes;
+        let dest_name = std::ptr::addr_of_mut!((*info_ptr).FileName).cast::<u16>();
+        std::ptr::copy_nonoverlapping(wide_target.as_ptr(), dest_name, wide_target.len());
+        *dest_name.add(wide_target.len()) = 0;
+
+        SetFileInformationByHandle(
+            replacement_file.as_raw_handle() as HANDLE,
+            FileRenameInfoEx,
+            aligned_buf.as_ptr().cast(),
+            buffer_len,
+        )
+    };
+    if succeeded != 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    drop(replacement_file);
+    let unsupported = matches!(
+        error
+            .raw_os_error()
+            .and_then(|code| u32::try_from(code).ok()),
+        Some(ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED | ERROR_INVALID_PARAMETER)
+    );
+    if unsupported
+        && std::fs::symlink_metadata(target).is_ok_and(|meta| metadata_is_markable_regular(&meta))
+    {
+        return replace_file(target, replacement, None);
+    }
+    Err(error)
+}
+
 /// Atomically replace an existing Windows file, optionally retaining a backup.
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)] // one audited failure-atomic Windows replacement boundary
@@ -1502,6 +1628,31 @@ fn open_directory_no_follow(path: &Path) -> io::Result<std::fs::File> {
 }
 
 #[cfg(target_os = "windows")]
+#[allow(unsafe_code)] // queries one documented u32 case-sensitivity flag on an open directory handle
+fn directory_is_case_sensitive(directory: &std::fs::File) -> bool {
+    use std::mem::size_of;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileCaseSensitiveInfo, GetFileInformationByHandleEx,
+    };
+
+    const FILE_CS_FLAG_CASE_SENSITIVE_DIR: u32 = 0x0000_0001;
+    let mut flags: u32 = 0;
+    // SAFETY: `directory` is an open directory handle and `flags` matches
+    // `FILE_CASE_SENSITIVE_INFO` (one `u32` `Flags` field).
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            directory.as_raw_handle() as HANDLE,
+            FileCaseSensitiveInfo,
+            (&raw mut flags).cast(),
+            u32::try_from(size_of::<u32>()).unwrap_or(4),
+        )
+    };
+    ok != 0 && (flags & FILE_CS_FLAG_CASE_SENSITIVE_DIR) != 0
+}
+
+#[cfg(target_os = "windows")]
 #[allow(unsafe_code)] // one audited handle-relative, no-follow folder-entry open
 fn open_regular_at(directory: &std::fs::File, name: &OsStr) -> io::Result<std::fs::File> {
     use std::mem::{MaybeUninit, size_of};
@@ -1532,12 +1683,17 @@ fn open_regular_at(directory: &std::fs::File, name: &OsStr) -> io::Result<std::f
         MaximumLength: byte_length,
         Buffer: name.as_mut_ptr(),
     };
+    let obj_attributes = if directory_is_case_sensitive(directory) {
+        0
+    } else {
+        0x40
+    };
     let attributes = OBJECT_ATTRIBUTES {
         Length: u32::try_from(size_of::<OBJECT_ATTRIBUTES>())
             .map_err(|_| io::Error::other("object attribute structure is too large"))?,
         RootDirectory: directory.as_raw_handle() as HANDLE,
         ObjectName: &raw const unicode_name,
-        Attributes: 0x40,
+        Attributes: obj_attributes,
         SecurityDescriptor: std::ptr::null(),
         SecurityQualityOfService: std::ptr::null(),
     };
@@ -2545,20 +2701,87 @@ fn take_number(it: &mut Peekable<Chars>) -> (u64, u32) {
     (n, width)
 }
 
+/// Whether `name` is a Windows reserved DOS device name (`CON`, `PRN`, `AUX`,
+/// `NUL`, `CONIN$`, `CONOUT$`, `COM1`-`COM9`, `COM¹`-`COM³`, `LPT1`-`LPT9`,
+/// `LPT¹`-`LPT³`, with any extension, ADS colon, or trailing spaces) or ends
+/// with a trailing dot or space, which Win32 path normalization mangles when a
+/// `\\?\` verbatim prefix is stripped.
+#[cfg_attr(
+    not(target_os = "windows"),
+    allow(
+        dead_code,
+        reason = "exercised on Windows and by cross-platform unit tests"
+    )
+)]
+#[must_use]
+pub(crate) fn is_windows_reserved_filename(name: &OsStr) -> bool {
+    let text = name.to_string_lossy();
+    if text.is_empty() || text.ends_with('.') || text.ends_with(' ') || text.contains(':') {
+        return true;
+    }
+    let stem = text
+        .split(['.', ':'])
+        .next()
+        .unwrap_or(text.as_ref())
+        .trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "CONIN$"
+            | "CONOUT$"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "COM\u{00b9}"
+            | "COM\u{00b2}"
+            | "COM\u{00b3}"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+            | "LPT\u{00b9}"
+            | "LPT\u{00b2}"
+            | "LPT\u{00b3}"
+    )
+}
+
 /// Convert a Windows verbatim path (`\\?\C:\...` or `\\?\UNC\...`) into an
 /// ordinary path suitable for Windows Shell APIs (`IFileOperation`,
-/// `SHOpenWithDialog`).
+/// `SHOpenWithDialog`), keeping the verbatim prefix intact when stripping it
+/// would misroute a reserved DOS device name, trailing dot/space, or `> MAX_PATH`
+/// path.
 #[cfg(target_os = "windows")]
 pub(crate) fn windows_shell_path(path: &Path) -> PathBuf {
+    use std::os::windows::ffi::OsStrExt;
     use std::path::{Component, Prefix};
 
     let mut components = path.components();
     let mut out = std::ffi::OsString::new();
     let mut needs_separator = false;
+    let mut stripped_verbatim = false;
     match components.next() {
         Some(Component::Prefix(prefix)) => match prefix.kind() {
-            Prefix::VerbatimDisk(letter) => out.push(format!("{}:", char::from(letter))),
+            Prefix::VerbatimDisk(letter) => {
+                stripped_verbatim = true;
+                out.push(format!("{}:", char::from(letter)));
+            }
             Prefix::VerbatimUNC(host, share) => {
+                stripped_verbatim = true;
                 out.push(r"\\");
                 out.push(host);
                 out.push(r"\");
@@ -2582,6 +2805,16 @@ pub(crate) fn windows_shell_path(path: &Path) -> PathBuf {
                 out.push(r"\");
                 needs_separator = false;
             }
+            Component::Normal(part) => {
+                if stripped_verbatim && is_windows_reserved_filename(part) {
+                    return path.to_path_buf();
+                }
+                if needs_separator {
+                    out.push(r"\");
+                }
+                out.push(part);
+                needs_separator = true;
+            }
             component => {
                 if needs_separator {
                     out.push(r"\");
@@ -2590,6 +2823,9 @@ pub(crate) fn windows_shell_path(path: &Path) -> PathBuf {
                 needs_separator = true;
             }
         }
+    }
+    if stripped_verbatim && out.encode_wide().count() > 259 {
+        return path.to_path_buf();
     }
     PathBuf::from(out)
 }
@@ -3700,6 +3936,39 @@ mod tests {
         assert!(second != third);
     }
 
+    #[test]
+    fn windows_reserved_filename_detection_covers_devices_and_trailing_chars() {
+        use std::ffi::OsStr;
+        for reserved in [
+            "CON",
+            "con.jpg",
+            "NUL.png",
+            "PRN.tiff",
+            "AUX.webp",
+            "CONIN$",
+            "conout$.png",
+            "COM1.jpg",
+            "com\u{00b9}.jpg",
+            "lpt9.png",
+            "LPT\u{00b3}.png",
+            "CON:stream.jpg",
+            "CON .jpg",
+            "photo.jpg.",
+            "photo.jpg ",
+        ] {
+            assert!(
+                super::is_windows_reserved_filename(OsStr::new(reserved)),
+                "expected reserved: {reserved}"
+            );
+        }
+        for ordinary in ["console.jpg", "normal.png", "COM10.jpg", "LPT0.png"] {
+            assert!(
+                !super::is_windows_reserved_filename(OsStr::new(ordinary)),
+                "expected ordinary: {ordinary}"
+            );
+        }
+    }
+
     #[cfg(target_os = "windows")]
     #[test]
     fn windows_shell_path_preserves_drive_relative_rooted_paths() {
@@ -3714,6 +3983,15 @@ mod tests {
         assert_eq!(
             super::windows_shell_path(Path::new(r"\\?\UNC\server\share\file.jpg")),
             PathBuf::from(r"\\server\share\file.jpg")
+        );
+        assert_eq!(
+            super::windows_shell_path(Path::new(r"\\?\C:\dir\CON.jpg")),
+            PathBuf::from(r"\\?\C:\dir\CON.jpg")
+        );
+        let long_path = format!(r"\\?\C:\{}\photo.jpg", "a".repeat(260));
+        assert_eq!(
+            super::windows_shell_path(Path::new(&long_path)),
+            PathBuf::from(&long_path)
         );
     }
 

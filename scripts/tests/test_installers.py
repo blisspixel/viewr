@@ -774,6 +774,15 @@ class WindowsInstallerContractTests(unittest.TestCase):
         self.assertIn("$extractedBytes += [int64]$read", ps1)
         self.assertIn("$extractedBytes -gt $maxUncompressedBytes", ps1)
 
+    def test_directory_deletes_retry_transient_windows_file_locks(self) -> None:
+        ps1 = (REPOSITORY_ROOT / "install.ps1").read_text(encoding="utf-8")
+        self.assertIn("function Remove-DirectoryWithRetry(", ps1)
+        self.assertEqual(ps1.count("[IO.Directory]::Delete("), 1)
+        self.assertIn("Remove-DirectoryWithRetry $stage", ps1)
+        self.assertIn("Remove-DirectoryWithRetry $backup", ps1)
+        self.assertIn("Remove-DirectoryWithRetry $temporary", ps1)
+        self.assertIn("Remove-DirectoryWithRetry $InstallDir", ps1)
+
 
 if __name__ == "__main__":
     unittest.main()

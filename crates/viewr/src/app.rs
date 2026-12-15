@@ -578,6 +578,10 @@ struct CompareView {
     pane_paths: [Option<PathBuf>; 2],
     camera: crate::compare::CompareCamera,
     uploaded_paths: [Option<PathBuf>; 2],
+    pane_observations: [Option<(PathBuf, crate::ratings::RatingObservation)>; 2],
+    observe_jobs: [Option<OneShotJob<PathBuf, crate::ratings::RatingObservation>>; 2],
+    pending_rating: Option<(PathBuf, RatingAssignment)>,
+    coherence_job: Option<OneShotJob<(), Vec<PathBuf>>>,
     unavailable_paths: HashSet<PathBuf>,
     memory_limited: bool,
     display_limited: bool,
@@ -589,9 +593,47 @@ impl CompareView {
         self.pair.is_some()
     }
 
+    fn slot_for_path(&self, path: &Path) -> Option<usize> {
+        self.pane_paths
+            .iter()
+            .position(|candidate| candidate.as_deref() == Some(path))
+    }
+
     fn focused_uploaded_path(&self) -> Option<&Path> {
         let pair = self.pair.as_ref()?;
         self.uploaded_paths[pair.focused.slot()].as_deref()
+    }
+
+    fn cached_observation(&self, path: &Path) -> Option<crate::ratings::RatingObservation> {
+        self.pane_observations.iter().find_map(|entry| {
+            entry
+                .as_ref()
+                .filter(|(candidate, _)| candidate.as_path() == path)
+                .map(|(_, observation)| *observation)
+        })
+    }
+
+    fn set_cached_observation(
+        &mut self,
+        path: &Path,
+        observation: crate::ratings::RatingObservation,
+    ) {
+        for slot in 0..2 {
+            if self.pane_paths[slot].as_deref() == Some(path) {
+                self.pane_observations[slot] = Some((path.to_path_buf(), observation));
+            }
+        }
+    }
+
+    fn clear_cached_observation(&mut self, path: &Path) {
+        for slot in &mut self.pane_observations {
+            if slot
+                .as_ref()
+                .is_some_and(|(candidate, _)| candidate.as_path() == path)
+            {
+                *slot = None;
+            }
+        }
     }
 }
 
@@ -1783,11 +1825,24 @@ impl App {
     fn set_folder_sort(&mut self, sort: crate::fs::FolderSort) {
         if self.folder_sort != sort {
             self.folder_sort = sort;
-            if let Some(playlist) = self.playlist.as_mut() {
-                playlist.sort(sort);
+            if self.playlist.is_some() {
+                let was_overview = self.compare.is_active() || self.mosaic.is_active();
+                let cached_selected = was_overview
+                    .then(|| self.session.selected_path.clone())
+                    .flatten()
+                    .and_then(|path| {
+                        self.take_prefetched_image(&path)
+                            .map(|loaded| (path, loaded))
+                    });
+                if let Some(playlist) = self.playlist.as_mut() {
+                    playlist.sort(sort);
+                }
                 self.reset_prefetch_for_playlist_change();
                 self.thumbnail_schedule.reset();
                 self.thumb_textures.clear();
+                if was_overview {
+                    self.ensure_selected_loaded_after_overview_exit(cached_selected);
+                }
                 self.kick_prefetch();
             }
         }
@@ -2095,10 +2150,10 @@ impl App {
     }
 
     fn refresh_compare_pane_sources(&mut self) {
-        if !self.compare.is_active() {
+        if !self.compare.is_active() || self.compare.coherence_job.is_some() {
             return;
         }
-        let mut invalidated = false;
+        let mut checks = Vec::new();
         for slot in 0..2 {
             let Some(path) = self.compare.pane_paths[slot].clone() else {
                 continue;
@@ -2106,22 +2161,218 @@ impl App {
             if self.session.presented_path.as_deref() == Some(path.as_path()) {
                 continue;
             }
-            let stale = self
-                .prefetch_sources
-                .get(&path)
-                .is_some_and(|source| !source.version_is_current());
-            if stale {
-                self.remove_prefetched_image(&path);
-                self.prefetch_schedule.allow(&path);
-                self.compare.uploaded_paths[slot] = None;
-                self.compare.unavailable_paths.remove(&path);
-                invalidated = true;
+            if let Some(source) = self.prefetch_sources.get(&path).cloned() {
+                checks.push((path, source));
             }
         }
-        if invalidated {
-            self.sync_compare_gpu();
-            self.kick_prefetch();
-            self.request_redraw();
+        if checks.is_empty() {
+            return;
+        }
+        let event_proxy = self.event_proxy.clone();
+        let (completion, job) = OneShotJob::new((), move || {
+            let _ = event_proxy.send_event(UserEvent::Wake);
+        });
+        let spawned = std::thread::Builder::new()
+            .name("viewr-compare-coherence".into())
+            .spawn(move || {
+                let stale: Vec<PathBuf> = checks
+                    .into_iter()
+                    .filter(|(_, source)| !source.version_is_current())
+                    .map(|(path, _)| path)
+                    .collect();
+                completion.complete(stale);
+            });
+        if spawned.is_ok() {
+            self.compare.coherence_job = Some(job);
+        }
+    }
+
+    fn ensure_compare_pane_observation(&mut self, path: &Path) {
+        if !self.compare.is_active()
+            || self.session.presented_path.as_deref() == Some(path)
+            || self.compare.cached_observation(path).is_some()
+        {
+            return;
+        }
+        let Some(slot) = self.compare.slot_for_path(path) else {
+            return;
+        };
+        if self.compare.observe_jobs[slot]
+            .as_ref()
+            .is_some_and(|job| job.context().as_path() == path)
+        {
+            return;
+        }
+        let Some(source) = self
+            .compare_focused_source(path)
+            .or_else(|| self.prefetch_sources.get(path).cloned())
+        else {
+            return;
+        };
+        self.start_compare_pane_observation(slot, path, source);
+    }
+
+    fn start_compare_pane_observation(
+        &mut self,
+        slot: usize,
+        path: &Path,
+        source: Arc<crate::fs::ImageSource>,
+    ) {
+        let event_proxy = self.event_proxy.clone();
+        let job_path = path.to_path_buf();
+        let (completion, job) = OneShotJob::new(path.to_path_buf(), move || {
+            let _ = event_proxy.send_event(UserEvent::Wake);
+        });
+        let spawned = std::thread::Builder::new()
+            .name("viewr-compare-observe".into())
+            .spawn(move || {
+                let observation = crate::ratings::observe_source_while(&source, &job_path, || true);
+                completion.complete(observation);
+            });
+        if spawned.is_ok() {
+            self.compare.observe_jobs[slot] = Some(job);
+        } else if self
+            .compare
+            .pending_rating
+            .as_ref()
+            .is_some_and(|(pending_path, _)| pending_path.as_path() == path)
+        {
+            self.compare.pending_rating = None;
+            self.show_status_toast(self.language.localize(tr!(
+                "The rating could not be read. Close and reopen viewr before changing this file."
+            )));
+        }
+    }
+
+    fn has_blocking_modal_for_rating(&self) -> bool {
+        self.pending_save.is_some()
+            || self.pending_rating_write.is_some()
+            || self.show_about
+            || self.show_update
+            || self.show_preferences
+            || self.show_file_associations
+            || self.show_keyboard_shortcuts
+    }
+
+    fn poll_compare_jobs(&mut self) {
+        for slot in 0..2 {
+            let Some(polled) = self.compare.observe_jobs[slot]
+                .as_ref()
+                .map(OneShotJob::poll)
+            else {
+                continue;
+            };
+            match polled {
+                JobPoll::Pending => {}
+                JobPoll::Ready(observation) => {
+                    let path = self.compare.observe_jobs[slot]
+                        .take()
+                        .expect("compare observe job exists")
+                        .into_context();
+                    if self.compare.is_active()
+                        && self.compare.pane_paths[slot].as_deref() == Some(path.as_path())
+                    {
+                        self.compare.set_cached_observation(&path, observation);
+                        if let Some(playlist) = self.playlist.as_mut()
+                            && playlist.rating_for_path(&path) == RatingState::Loading
+                        {
+                            playlist.set_rating(&path, observation.state);
+                        }
+                        if self
+                            .compare
+                            .pending_rating
+                            .as_ref()
+                            .is_some_and(|(pending_path, _)| pending_path == &path)
+                        {
+                            let (pending_path, assignment) = self
+                                .compare
+                                .pending_rating
+                                .take()
+                                .expect("pending compare rating exists");
+                            let still_valid = self.compare.focused_uploaded_path()
+                                == Some(pending_path.as_path())
+                                && self.session.selected_path.as_deref()
+                                    == Some(pending_path.as_path())
+                                && !self.has_blocking_modal_for_rating()
+                                && rating_recovery_blocker(self.rating_recovery_unsettled)
+                                    .is_none()
+                                && !self.block_action_while_busy(BlockedAction::ChangeRating);
+                            if still_valid {
+                                self.apply_rating_assignment_with_observation(
+                                    pending_path,
+                                    assignment,
+                                    observation.state,
+                                    observation.capability,
+                                );
+                            }
+                        }
+                    }
+                }
+                JobPoll::Disconnected => {
+                    let path = self.compare.observe_jobs[slot]
+                        .take()
+                        .expect("compare observe job exists")
+                        .into_context();
+                    if self
+                        .compare
+                        .pending_rating
+                        .as_ref()
+                        .is_some_and(|(pending_path, _)| pending_path == &path)
+                    {
+                        self.compare.pending_rating = None;
+                        self.show_status_toast(self.language.localize(tr!(
+                            "The rating could not be read. Close and reopen viewr before changing this file."
+                        )));
+                    }
+                }
+            }
+        }
+        self.poll_compare_coherence_job();
+    }
+
+    fn poll_compare_coherence_job(&mut self) {
+        if let Some(job) = self.compare.coherence_job.as_ref() {
+            match job.poll() {
+                JobPoll::Pending => {}
+                JobPoll::Ready(stale_paths) => {
+                    self.compare.coherence_job = None;
+                    if !self.compare.is_active() || stale_paths.is_empty() {
+                        return;
+                    }
+                    let mut invalidated = false;
+                    for stale_path in stale_paths {
+                        for slot in 0..2 {
+                            if self.compare.pane_paths[slot].as_deref()
+                                == Some(stale_path.as_path())
+                            {
+                                self.remove_prefetched_image(&stale_path);
+                                self.prefetch_schedule.allow(&stale_path);
+                                self.compare.uploaded_paths[slot] = None;
+                                self.compare.observe_jobs[slot] = None;
+                                self.compare.clear_cached_observation(&stale_path);
+                                if self
+                                    .compare
+                                    .pending_rating
+                                    .as_ref()
+                                    .is_some_and(|(pending_path, _)| pending_path == &stale_path)
+                                {
+                                    self.compare.pending_rating = None;
+                                }
+                                self.compare.unavailable_paths.remove(&stale_path);
+                                invalidated = true;
+                            }
+                        }
+                    }
+                    if invalidated {
+                        self.sync_compare_gpu();
+                        self.kick_prefetch();
+                        self.request_redraw();
+                    }
+                }
+                JobPoll::Disconnected => {
+                    self.compare.coherence_job = None;
+                }
+            }
         }
     }
 
@@ -2379,16 +2630,6 @@ impl App {
                 ScanPurpose::SelectedFile { .. },
                 Ok(entries),
             ) => {
-                let entries = self.filter_committed_scan_entries(entries);
-                if entries.is_empty() {
-                    self.reset_prefetch_for_playlist_change();
-                    self.playlist = None;
-                    self.playlist_scope = None;
-                    self.cancel_pending_image_load();
-                    self.session.selected_path = None;
-                    self.invalidate_displayed_image();
-                    return true;
-                }
                 let index = crate::playlist::initial_folder_index(
                     entries.iter().map(crate::fs::ScannedImage::path),
                 );
@@ -2672,6 +2913,9 @@ impl App {
         self.current_source = source;
         self.current_image_reuse = kind.image_reuse();
         let same_photo = self.session.presented_path.as_deref() == Some(path);
+        if !same_photo || matches!(kind, PresentationKind::Loaded) {
+            self.current_rating_capability = RatingWriteCapability::UnsafeSource;
+        }
         let rating_transition = if same_photo {
             PresentedRatingTransition::Retain
         } else {
@@ -2882,7 +3126,6 @@ impl App {
         self.animation = None;
         self.pages = None;
         self.auxiliary_job = None;
-        self.current_rating_capability = RatingWriteCapability::UnsafeSource;
         self.presented_rating =
             next_presented_rating(self.presented_rating, PresentedRatingTransition::Retain);
         self.rating_recovery_unsettled = next_rating_recovery_state(
@@ -3233,17 +3476,30 @@ impl App {
                 return;
             };
             let Some(source) = self.compare_focused_source(&path) else {
-                self.show_status_toast(
-                    self.language
-                        .localize(tr!("Wait for the selected image to finish loading")),
-                );
+                if self.compare.unavailable_paths.contains(&path) {
+                    let name = crate::prefetch::privacy_safe_file_name(&path);
+                    self.show_status_toast(rating_key_refusal_message(
+                        self.language,
+                        crate::rating_state::RatingKeyRefusal::SelectedFailed,
+                        &name,
+                    ));
+                } else {
+                    self.show_status_toast(
+                        self.language
+                            .localize(tr!("Wait for the selected image to finish loading")),
+                    );
+                }
                 return;
             };
             if self.session.presented_path.as_ref() == Some(&path) {
                 (path, self.presented_rating, self.current_rating_capability)
-            } else {
-                let observation = crate::ratings::observe_source_while(&source, &path, || true);
+            } else if let Some(observation) = self.compare.cached_observation(&path) {
                 (path, observation.state, observation.capability)
+            } else {
+                let _ = source;
+                self.compare.pending_rating = Some((path.clone(), assignment));
+                self.ensure_compare_pane_observation(&path);
+                return;
             }
         } else {
             let Some(path) = self.session.presented_path.clone() else {
@@ -3268,6 +3524,16 @@ impl App {
             }
             (path, self.presented_rating, self.current_rating_capability)
         };
+        self.apply_rating_assignment_with_observation(path, assignment, current_rating, capability);
+    }
+
+    fn apply_rating_assignment_with_observation(
+        &mut self,
+        path: PathBuf,
+        assignment: RatingAssignment,
+        current_rating: RatingState,
+        capability: RatingWriteCapability,
+    ) {
         if assignment.expected_state() == current_rating {
             return;
         }
@@ -3455,6 +3721,17 @@ impl App {
                             PresentedRatingTransition::Replace(RatingState::Unreadable),
                         );
                     }
+                    if self.compare.is_active() {
+                        for uploaded in &mut self.compare.uploaded_paths {
+                            if uploaded.as_deref() == Some(worker.path.as_path()) {
+                                *uploaded = None;
+                            }
+                        }
+                        self.compare.clear_cached_observation(&worker.path);
+                        self.compare.unavailable_paths.insert(worker.path.clone());
+                        self.sync_compare_after_catalog_change();
+                        self.sync_compare_gpu();
+                    }
                 }
                 self.show_status_toast(Localized::from_translated_seam(
                     rating_write_failure_message(self.language, error),
@@ -3495,22 +3772,44 @@ impl App {
         match rating_discovery_transition(filter, worker_active, has_loading_ratings) {
             RatingDiscoveryTransition::Apply => {}
             RatingDiscoveryTransition::Start => {
+                let was_overview = self.compare.is_active() || self.mosaic.is_active();
+                let cached_selected = was_overview
+                    .then(|| self.session.selected_path.clone())
+                    .flatten()
+                    .and_then(|path| {
+                        self.take_prefetched_image(&path)
+                            .map(|loaded| (path, loaded))
+                    });
                 if self.compare.is_active() {
                     self.clear_two_up_compare();
                 }
                 if self.mosaic.is_active() {
                     self.clear_full_image_mosaic();
+                }
+                if was_overview {
+                    self.ensure_selected_loaded_after_overview_exit(cached_selected);
                 }
                 self.start_rating_discovery();
                 self.request_redraw();
                 return;
             }
             RatingDiscoveryTransition::KeepRunning => {
+                let was_overview = self.compare.is_active() || self.mosaic.is_active();
+                let cached_selected = was_overview
+                    .then(|| self.session.selected_path.clone())
+                    .flatten()
+                    .and_then(|path| {
+                        self.take_prefetched_image(&path)
+                            .map(|loaded| (path, loaded))
+                    });
                 if self.compare.is_active() {
                     self.clear_two_up_compare();
                 }
                 if self.mosaic.is_active() {
                     self.clear_full_image_mosaic();
+                }
+                if was_overview {
+                    self.ensure_selected_loaded_after_overview_exit(cached_selected);
                 }
                 self.request_redraw();
                 return;
@@ -3663,6 +3962,26 @@ impl App {
         }
     }
 
+    fn ensure_selected_loaded_after_overview_exit(
+        &mut self,
+        cached_selected: Option<(PathBuf, LoadedImage)>,
+    ) {
+        if self.session.is_loading() {
+            return;
+        }
+        let Some(path) = self.session.selected_path.clone() else {
+            return;
+        };
+        if self.session.presented_path.as_deref() == Some(path.as_path()) {
+            self.session.clear_load_error();
+            return;
+        }
+        let cached = cached_selected
+            .and_then(|(cached_path, loaded)| (cached_path == path).then_some(loaded));
+        self.transform = Transform::default();
+        self.spawn_image_load_with_cached(path, cached, false, false);
+    }
+
     fn apply_filter_selection(&mut self, selection: FilterSelection) {
         if filter_selection_changes_source(selection, self.current_image.is_some()) {
             self.cancel_save_overwrite_for_source_change();
@@ -3670,7 +3989,14 @@ impl App {
         }
         match selection {
             FilterSelection::Stay => {
-                if self.current_image.is_none()
+                let in_overview = self.compare.is_active() || self.mosaic.is_active();
+                let needs_selected_load = self.current_image.is_none()
+                    || (!in_overview
+                        && !self.session.is_loading()
+                        && self.session.selected_path.is_some()
+                        && self.session.presented_path.as_deref()
+                            != self.session.selected_path.as_deref());
+                if needs_selected_load
                     && let Some(path) = self
                         .playlist
                         .as_ref()
@@ -3752,6 +4078,25 @@ impl App {
             return;
         }
         let Some(path) = self.current_loaded_path().map(Path::to_owned) else {
+            if !self.compare.is_active()
+                && !self.mosaic.is_active()
+                && self.session.load_error.is_some()
+                && let Some(selected) = self.session.selected_path.clone()
+            {
+                if self.session.selected_missing {
+                    self.retry_current_image_load();
+                } else {
+                    if let Some(message) =
+                        preview_retry_blocker(self.language, self.preview_load_retry_blocked)
+                    {
+                        self.show_toast(Localized::from_translated_seam(message));
+                        return;
+                    }
+                    self.remove_prefetched_image(&selected);
+                    self.spawn_refreshed_image_load(selected);
+                    self.request_redraw();
+                }
+            }
             return;
         };
         self.cancel_open_with_check();
@@ -4675,11 +5020,22 @@ impl App {
         } else {
             self.compare.camera
         };
+        let mut preserved_observations: [Option<(PathBuf, crate::ratings::RatingObservation)>; 2] =
+            [None, None];
+        for (slot, target_path) in [&left_path, &right_path].into_iter().enumerate() {
+            if let Some(obs) = self.compare.cached_observation(target_path) {
+                preserved_observations[slot] = Some((target_path.clone(), obs));
+            }
+        }
         self.compare = CompareView {
             pair: Some(pair),
             pane_paths: [Some(left_path), Some(right_path)],
             camera,
             uploaded_paths: [None, None],
+            pane_observations: preserved_observations,
+            observe_jobs: [None, None],
+            pending_rating: None,
+            coherence_job: None,
             unavailable_paths: HashSet::new(),
             memory_limited: current_bytes >= crate::mosaic::MAX_CACHE_BYTES,
             display_limited: false,
@@ -4698,6 +5054,13 @@ impl App {
             return;
         }
         let focused_index = pair.focused_index();
+        let selected = self.session.selected_path.clone();
+        let cached_selected = selected
+            .as_deref()
+            .and_then(|path| self.take_prefetched_image(path));
+        let cached_observation = selected
+            .as_deref()
+            .and_then(|path| self.compare.cached_observation(path));
         self.clear_two_up_compare();
         match pair.return_to {
             crate::compare::CompareReturn::Collage(previous_page) => {
@@ -4714,13 +5077,22 @@ impl App {
             }
             crate::compare::CompareReturn::SinglePhoto => {}
         }
-        let selected = self.session.selected_path.clone();
         let needs_load = selected
             .as_deref()
             .is_some_and(|path| self.session.presented_path.as_deref() != Some(path));
         if needs_load && let Some(path) = selected {
             self.transform = Transform::default();
-            self.spawn_image_load(path);
+            self.spawn_image_load_with_cached(path.clone(), cached_selected, false, false);
+            if let Some(observation) = cached_observation
+                && self.session.presented_path.as_deref() == Some(path.as_path())
+            {
+                self.current_rating_capability = observation.capability;
+            }
+        } else if let Some(path) = selected {
+            // Returning to the already-presented photo must clear any stale load
+            // error from a different failed file and refresh auxiliary state.
+            self.session.clear_load_error();
+            self.start_auxiliary_load(&path);
         }
         self.kick_prefetch();
     }
@@ -4739,28 +5111,31 @@ impl App {
     }
 
     fn sync_compare_after_catalog_change(&mut self) {
+        let _ = self.sync_compare_after_catalog_change_with_rating(None);
+    }
+
+    /// Reconcile compare panes after a catalog or rating-filter change.
+    /// Returns `true` when compare mode exited because fewer than two matching
+    /// photos remain.
+    fn sync_compare_after_catalog_change_with_rating(
+        &mut self,
+        settled_rating: Option<(&Path, RatingAssignment)>,
+    ) -> bool {
         let Some(mut pair) = self.compare.pair.clone() else {
-            return;
+            return false;
         };
-        let previous = [
-            self.compare.pane_paths[0].as_deref(),
-            self.compare.pane_paths[1].as_deref(),
-        ];
+        let previous = self.compare.pane_paths.clone();
+        let previous_refs = [previous[0].as_deref(), previous[1].as_deref()];
         let reconciled = self.playlist.as_ref().is_some_and(|playlist| {
-            pair.reconcile_paths(previous, &playlist.files, playlist.visible_projection())
+            pair.reconcile_paths(
+                previous_refs,
+                &playlist.files,
+                playlist.visible_projection(),
+            )
         });
         if !reconciled {
-            self.clear_two_up_compare();
-            let selected = self.session.selected_path.clone();
-            let needs_load = selected
-                .as_deref()
-                .is_some_and(|path| self.session.presented_path.as_deref() != Some(path));
-            if needs_load && let Some(path) = selected {
-                self.transform = Transform::default();
-                self.spawn_image_load(path);
-            }
-            self.kick_prefetch();
-            return;
+            self.exit_compare_on_shortfall(&pair, previous_refs, settled_rating);
+            return true;
         }
         let resolved_paths = self.playlist.as_ref().map(|playlist| {
             [
@@ -4777,6 +5152,149 @@ impl App {
         if needs_reinstall {
             self.install_compare_pair(pair, false);
         }
+        false
+    }
+
+    fn exit_compare_on_shortfall(
+        &mut self,
+        pair: &crate::compare::ComparePair,
+        previous: [Option<&Path>; 2],
+        settled_rating: Option<(&Path, RatingAssignment)>,
+    ) {
+        let exit_target = self.playlist.as_ref().and_then(|playlist| {
+            crate::compare::exit_target_after_shortfall(
+                previous,
+                &playlist.files,
+                playlist.visible_projection(),
+                pair.focused,
+            )
+        });
+        let target_path = exit_target.and_then(|index| {
+            self.playlist
+                .as_ref()
+                .and_then(|playlist| playlist.files.get(index).cloned())
+        });
+        let cached_target = target_path
+            .as_deref()
+            .and_then(|path| self.take_prefetched_image(path));
+        let cached_observation = target_path
+            .as_deref()
+            .and_then(|path| self.compare.cached_observation(path));
+        self.clear_two_up_compare();
+
+        let returned_to_collage = self.try_restore_collage_after_compare_shortfall(
+            &pair.return_to,
+            exit_target,
+            target_path.as_ref(),
+        );
+        if !returned_to_collage {
+            self.present_single_photo_after_compare_shortfall(
+                exit_target,
+                target_path,
+                cached_target,
+                cached_observation,
+            );
+            self.kick_prefetch();
+        }
+        let announcement = self.compare_shortfall_announcement(
+            settled_rating,
+            returned_to_collage,
+            exit_target.is_some(),
+        );
+        self.show_image_status_toast(announcement);
+    }
+
+    fn try_restore_collage_after_compare_shortfall(
+        &mut self,
+        return_to: &crate::compare::CompareReturn,
+        exit_target: Option<usize>,
+        target_path: Option<&PathBuf>,
+    ) -> bool {
+        let (crate::compare::CompareReturn::Collage(previous_page), Some(target_index)) =
+            (return_to, exit_target)
+        else {
+            return false;
+        };
+        let Some(page) = self.playlist.as_ref().and_then(|playlist| {
+            crate::mosaic::MosaicPage::around(
+                playlist.visible_projection(),
+                target_index,
+                previous_page.page_size,
+            )
+        }) else {
+            return false;
+        };
+        if let Some(playlist) = self.playlist.as_mut() {
+            playlist.select(target_index);
+        }
+        if let Some(path) = target_path {
+            self.session.selected_path = Some(path.clone());
+        }
+        self.install_mosaic_page(page);
+        true
+    }
+
+    fn present_single_photo_after_compare_shortfall(
+        &mut self,
+        exit_target: Option<usize>,
+        target_path: Option<PathBuf>,
+        cached_target: Option<LoadedImage>,
+        cached_observation: Option<crate::ratings::RatingObservation>,
+    ) {
+        if let (Some(target_index), Some(path)) = (exit_target, target_path) {
+            if let Some(playlist) = self.playlist.as_mut() {
+                playlist.select(target_index);
+            }
+            self.session.selected_path = Some(path.clone());
+            if self.session.presented_path.as_deref() == Some(path.as_path()) {
+                self.session.clear_load_error();
+                self.start_auxiliary_load(&path);
+            } else {
+                self.transform = Transform::default();
+                self.spawn_image_load_with_cached(path.clone(), cached_target, false, false);
+                if let Some(observation) = cached_observation
+                    && self.session.presented_path.as_deref() == Some(path.as_path())
+                {
+                    self.current_rating_capability = observation.capability;
+                }
+            }
+        } else if let Some(path) = self.session.selected_path.clone()
+            && self.session.presented_path.as_deref() != Some(path.as_path())
+        {
+            self.transform = Transform::default();
+            self.spawn_image_load(path);
+        }
+    }
+
+    fn compare_shortfall_announcement(
+        &self,
+        settled_rating: Option<(&Path, RatingAssignment)>,
+        returned_to_collage: bool,
+        has_single_target: bool,
+    ) -> Localized {
+        if let Some((rated_path, assignment)) = settled_rating {
+            let name = prefetch::privacy_safe_file_name(rated_path);
+            if returned_to_collage || !has_single_target || name.is_empty() {
+                self.settled_rating_message(assignment, &name)
+            } else {
+                match assignment {
+                    RatingAssignment::Clear => self.language.fill(
+                        tr!("Rating cleared for {name}. Returned to single-photo view."),
+                        &[("name", &name)],
+                    ),
+                    RatingAssignment::Set(rating) => self.language.fill(
+                        tr!(
+                            "Rating {rating} of 5 saved for {name}. Returned to single-photo view."
+                        ),
+                        &[("rating", &rating.get().to_string()), ("name", &name)],
+                    ),
+                }
+            }
+        } else {
+            self.language.localize(tr!(
+                "Two-up compare closed because fewer than two matching photos remain."
+            ))
+        }
     }
 
     fn focus_compare_side(&mut self, side: crate::compare::CompareSide) {
@@ -4787,12 +5305,21 @@ impl App {
             return;
         }
         let focused_index = pair.focused_index();
-        if let Some(playlist) = self.playlist.as_mut() {
+        let focused_path = if let Some(playlist) = self.playlist.as_mut() {
             playlist.select(focused_index);
             if let Some(path) = playlist.files.get(focused_index).cloned() {
                 self.cancel_rating_disclosure_for_source_change();
-                self.session.selected_path = Some(path);
+                self.compare.pending_rating = None;
+                self.session.selected_path = Some(path.clone());
+                Some(path)
+            } else {
+                None
             }
+        } else {
+            None
+        };
+        if let Some(path) = focused_path {
+            self.ensure_compare_pane_observation(&path);
         }
         self.request_redraw();
     }
@@ -4840,15 +5367,25 @@ impl App {
         let Some(pair) = self.compare.pair.as_ref() else {
             return;
         };
-        if self.compare.focused_uploaded_path().is_none() {
+        let Some(focused_path) = self.compare.focused_uploaded_path().map(Path::to_path_buf) else {
             return;
-        }
+        };
         let index = pair.focused_index();
         if self.block_browse_while_busy(self.browse_target(index)) {
             return;
         }
+        let cached = self.take_prefetched_image(&focused_path);
+        let cached_observation = self.compare.cached_observation(&focused_path);
         self.clear_two_up_compare();
+        if let Some(loaded) = cached {
+            let _ = self.insert_prefetched_image(focused_path.clone(), loaded);
+        }
         self.go_to_index(index);
+        if let Some(observation) = cached_observation
+            && self.session.presented_path.as_deref() == Some(focused_path.as_path())
+        {
+            self.current_rating_capability = observation.capability;
+        }
     }
 
     fn sync_compare_gpu(&mut self) {
@@ -4865,7 +5402,9 @@ impl App {
             .filter_map(|(slot, index)| {
                 let path = playlist.files.get(index)?.clone();
                 let is_current = self.session.presented_path.as_deref() == Some(path.as_path());
-                let image = if is_current {
+                let image = if self.compare.unavailable_paths.contains(&path) {
+                    None
+                } else if is_current {
                     self.current_image.clone()
                 } else {
                     self.prefetch.get_shared(&path)
@@ -4874,6 +5413,7 @@ impl App {
             })
             .collect();
         let mut failed = Vec::new();
+        let mut newly_uploaded = Vec::new();
         let Some(renderer) = self.renderer.as_mut() else {
             return;
         };
@@ -4897,7 +5437,10 @@ impl App {
                 continue;
             }
             match renderer.set_mosaic_image(slot, &image, None) {
-                Ok(_) => self.compare.uploaded_paths[slot] = Some(path),
+                Ok(_) => {
+                    self.compare.uploaded_paths[slot] = Some(path.clone());
+                    newly_uploaded.push(path);
+                }
                 Err(error) => {
                     log::warn!(
                         "two-up compare omitted {}: {error}",
@@ -4913,6 +5456,9 @@ impl App {
             self.compare.display_limited = true;
             self.compare.unavailable_paths.insert(path.clone());
             self.remove_prefetched_image(&path);
+        }
+        for path in newly_uploaded {
+            self.ensure_compare_pane_observation(&path);
         }
     }
 
@@ -5060,26 +5606,14 @@ impl App {
                 });
             }
             if let Some(rect) = pane_vp.logical_bounds(scale_factor) {
-                let projection_position = projection
-                    .binary_search(&catalog_index)
-                    .map_or(1, |pos| pos.saturating_add(1));
-                let rating = self
-                    .playlist
-                    .as_ref()
-                    .and_then(|playlist| playlist.files.get(catalog_index))
-                    .map_or(RatingState::Loading, |path| {
-                        self.playlist
-                            .as_ref()
-                            .map_or(RatingState::Loading, |pl| pl.rating_for_path(path))
-                    });
-                ui_panes.push(crate::ui::ComparePaneUi {
+                ui_panes.push(self.build_compare_pane_ui(
                     side,
-                    projection_position,
+                    catalog_index,
+                    &projection,
                     projection_total,
                     rect,
-                    selected: pair.focused == side,
-                    rating,
-                });
+                    pair.focused == side,
+                ));
             }
         }
         let ready = draws.len();
@@ -5110,6 +5644,40 @@ impl App {
                 is_panning: self.compare.dragging_side.is_some(),
             }),
         )
+    }
+
+    fn build_compare_pane_ui(
+        &self,
+        side: crate::compare::CompareSide,
+        catalog_index: usize,
+        projection: &[usize],
+        projection_total: usize,
+        rect: [f32; 4],
+        selected: bool,
+    ) -> crate::ui::ComparePaneUi {
+        let projection_position = projection
+            .binary_search(&catalog_index)
+            .map_or(1, |pos| pos.saturating_add(1));
+        let path = self
+            .playlist
+            .as_ref()
+            .and_then(|playlist| playlist.files.get(catalog_index));
+        let file_name = path.map_or_default(|p| prefetch::privacy_safe_file_name(p));
+        let rating = path.map_or(RatingState::Loading, |p| {
+            self.playlist
+                .as_ref()
+                .map_or(RatingState::Loading, |pl| pl.rating_for_path(p))
+        });
+        crate::ui::ComparePaneUi {
+            side,
+            catalog_index,
+            file_name,
+            projection_position,
+            projection_total,
+            rect,
+            selected,
+            rating,
+        }
     }
 
     fn compare_load_state(&self, ready: usize, loading: bool) -> crate::compare::CompareLoadState {
@@ -5155,6 +5723,13 @@ impl App {
         } else if keep_compare_pixels {
             self.prefetch_sources
                 .insert(path.to_path_buf(), Arc::new(verified.source));
+            self.compare.set_cached_observation(
+                path,
+                crate::ratings::RatingObservation {
+                    state: verified.state,
+                    capability: RatingWriteCapability::WritableJpeg,
+                },
+            );
         }
         match view {
             SettledWriteView::AdoptPresented => {
@@ -5173,10 +5748,15 @@ impl App {
         } else {
             view
         };
-        self.announce_settled_rating(announce_view, assignment);
         if self.compare.is_active() {
-            self.sync_compare_after_catalog_change();
-            self.refresh_compare_pane_sources();
+            let exited_compare =
+                self.sync_compare_after_catalog_change_with_rating(Some((path, assignment)));
+            if !exited_compare {
+                self.announce_settled_rating(announce_view, path, assignment);
+                self.refresh_compare_pane_sources();
+            }
+        } else {
+            self.announce_settled_rating(announce_view, path, assignment);
         }
         if let Some(next) = advance_to {
             self.go_to_index(next);
@@ -5209,7 +5789,9 @@ impl App {
             .filter_map(|index| {
                 let path = playlist.files.get(*index)?.clone();
                 let is_current = self.session.presented_path.as_deref() == Some(path.as_path());
-                let image = if is_current {
+                let image = if self.mosaic.unavailable_paths.contains(&path) {
+                    None
+                } else if is_current {
                     self.current_image.clone()
                 } else {
                     self.prefetch.get_shared(&path)
@@ -6437,19 +7019,41 @@ impl App {
         self.present_toast(msg, ToastAnnouncement::PoliteStatus);
     }
 
+    fn settled_rating_message(&self, assignment: RatingAssignment, name: &str) -> Localized {
+        if name.is_empty() {
+            match assignment {
+                RatingAssignment::Clear => self.language.localize(tr!("Rating cleared.")),
+                RatingAssignment::Set(rating) => self.language.fill(
+                    tr!("Rating {rating} of 5 saved."),
+                    &[("rating", &rating.get().to_string())],
+                ),
+            }
+        } else {
+            match assignment {
+                RatingAssignment::Clear => self
+                    .language
+                    .fill(tr!("Rating cleared for {name}."), &[("name", name)]),
+                RatingAssignment::Set(rating) => self.language.fill(
+                    tr!("Rating {rating} of 5 saved for {name}."),
+                    &[("rating", &rating.get().to_string()), ("name", name)],
+                ),
+            }
+        }
+    }
+
     /// Announce a successful rating only while its photo is still the one on
     /// screen or the one being reloaded. A later photo does not inherit it.
-    fn announce_settled_rating(&mut self, view: SettledWriteView, assignment: RatingAssignment) {
+    fn announce_settled_rating(
+        &mut self,
+        view: SettledWriteView,
+        path: &Path,
+        assignment: RatingAssignment,
+    ) {
         if !show_settled_rating_outcome(view) {
             return;
         }
-        let message = match assignment {
-            RatingAssignment::Clear => self.language.localize(tr!("Rating cleared.")),
-            RatingAssignment::Set(rating) => self.language.fill(
-                tr!("Rating {rating} of 5 saved."),
-                &[("rating", &rating.get().to_string())],
-            ),
-        };
+        let name = prefetch::privacy_safe_file_name(path);
+        let message = self.settled_rating_message(assignment, &name);
         self.show_image_status_toast(message);
     }
 
@@ -8330,6 +8934,7 @@ impl App {
     }
 
     fn cancel_rating_disclosure_for_source_change(&mut self) {
+        self.compare.pending_rating = None;
         if cancel_pending_rating_for_source_change(&mut self.pending_rating_write) {
             self.show_status_toast(self.language.localize(tr!(
                 "Pending rating change canceled because the active image was reopened or changed."
@@ -11107,6 +11712,10 @@ impl ApplicationHandler<UserEvent> for App {
                     language_preference,
                     language,
                     rating,
+                    pending_rating_disclosure_name: self
+                        .pending_rating_write
+                        .as_ref()
+                        .map(|pending| prefetch::privacy_safe_file_name(&pending.path)),
                     external_edit_pending,
                     source_gone,
                     file_path: path_str,
@@ -11687,6 +12296,7 @@ impl ApplicationHandler<UserEvent> for App {
         self.poll_curation_result(event_loop);
         self.poll_thumbnails();
         self.poll_prefetch();
+        self.poll_compare_jobs();
         self.poll_heal_result();
         self.poll_preview_result();
         self.poll_auxiliary_load();

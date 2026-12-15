@@ -1,7 +1,7 @@
 //! Bounded animated-image decoding and deterministic playback timing.
 //!
 //! Frames stay in memory only for the current image. Decoding runs through the
-//! same foreground-priority gate as still images and never creates a disk cache.
+//! background-priority decode gate and never creates a disk cache.
 
 use std::io::{BufReader, Read, Seek};
 use std::num::NonZeroU32;

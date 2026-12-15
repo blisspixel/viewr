@@ -2931,10 +2931,46 @@ const MESSAGES: &[Message] = &[
         german: "Bewertung entfernt.",
     },
     Message {
+        english: "Rating cleared for {name}.",
+        spanish: "Valoración eliminada para {name}.",
+        french: "Note effacée pour {name}.",
+        german: "Bewertung für {name} entfernt.",
+    },
+    Message {
+        english: "Rating cleared for {name}. Returned to single-photo view.",
+        spanish: "Valoración eliminada para {name}. Se volvió a la vista de una sola foto.",
+        french: "Note effacée pour {name}. Retour à la vue photo unique.",
+        german: "Bewertung für {name} entfernt. Zurück zur Einzelbildansicht.",
+    },
+    Message {
         english: "Rating {rating} of 5 saved.",
         spanish: "Valoración {rating} de 5 guardada.",
         french: "Note {rating} sur 5 enregistrée.",
         german: "Bewertung {rating} von 5 gespeichert.",
+    },
+    Message {
+        english: "Rating {rating} of 5 saved for {name}.",
+        spanish: "Valoración {rating} de 5 guardada para {name}.",
+        french: "Note {rating} sur 5 enregistrée pour {name}.",
+        german: "Bewertung {rating} von 5 für {name} gespeichert.",
+    },
+    Message {
+        english: "Rating {rating} of 5 saved for {name}. Returned to single-photo view.",
+        spanish: "Valoración {rating} de 5 guardada para {name}. Se volvió a la vista de una sola foto.",
+        french: "Note {rating} sur 5 enregistrée pour {name}. Retour à la vue photo unique.",
+        german: "Bewertung {rating} von 5 für {name} gespeichert. Zurück zur Einzelbildansicht.",
+    },
+    Message {
+        english: "Two-up compare closed because fewer than two matching photos remain.",
+        spanish: "La comparación en paralelo se cerró porque quedan menos de dos fotos coincidentes.",
+        french: "La comparaison côte à côte a été fermée car il reste moins de deux photos correspondantes.",
+        german: "Der Zwei-Bilder-Vergleich wurde geschlossen, da weniger als zwei passende Fotos verbleiben.",
+    },
+    Message {
+        english: "Finish or cancel the active edit first",
+        spanish: "Finalice o cancele primero la edición activa",
+        french: "Terminez ou annulez d’abord la modification en cours",
+        german: "Beenden oder verwerfen Sie zuerst die aktive Bearbeitung",
     },
     Message {
         english: "Could not finish reading folder ratings. Showing all images.",
@@ -3801,6 +3837,24 @@ const MESSAGES: &[Message] = &[
         german: "Collage vollständiger Bilder: vollständige Fotos werden geladen",
     },
     Message {
+        english: "Two-up compare panes",
+        spanish: "Paneles de comparación en paralelo",
+        french: "Volets de comparaison côte à côte",
+        german: "Bereiche für den Zwei-Bilder-Vergleich",
+    },
+    Message {
+        english: "Left compare pane, {name}, photo {position} of {total}",
+        spanish: "Panel izquierdo de comparación, {name}, foto {position} de {total}",
+        french: "Volet gauche de comparaison, {name}, photo {position} sur {total}",
+        german: "Linker Vergleichsbereich, {name}, Foto {position} von {total}",
+    },
+    Message {
+        english: "Right compare pane, {name}, photo {position} of {total}",
+        spanish: "Panel derecho de comparación, {name}, foto {position} de {total}",
+        french: "Volet droit de comparaison, {name}, photo {position} sur {total}",
+        german: "Rechter Vergleichsbereich, {name}, Foto {position} von {total}",
+    },
+    Message {
         english: "Left compare pane, photo {position} of {total}",
         spanish: "Panel izquierdo de comparación, foto {position} de {total}",
         french: "Volet gauche de comparaison, photo {position} sur {total}",
@@ -3831,10 +3885,10 @@ const MESSAGES: &[Message] = &[
         german: "Zwei-Bilder-Vergleich  {zoom} %  |  {alignment}",
     },
     Message {
-        english: "{status}  |  Tab switches side  |  1-5 rates  |  Left/Right steps  |  Enter opens  |  Esc returns",
-        spanish: "{status}  |  Tab cambia de lado  |  1-5 valora  |  Left/Right cambia  |  Enter abre  |  Esc vuelve",
-        french: "{status}  |  Tab change de côté  |  1-5 note  |  Left/Right parcourt  |  Enter ouvre  |  Esc revient",
-        german: "{status}  |  Tab wechselt die Seite  |  1-5 bewertet  |  Left/Right blättert  |  Enter öffnet  |  Esc kehrt zurück",
+        english: "Tab switches side  |  0-5 rates  |  Left/Right steps  |  Enter opens  |  Esc returns",
+        spanish: "Tab cambia de lado  |  0-5 valora  |  Left/Right cambia  |  Enter abre  |  Esc vuelve",
+        french: "Tab change de côté  |  0-5 note  |  Left/Right parcourt  |  Enter ouvre  |  Esc revient",
+        german: "Tab wechselt die Seite  |  0-5 bewertet  |  Left/Right blättert  |  Enter öffnet  |  Esc kehrt zurück",
     },
     Message {
         english: "Two-up compare loading photos",
@@ -3865,6 +3919,18 @@ const MESSAGES: &[Message] = &[
         spanish: "Comparación en paralelo  {ready} de 2 fotos disponibles",
         french: "Comparaison côte à côte  {ready} photos disponibles sur 2",
         german: "Zwei-Bilder-Vergleich  {ready} von 2 Fotos verfügbar",
+    },
+    Message {
+        english: "{side} · {name} · {position} / {total}",
+        spanish: "{side} · {name} · {position} / {total}",
+        french: "{side} · {name} · {position} / {total}",
+        german: "{side} · {name} · {position} / {total}",
+    },
+    Message {
+        english: "{side} · {name} · {position} / {total} · {rating}",
+        spanish: "{side} · {name} · {position} / {total} · {rating}",
+        french: "{side} · {name} · {position} / {total} · {rating}",
+        german: "{side} · {name} · {position} / {total} · {rating}",
     },
     Message {
         english: "{side} · {position} / {total}",
@@ -4255,6 +4321,18 @@ const MESSAGES: &[Message] = &[
         spanish: "viewr actualiza los metadatos incrustados en el JPEG de origen. No crea una base de datos ni un archivo auxiliar.",
         french: "viewr met à jour les métadonnées intégrées au JPEG d’origine. Il ne crée ni base de données ni fichier annexe.",
         german: "viewr aktualisiert die eingebetteten Metadaten im Quell-JPEG. Es erstellt keine Datenbank und keine Begleitdatei.",
+    },
+    Message {
+        english: "File: {name}",
+        spanish: "Archivo: {name}",
+        french: "Fichier : {name}",
+        german: "Datei: {name}",
+    },
+    Message {
+        english: "{title} File: {name}. Ratings are written into this image file and may be visible to other apps.",
+        spanish: "{title} Archivo: {name}. Las valoraciones se escriben en este archivo de imagen y pueden ser visibles para otras aplicaciones.",
+        french: "{title} Fichier : {name}. Les notes sont écrites dans ce fichier image et peuvent être visibles par d’autres applications.",
+        german: "{title} Datei: {name}. Bewertungen werden in diese Bilddatei geschrieben und können für andere Apps sichtbar sein.",
     },
     Message {
         english: "{title} Ratings are written into this image file and may be visible to other apps.",

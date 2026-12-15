@@ -401,7 +401,7 @@ Usage:
   viewr [file or folder]       Open the GUI (optional image file or folder)
   viewr open <file or folder>  Open the GUI on a file or folder
   viewr doctor                 Local diagnostics (no network)
-  viewr benchmark [dir]        Time decode on images in dir (or a tiny temp set)
+  viewr benchmark [dir]        Time decode on images in dir (or in-memory)
   viewr update [--check]       Check the release, then install after yes
   viewr help [command]         Show this help, or help for one command
   viewr version                Show version

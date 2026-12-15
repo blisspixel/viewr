@@ -361,6 +361,8 @@ pub(crate) struct UiFrameOwned {
     pub language: crate::locale::Language,
     /// Current embedded rating, folder filter, and write state.
     pub rating: RatingUiState,
+    /// Privacy-safe basename of the file awaiting first-rating write consent.
+    pub pending_rating_disclosure_name: Option<String>,
     /// Whether an external handoff may have made the displayed pixels stale.
     pub external_edit_pending: bool,
     /// Whether the selected path no longer names the presented file.
@@ -522,6 +524,8 @@ pub(crate) enum MosaicLoadState {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ComparePaneUi {
     pub(crate) side: crate::compare::CompareSide,
+    pub(crate) catalog_index: usize,
+    pub(crate) file_name: String,
     pub(crate) projection_position: usize,
     pub(crate) projection_total: usize,
     pub(crate) rect: [f32; 4],
@@ -972,7 +976,7 @@ fn render_background(
 
     if rating_filter_is_empty(frame) {
         render_filtered_empty_state(ui, actions, frame);
-        if frame.dock.immersive
+        if should_render_canvas_toast(frame)
             && let Some(toast) = &frame.toast
         {
             render_toast(ui, toast, frame);
@@ -986,7 +990,7 @@ fn render_background(
         } else {
             render_empty_state(ui, actions, frame, chrome);
         }
-        if frame.dock.immersive
+        if should_render_canvas_toast(frame)
             && let Some(toast) = &frame.toast
         {
             render_toast(ui, toast, frame);
@@ -1014,7 +1018,7 @@ fn render_background(
         render_heal_overlay(ui, frame);
     }
 
-    if frame.dock.immersive
+    if should_render_canvas_toast(frame)
         && let Some(toast) = &frame.toast
     {
         render_toast(ui, toast, frame);
@@ -1162,76 +1166,79 @@ fn render_compare_overlay(
     colors: ChromeColors,
     language: Language,
 ) {
-    let painter = ui.painter();
     let is_console = colors == chrome_colors_for(crate::theme::Mode::Console);
-    for pane in &compare.panes {
-        let rect = egui::Rect::from_min_max(
-            egui::pos2(pane.rect[0], pane.rect[1]),
-            egui::pos2(pane.rect[2], pane.rect[3]),
-        );
-        let response = ui.interact(
-            rect,
-            egui::Id::unique(("two_up_compare_pane", pane.side.slot())),
-            egui::Sense::click(),
-        );
-        let label_template = match pane.side {
-            crate::compare::CompareSide::Left => {
-                tr!("Left compare pane, photo {position} of {total}")
-            }
-            crate::compare::CompareSide::Right => {
-                tr!("Right compare pane, photo {position} of {total}")
-            }
-        };
-        let label = language
-            .fill(
-                label_template,
-                &[
-                    ("position", &pane.projection_position.to_string()),
-                    ("total", &pane.projection_total.to_string()),
-                ],
-            )
-            .into_string();
-        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label.clone()));
-        if let Some(description) = compare_pane_rating_description(pane.rating, language) {
-            response.ctx.accesskit_node_builder(response.id, |node| {
-                node.set_description(description);
-            });
-        }
-        mark_as_list_item(&response, pane.selected);
-        if ui.is_enabled() && pane.selected && !response.has_focus() {
-            response.request_focus();
-        }
-        if response.clicked() {
-            actions.push(UiAction::FocusCompareSide(pane.side));
-        }
-        if response.hovered() {
-            ui.ctx().set_cursor_icon(if compare.is_panning {
-                egui::CursorIcon::Grabbing
-            } else {
-                egui::CursorIcon::Grab
-            });
-        }
+    let list_response = ui.scope_builder(
+        egui::UiBuilder::new().id_salt("two_up_compare_list"),
+        |ui| {
+            for pane in &compare.panes {
+                let rect = egui::Rect::from_min_max(
+                    egui::pos2(pane.rect[0], pane.rect[1]),
+                    egui::pos2(pane.rect[2], pane.rect[3]),
+                );
+                ui.expand_to_include_rect(rect);
+                // Key the accessible node by both slot and catalog index so replacing
+                // the photo in a slot (stepping or rating out of a filter) mints a
+                // fresh AccessKit NodeId and fires a focus-change announcement.
+                let response = ui.interact(
+                    rect,
+                    egui::Id::unique(("two_up_compare_pane", pane.side.slot(), pane.catalog_index)),
+                    egui::Sense::click(),
+                );
+                let label = compare_pane_accessible_label(pane, language);
+                response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label.clone()));
+                if let Some(description) = compare_pane_rating_description(pane.rating, language) {
+                    response.ctx.accesskit_node_builder(response.id, |node| {
+                        node.set_description(description);
+                    });
+                }
+                mark_as_list_item(&response, pane.selected);
+                if ui.is_enabled() && pane.selected && !response.has_focus() {
+                    response.request_focus();
+                }
+                if response.clicked() {
+                    actions.push(UiAction::FocusCompareSide(pane.side));
+                }
+                if response.hovered() {
+                    ui.ctx().set_cursor_icon(if compare.is_panning {
+                        egui::CursorIcon::Grabbing
+                    } else {
+                        egui::CursorIcon::Grab
+                    });
+                }
 
-        let stroke = if pane.selected {
-            egui::Stroke::new(if is_console { 1.5 } else { 3.0 }, colors.accent)
-        } else if response.hovered() {
-            egui::Stroke::new(1.5, colors.text)
-        } else {
-            egui::Stroke::new(1.0, colors.border)
-        };
-        if pane.selected && is_console {
-            painter.rect_stroke(
-                rect,
-                2.0,
-                Stroke::new(3.0, colors.panel),
-                egui::StrokeKind::Inside,
-            );
-        }
-        painter.rect_stroke(rect, 2.0, stroke, egui::StrokeKind::Inside);
-        render_compare_pane_badge(ui, pane, rect, colors, language);
-    }
+                let stroke = if pane.selected {
+                    egui::Stroke::new(if is_console { 1.5 } else { 3.0 }, colors.accent)
+                } else if response.hovered() {
+                    egui::Stroke::new(1.5, colors.text)
+                } else {
+                    egui::Stroke::new(1.0, colors.border)
+                };
+                let painter = ui.painter();
+                if pane.selected && is_console {
+                    painter.rect_stroke(
+                        rect,
+                        2.0,
+                        Stroke::new(3.0, colors.panel),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                painter.rect_stroke(rect, 2.0, stroke, egui::StrokeKind::Inside);
+                render_compare_pane_badge(ui, pane, rect, colors, language);
+            }
+        },
+    );
+    list_response
+        .response
+        .ctx
+        .accesskit_node_builder(list_response.response.id, |node| {
+            node.set_role(egui::accesskit::Role::List);
+            node.set_label(language.text(tr!("Two-up compare panes")));
+        });
 
     let (status, accessible_status) = compare_status(language, compare);
+    let hint = language.text(tr!(
+        "Tab switches side  |  0-5 rates  |  Left/Right steps  |  Enter opens  |  Esc returns"
+    ));
     egui::Area::new(egui::Id::unique("two_up_compare_status"))
         .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -14.0])
         .order(egui::Order::Foreground)
@@ -1240,26 +1247,56 @@ fn render_compare_overlay(
                 .fill(colors.panel)
                 .stroke(egui::Stroke::new(1.0, colors.border))
                 .corner_radius(6.0)
-                .inner_margin(egui::Margin::symmetric(12, 7))
+                .inner_margin(egui::Margin::symmetric(12, 6))
                 .show(ui, |ui| {
-                    let response = ui.label(
-                        RichText::new(
-                            language
-                                .fill(
-                                    tr!("{status}  |  Tab switches side  |  1-5 rates  |  Left/Right steps  |  Enter opens  |  Esc returns"),
-                                    &[("status", &status)],
-                                )
-                                .into_string(),
-                        )
-                        .size(12.5)
-                        .color(colors.text),
-                    );
-                    response.ctx.accesskit_node_builder(response.id, |node| {
-                        node.set_value(accessible_status);
-                        node.set_live(egui::accesskit::Live::Polite);
+                    ui.vertical_centered(|ui| {
+                        let response =
+                            ui.label(RichText::new(&status).size(12.5).color(colors.text));
+                        response.ctx.accesskit_node_builder(response.id, |node| {
+                            node.set_value(accessible_status);
+                            node.set_live(egui::accesskit::Live::Polite);
+                        });
+                        ui.label(RichText::new(hint).size(11.5).color(colors.muted));
                     });
                 });
         });
+}
+
+fn compare_pane_accessible_label(pane: &ComparePaneUi, language: Language) -> String {
+    let position = pane.projection_position.to_string();
+    let total = pane.projection_total.to_string();
+    if pane.file_name.is_empty() {
+        let template = match pane.side {
+            crate::compare::CompareSide::Left => {
+                tr!("Left compare pane, photo {position} of {total}")
+            }
+            crate::compare::CompareSide::Right => {
+                tr!("Right compare pane, photo {position} of {total}")
+            }
+        };
+        language
+            .fill(template, &[("position", &position), ("total", &total)])
+            .into_string()
+    } else {
+        let template = match pane.side {
+            crate::compare::CompareSide::Left => {
+                tr!("Left compare pane, {name}, photo {position} of {total}")
+            }
+            crate::compare::CompareSide::Right => {
+                tr!("Right compare pane, {name}, photo {position} of {total}")
+            }
+        };
+        language
+            .fill(
+                template,
+                &[
+                    ("name", pane.file_name.as_str()),
+                    ("position", &position),
+                    ("total", &total),
+                ],
+            )
+            .into_string()
+    }
 }
 
 fn compare_pane_rating_description(
@@ -1291,63 +1328,87 @@ fn render_compare_pane_badge(
         crate::compare::CompareSide::Left => language.text(tr!("Left")),
         crate::compare::CompareSide::Right => language.text(tr!("Right")),
     };
-    let rating_badge = match pane.rating {
-        crate::ratings::RatingState::Rated(rating) => Some(
-            language
-                .fill(
-                    tr!("{rating} of 5"),
-                    &[("rating", &rating.get().to_string())],
-                )
-                .into_string(),
-        ),
-        crate::ratings::RatingState::Unrated => Some(language.text(tr!("Unrated")).to_owned()),
-        _ => None,
-    };
-    let badge = match rating_badge {
-        Some(rating) => language
+    let rating_badge = compare_pane_rating_description(pane.rating, language);
+    let position = pane.projection_position.to_string();
+    let total = pane.projection_total.to_string();
+    let badge = match (pane.file_name.is_empty(), rating_badge) {
+        (false, Some(rating)) => language
             .fill(
-                tr!("{side} · {position} / {total} · {rating}"),
+                tr!("{side} · {name} · {position} / {total} · {rating}"),
                 &[
                     ("side", side_name),
-                    ("position", &pane.projection_position.to_string()),
-                    ("total", &pane.projection_total.to_string()),
+                    ("name", pane.file_name.as_str()),
+                    ("position", &position),
+                    ("total", &total),
                     ("rating", &rating),
                 ],
             )
             .into_string(),
-        None => language
+        (false, None) => language
+            .fill(
+                tr!("{side} · {name} · {position} / {total}"),
+                &[
+                    ("side", side_name),
+                    ("name", pane.file_name.as_str()),
+                    ("position", &position),
+                    ("total", &total),
+                ],
+            )
+            .into_string(),
+        (true, Some(rating)) => language
+            .fill(
+                tr!("{side} · {position} / {total} · {rating}"),
+                &[
+                    ("side", side_name),
+                    ("position", &position),
+                    ("total", &total),
+                    ("rating", &rating),
+                ],
+            )
+            .into_string(),
+        (true, None) => language
             .fill(
                 tr!("{side} · {position} / {total}"),
                 &[
                     ("side", side_name),
-                    ("position", &pane.projection_position.to_string()),
-                    ("total", &pane.projection_total.to_string()),
+                    ("position", &position),
+                    ("total", &total),
                 ],
             )
             .into_string(),
     };
+    // Paint the badge directly so the visual pill shows the filename and rating
+    // without adding duplicate StaticText nodes beside the pane ListItem.
+    let max_text_width = (rect.width() - 36.0).max(40.0);
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        badge,
+        egui::FontId::proportional(12.0),
+        colors.text,
+    );
+    job.wrap = egui::text::TextWrapping {
+        max_width: max_text_width,
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    let painter = ui.painter();
+    let galley = painter.layout_job(job);
+    let padding = Vec2::new(8.0, 4.0);
     let badge_pos = egui::pos2(rect.left() + 10.0, rect.top() + 10.0);
-    egui::Area::new(egui::Id::unique(("two_up_compare_badge", pane.side.slot())))
-        .fixed_pos(badge_pos)
-        .interactable(false)
-        .order(egui::Order::Foreground)
-        .show(ui.ctx(), |ui| {
-            egui::Frame::new()
-                .fill(colors.panel)
-                .stroke(egui::Stroke::new(
-                    1.0,
-                    if pane.selected {
-                        colors.accent
-                    } else {
-                        colors.border
-                    },
-                ))
-                .corner_radius(5.0)
-                .inner_margin(egui::Margin::symmetric(8, 4))
-                .show(ui, |ui| {
-                    ui.label(RichText::new(badge).size(12.0).color(colors.text));
-                });
-        });
+    let badge_rect = egui::Rect::from_min_size(badge_pos, galley.size() + padding * 2.0);
+    let border_color = if pane.selected {
+        colors.accent
+    } else {
+        colors.border
+    };
+    painter.rect(
+        badge_rect,
+        5.0,
+        colors.panel,
+        egui::Stroke::new(1.0, border_color),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(badge_pos + padding, galley, colors.text);
 }
 
 fn compare_status(language: Language, compare: &CompareUiState) -> (String, String) {
@@ -1896,6 +1957,54 @@ fn render_top_operation_cluster(
             ToastAnnouncement::Visual,
         );
     }
+}
+
+fn top_bar_shows_toast(frame: &UiFrameOwned) -> bool {
+    if frame.dock.immersive || frame.toast.is_none() {
+        return false;
+    }
+    !(frame.curation_status.is_some()
+        || frame.rating.write_busy
+        || frame.rating.discovery_busy
+        || (frame.dock.has_image && frame.load_error.is_some())
+        || (frame.dock.has_image && frame.is_opening)
+        || (frame.dock.has_image && frame.is_loading)
+        || (frame.dock.has_image && frame.save_busy)
+        || (frame.dock.has_image && frame.crop_busy)
+        || frame.save_recovery_unsettled
+        || frame.crop_recovery_unsettled
+        || frame.preview_recovery_unsettled
+        || frame.rating.recovery_unsettled
+        || frame.curation_recovery_status.is_some()
+        || frame.source_gone
+        || frame.external_edit_pending
+        || frame.rating.outside_filter
+        || frame.folder_scan_busy)
+}
+
+/// Render the canvas toast when in immersive mode or when a polite status
+/// toast (such as a rating saved that moved the photo outside the active
+/// filter) was displaced by a persistent top-bar notice.
+fn should_render_canvas_toast(frame: &UiFrameOwned) -> bool {
+    let Some(toast) = frame.toast.as_ref() else {
+        return false;
+    };
+    if frame.dock.immersive {
+        return true;
+    }
+    if toast.announcement != ToastAnnouncement::PoliteStatus {
+        return false;
+    }
+    let open_failure_renders_toast = frame.dock.has_image
+        && frame.load_error.is_some()
+        && !(frame.curation_status.is_some()
+            || frame.rating.write_busy
+            || frame.rating.discovery_busy
+            || frame.save_recovery_unsettled
+            || frame.crop_recovery_unsettled
+            || frame.preview_recovery_unsettled
+            || frame.rating.recovery_unsettled);
+    !open_failure_renders_toast && !top_bar_shows_toast(frame)
 }
 
 /// Failed-open status and the notice that explains it. They are separate
@@ -3449,12 +3558,18 @@ fn view_overview_menu_items(
     frame: &UiFrameOwned,
     chrome: ChromeViewModel,
 ) {
-    let overview_ready = chrome.is_enabled(ChromeControl::NavigateFilmstrip)
+    let nav_ready = chrome.is_enabled(ChromeControl::NavigateFilmstrip);
+    let overview_ready = nav_ready && frame.rating.match_count > 1;
+    let disabled_hint = if !nav_ready
         && frame.rating.match_count > 1
-        && frame.img_size.is_some();
-    let disabled_hint = frame.text(tr!(
-        "Requires at least two matching photos in an open folder"
-    ));
+        && (frame.is_cropping || frame.dock.heal_active)
+    {
+        frame.text(tr!("Finish or cancel the active edit first"))
+    } else {
+        frame.text(tr!(
+            "Requires at least two matching photos in an open folder"
+        ))
+    };
     let collage = ui
         .add_enabled(
             overview_ready,
@@ -4365,6 +4480,24 @@ fn render_rating_disclosure(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, fram
         .show(ui.ctx(), |ui| {
             ui.set_max_width(430.0);
             ui.heading(RichText::new(&title).size(25.0).color(colors.text));
+            if let Some(name) = frame
+                .pending_rating_disclosure_name
+                .as_deref()
+                .filter(|name| !name.is_empty())
+            {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(
+                        frame
+                            .language
+                            .fill(tr!("File: {name}"), &[("name", name)])
+                            .into_string(),
+                    )
+                    .size(13.0)
+                    .strong()
+                    .color(colors.text),
+                );
+            }
             ui.add_space(10.0);
             ui.label(
                 RichText::new(frame.text(tr!(
@@ -4399,20 +4532,42 @@ fn render_rating_disclosure(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, fram
                 }
             });
         });
-    let disclosure = frame
-        .language
-        .fill(
-            tr!(
-                "{title} Ratings are written into this image file and may be visible to other apps."
-            ),
-            &[("title", &title)],
-        )
-        .into_string();
+    let disclosure = rating_disclosure_accessible_description(
+        frame.language,
+        &title,
+        frame.pending_rating_disclosure_name.as_deref(),
+    );
     mark_as_modal_dialog(&response.response, &disclosure);
     if confirm_clicked {
         actions.push(UiAction::ConfirmRatingDisclosure);
     } else if cancel_clicked || response.should_close() {
         actions.push(UiAction::CancelRatingDisclosure);
+    }
+}
+
+fn rating_disclosure_accessible_description(
+    language: Language,
+    title: &str,
+    file_name: Option<&str>,
+) -> String {
+    if let Some(name) = file_name.filter(|name| !name.is_empty()) {
+        language
+            .fill(
+                tr!(
+                    "{title} File: {name}. Ratings are written into this image file and may be visible to other apps."
+                ),
+                &[("title", title), ("name", name)],
+            )
+            .into_string()
+    } else {
+        language
+            .fill(
+                tr!(
+                    "{title} Ratings are written into this image file and may be visible to other apps."
+                ),
+                &[("title", title)],
+            )
+            .into_string()
     }
 }
 
@@ -6304,7 +6459,9 @@ fn filmstrip_accessibility_label(language: Language, item: &FilmstripItem) -> St
 fn render_toast(ui: &mut egui::Ui, toast: &ToastView, frame: &UiFrameOwned) {
     let colors = chrome_colors(ui);
     let image_viewport = image_viewport_rect(ui.ctx(), frame);
-    let bottom_clearance = if frame.compare.is_some() || frame.mosaic.is_some() {
+    let bottom_clearance = if frame.compare.is_some() {
+        84.0
+    } else if frame.mosaic.is_some() {
         56.0
     } else {
         12.0
@@ -7126,6 +7283,7 @@ mod tests {
             language_preference: crate::locale::Preference::System,
             language: crate::locale::Language::English,
             rating: accessibility_test_rating(),
+            pending_rating_disclosure_name: None,
             external_edit_pending: false,
             source_gone: false,
             file_path: Some("C:/photos/current.png".to_owned()),
@@ -8162,6 +8320,8 @@ mod tests {
             panes: vec![
                 ComparePaneUi {
                     side: crate::compare::CompareSide::Left,
+                    catalog_index: 2,
+                    file_name: "photo03.jpg".to_owned(),
                     projection_position: 3,
                     projection_total: 12,
                     rect: [10.0, 10.0, 490.0, 650.0],
@@ -8172,6 +8332,8 @@ mod tests {
                 },
                 ComparePaneUi {
                     side: crate::compare::CompareSide::Right,
+                    catalog_index: 3,
+                    file_name: "photo04.jpg".to_owned(),
                     projection_position: 4,
                     projection_total: 12,
                     rect: [500.0, 10.0, 980.0, 650.0],
@@ -8192,7 +8354,7 @@ mod tests {
     fn two_up_compare_names_both_panes_tracks_focus_and_announces_alignment() {
         let context = egui::Context::default();
         context.enable_accesskit();
-        let frame = compare_accessibility_frame();
+        let mut frame = compare_accessibility_frame();
         let mut update = None;
         for _ in 0..2 {
             let output = run_frame(&context, accessibility_input(), |ui| {
@@ -8204,22 +8366,60 @@ mod tests {
         let left_node = update
             .nodes
             .iter()
-            .find(|(_, node)| node.label() == Some("Left compare pane, photo 3 of 12"))
+            .find(|(_, node)| node.label() == Some("Left compare pane, photo03.jpg, photo 3 of 12"))
             .expect("left compare pane node");
         let right_node = update
             .nodes
             .iter()
-            .find(|(_, node)| node.label() == Some("Right compare pane, photo 4 of 12"))
+            .find(|(_, node)| {
+                node.label() == Some("Right compare pane, photo04.jpg, photo 4 of 12")
+            })
             .expect("right compare pane node");
         assert_eq!(left_node.1.role(), egui::accesskit::Role::ListItem);
         assert_eq!(left_node.1.is_selected(), Some(true));
         assert_eq!(right_node.1.role(), egui::accesskit::Role::ListItem);
         assert_eq!(right_node.1.is_selected(), Some(false));
         assert_eq!(update.focus, left_node.0);
+        // Enclosing Role::List container owns the compare panes.
+        assert!(update.nodes.iter().any(|(_, node)| {
+            node.role() == egui::accesskit::Role::List
+                && node.label() == Some("Two-up compare panes")
+        }));
+        // Live region carries status only (not keyboard-hint boilerplate).
         assert!(update.nodes.iter().any(|(_, node)| {
             node.value() == Some("Two-up compare  100%  |  Relative alignment (different sizes)")
                 && node.live() == Some(egui::accesskit::Live::Polite)
+                && !node
+                    .value()
+                    .unwrap_or_default()
+                    .contains("Tab switches side")
         }));
+
+        // Replacing the photo in slot 0 mints a fresh AccessKit NodeId and moves focus.
+        let initial_left_id = left_node.0;
+        if let Some(compare) = frame.compare.as_mut() {
+            compare.panes[0].catalog_index = 4;
+            compare.panes[0].file_name = "photo05.jpg".to_owned();
+            compare.panes[0].projection_position = 5;
+        }
+        let mut next_update = None;
+        for _ in 0..2 {
+            let output = run_frame(&context, accessibility_input(), |ui| {
+                let _ = render(ui, &frame);
+            });
+            next_update = output.platform_output.accesskit_update;
+        }
+        let next_update = next_update.expect("AccessKit update after pane photo change");
+        let replaced_left = next_update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Left compare pane, photo05.jpg, photo 5 of 12"))
+            .expect("replaced left compare pane node");
+        assert_ne!(
+            replaced_left.0, initial_left_id,
+            "replacing a compare pane photo must mint a new AccessKit NodeId"
+        );
+        assert_eq!(next_update.focus, replaced_left.0);
 
         // Verify loading, memory-limited, display-limited, incomplete, and pixel-aligned statuses.
         let mut state = frame.compare.clone().expect("compare state");
@@ -8252,6 +8452,57 @@ mod tests {
                 .0
                 .contains("available")
         );
+    }
+
+    #[test]
+    fn outside_filter_does_not_shadow_polite_rating_toast_in_windowed_view() {
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        let mut frame = accessibility_test_frame();
+        frame.dock.immersive = false;
+        frame.rating.outside_filter = true;
+        frame.toast = Some(ToastView {
+            text: "Rating 4 of 5 saved for photo01.jpg.".to_owned(),
+            announcement: ToastAnnouncement::PoliteStatus,
+        });
+        let output = run_frame(&context, accessibility_input(), |ui| {
+            let _ = render(ui, &frame);
+        });
+        let update = output
+            .platform_output
+            .accesskit_update
+            .expect("AccessKit update");
+        assert!(
+            update.nodes.iter().any(|(_, node)| {
+                node.value() == Some("Rating 4 of 5 saved for photo01.jpg.")
+                    && node.live() == Some(egui::accesskit::Live::Polite)
+            }),
+            "polite rating toast must remain visible and announced even when outside_filter is true"
+        );
+    }
+
+    #[test]
+    fn rating_disclosure_dialog_names_the_target_file() {
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        let mut frame = accessibility_test_frame();
+        frame.rating.pending_disclosure = Some(crate::ratings::RatingAssignment::Set(
+            crate::ratings::Rating::new(4).expect("rating"),
+        ));
+        frame.pending_rating_disclosure_name = Some("alpha.jpg".to_owned());
+        let output = run_frame(&context, accessibility_input(), |ui| {
+            let _ = render(ui, &frame);
+        });
+        let update = output
+            .platform_output
+            .accesskit_update
+            .expect("AccessKit update");
+        assert!(update.nodes.iter().any(|(_, node)| {
+            node.role() == egui::accesskit::Role::Dialog
+                && node
+                    .label()
+                    .is_some_and(|label| label.contains("File: alpha.jpg."))
+        }));
     }
 
     #[test]

@@ -90,33 +90,6 @@ function Get-FixtureRelativePath([string]$Root, [string]$Path) {
     return $fullPath.Substring($rootPrefix.Length).Replace("\", "/")
 }
 
-function Invoke-RestMethod {
-    param(
-        [switch]$UseBasicParsing,
-        [hashtable]$Headers,
-        [string]$Uri
-    )
-    $null = $UseBasicParsing, $Headers, $Uri
-    return $global:ViewrInstallerSmokeRelease
-}
-
-function Invoke-WebRequest {
-    param(
-        [switch]$UseBasicParsing,
-        [hashtable]$Headers,
-        [string]$Uri,
-        [string]$OutFile
-    )
-    $null = $UseBasicParsing, $Headers, $Uri
-    $fixture = if ($OutFile.EndsWith(".sha256", [StringComparison]::Ordinal)) {
-        $global:ViewrInstallerSmokeSidecar
-    }
-    else {
-        $global:ViewrInstallerSmokeArchive
-    }
-    Copy-Item -LiteralPath $fixture -Destination $OutFile
-}
-
 $previousLocalAppData = $env:LOCALAPPDATA
 $previousStartMenu = $env:VIEWR_START_MENU_DIR
 $previousUserPathFile = $env:VIEWR_USER_PATH_FILE
@@ -194,24 +167,6 @@ try {
         "$digest  $archiveName`n",
         [Text.UTF8Encoding]::new($false)
     )
-    $downloadBase = "https://github.com/blisspixel/viewr/releases/download/$tag"
-    $global:ViewrInstallerSmokeArchive = $archivePath
-    $global:ViewrInstallerSmokeSidecar = $sidecarPath
-    $global:ViewrInstallerSmokeRelease = [pscustomobject]@{
-        tag_name = $tag
-        draft = $false
-        prerelease = $false
-        assets = @(
-            [pscustomobject]@{
-                name = $archiveName
-                browser_download_url = "$downloadBase/$archiveName"
-            },
-            [pscustomobject]@{
-                name = "$archiveName.sha256"
-                browser_download_url = "$downloadBase/$archiveName.sha256"
-            }
-        )
-    }
 
     $menu = Join-Path $testRoot "start-menu"
     [IO.Directory]::CreateDirectory($menu) | Out-Null
@@ -231,7 +186,7 @@ try {
     $env:LOCALAPPDATA = $localAppData
     $programsRootRejected = $false
     try {
-        & $installer -Version $version -InstallDir (Join-Path $localAppData "Programs\") -NoPath -NoShortcut
+        & $installer -Version $version -InstallDir (Join-Path $localAppData "Programs\") -LocalRelease $testRoot -NoPath -NoShortcut
     }
     catch {
         if ($_.Exception.Message -notlike "*subdirectory inside*") {
@@ -243,7 +198,7 @@ try {
         throw "installer accepted Programs root with trailing backslash as InstallDir"
     }
 
-    & $installer -Version $version -InstallDir $installDir
+    & $installer -Version $version -InstallDir $installDir -LocalRelease $testRoot
     $firstMarker = Join-Path $installDir ".viewr-install.json"
     if (-not (Test-Path -LiteralPath $firstMarker -PathType Leaf)) {
         $installedNames = @(Get-ChildItem -LiteralPath $installDir -Force -Recurse |
@@ -262,7 +217,7 @@ try {
     if ([IO.Path]::GetFullPath($installedShortcut.TargetPath) -ine [IO.Path]::GetFullPath((Join-Path $installDir "viewr.exe"))) {
         throw "Start menu shortcut targeted unexpected executable: $($installedShortcut.TargetPath)"
     }
-    & $installer -Version $version -InstallDir $installDir
+    & $installer -Version $version -InstallDir $installDir -LocalRelease $testRoot
     $pathAfterReinstall = [IO.File]::ReadAllText($pathFile)
     if ($pathAfterReinstall -cne "C:\keep;$installDir") {
         throw "reinstall duplicated or modified isolated PATH: $pathAfterReinstall"
@@ -305,7 +260,7 @@ try {
 
     $activationFailed = $false
     try {
-        & $installer -Version $version -InstallDir $installDir -NoPath -NoShortcut
+        & $installer -Version $version -InstallDir $installDir -LocalRelease $testRoot -NoPath -NoShortcut
     }
     catch {
         if ($_.Exception.Message -cne "simulated activation failure") {
@@ -379,9 +334,6 @@ finally {
     $env:LOCALAPPDATA = $previousLocalAppData
     $env:VIEWR_START_MENU_DIR = $previousStartMenu
     $env:VIEWR_USER_PATH_FILE = $previousUserPathFile
-    $global:ViewrInstallerSmokeArchive = $null
-    $global:ViewrInstallerSmokeSidecar = $null
-    $global:ViewrInstallerSmokeRelease = $null
     $global:ViewrInstallerSmokeFailActivation = $null
     $global:ViewrInstallerSmokeInstallDir = $null
     if (Test-Path -LiteralPath $testRoot) {

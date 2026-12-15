@@ -788,6 +788,14 @@ class WindowsInstallerContractTests(unittest.TestCase):
         self.assertIn("Remove-DirectoryWithRetry $temporary", ps1)
         self.assertIn("Remove-DirectoryWithRetry $InstallDir", ps1)
 
+    def test_windows_installer_smoke_runs_offline_via_local_release(self) -> None:
+        smoke = (REPOSITORY_ROOT / "scripts" / "install-windows-smoke.ps1").read_text(
+            encoding="utf-8"
+        )
+        self.assertGreaterEqual(smoke.count("-LocalRelease $testRoot"), 4)
+        self.assertNotIn("function Invoke-RestMethod", smoke)
+        self.assertNotIn("function Invoke-WebRequest", smoke)
+
 
 if __name__ == "__main__":
     unittest.main()

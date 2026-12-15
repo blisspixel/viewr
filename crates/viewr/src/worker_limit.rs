@@ -412,10 +412,26 @@ mod tests {
         configure_command(&mut command).unwrap();
         let mut child = command.spawn().unwrap();
         let guard = harden_child(&child).unwrap();
+        let killer = guard.killer();
 
         std::thread::sleep(Duration::from_millis(100));
-        guard.killer().terminate().unwrap();
-        assert!(!child.wait().unwrap().success());
+        assert!(super::is_alive(&mut child, &guard));
+        super::terminate(&mut child, &guard);
+        assert!(!super::is_alive(&mut child, &guard));
+        #[cfg(unix)]
+        {
+            assert!(
+                killer
+                    .process_group
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_none()
+            );
+            // Subsequent deadline-thread calls must be a safe no-op after reap.
+            killer.terminate().unwrap();
+        }
+        #[cfg(not(unix))]
+        let _ = killer;
     }
 
     #[test]
@@ -508,7 +524,25 @@ mod tests {
             .stderr(Stdio::null());
         configure_command(&mut command).unwrap();
         let mut child = command.spawn().unwrap();
-        let _guard = harden_child(&child).unwrap();
+        let guard = harden_child(&child).unwrap();
+        // Poll via `is_alive` so natural child exit disarms the retained Unix PGID.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while super::is_alive(&mut child, &guard) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "group escape child did not exit within 10s"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            guard
+                .killer()
+                .process_group
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_none()
+        );
+        guard.killer().terminate().unwrap();
         assert!(child.wait().unwrap().success());
     }
 
@@ -562,32 +596,5 @@ mod tests {
         let _guard = harden_child(&child).unwrap();
         let status = child.wait().unwrap();
         assert!(status.success());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn terminate_disarms_retained_unix_process_group_killer() {
-        let mut command = Command::new(std::env::current_exe().unwrap());
-        command
-            .arg("worker_limit::tests::timeout_child_waits_only_when_spawned_by_termination_test")
-            .arg("--exact")
-            .env(TIMEOUT_CHILD_FLAG, "1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        configure_command(&mut command).unwrap();
-        let mut child = command.spawn().unwrap();
-        let guard = harden_child(&child).unwrap();
-        let killer = guard.killer();
-        terminate(&mut child, &guard);
-        assert!(
-            killer
-                .process_group
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_none()
-        );
-        // Subsequent deadline-thread calls must be a safe no-op after reap.
-        killer.terminate().unwrap();
     }
 }

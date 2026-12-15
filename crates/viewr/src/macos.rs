@@ -87,7 +87,7 @@ unsafe extern "C-unwind" fn application_open_urls(
 fn first_core_path(urls: &NSArray<NSURL>) -> Option<PathBuf> {
     urls.iter()
         .filter_map(|url| file_url_path(&url))
-        .find(|path| crate::fs::is_core_format(path))
+        .find(|path| !crate::fs::is_apple_double_sidecar(path) && crate::fs::is_core_format(path))
 }
 
 /// Move an image to Trash and retain the exact resulting path for Undo.
@@ -246,10 +246,11 @@ mod tests {
     }
 
     #[test]
-    fn launch_services_selection_skips_non_core_files() {
+    fn launch_services_selection_skips_non_core_and_apple_double_files() {
         let text = file_url(Path::new("/tmp/readme.txt")).unwrap();
+        let sidecar = file_url(Path::new("/tmp/._photo.png")).unwrap();
         let image = file_url(Path::new("/tmp/photo.png")).unwrap();
-        let urls = NSArray::from_retained_slice(&[text, image]);
+        let urls = NSArray::from_retained_slice(&[text, sidecar, image]);
         assert_eq!(
             first_core_path(&urls),
             Some(PathBuf::from("/tmp/photo.png"))

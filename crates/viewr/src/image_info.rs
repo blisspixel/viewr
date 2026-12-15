@@ -273,18 +273,36 @@ fn inspect_metadata(details: &mut ImageDetails, metadata: &Metadata) {
 }
 
 fn detected_format_from_source(path: &Path, source: &crate::fs::ImageSource) -> Option<String> {
-    source
+    let guessed = source
         .clone_for_decode()
         .ok()
         .map(BufReader::new)
         .map(image::ImageReader::new)
         .and_then(|reader| reader.with_guessed_format().ok())
-        .and_then(|reader| reader.format())
-        .map(format_label)
-        .or_else(|| extension_format_label(path).map(str::to_owned))
+        .and_then(|reader| reader.format());
+    match guessed {
+        Some(image::ImageFormat::Tiff) => raw_extension_format_label(path)
+            .map(str::to_owned)
+            .or_else(|| Some(format_label(image::ImageFormat::Tiff))),
+        Some(format) => Some(format_label(format)),
+        None => extension_format_label(path).map(str::to_owned),
+    }
+}
+
+fn raw_extension_format_label(path: &Path) -> Option<&'static str> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    match extension.as_str() {
+        "dng" => Some("DNG"),
+        "arw" => Some("ARW"),
+        "cr2" | "nef" | "rw2" | "orf" | "raf" => Some("Camera RAW"),
+        _ => None,
+    }
 }
 
 fn extension_format_label(path: &Path) -> Option<&'static str> {
+    if let Some(raw_label) = raw_extension_format_label(path) {
+        return Some(raw_label);
+    }
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
     match extension.as_str() {
         "jpg" | "jpeg" => Some("JPEG"),
@@ -305,7 +323,6 @@ fn extension_format_label(path: &Path) -> Option<&'static str> {
         "svg" => Some("SVG"),
         "avif" => Some("AVIF"),
         "heic" | "heif" | "hif" => Some("HEIF"),
-        "cr2" | "nef" | "arw" | "dng" | "rw2" | "orf" | "raf" => Some("camera RAW"),
         _ => None,
     }
 }
@@ -2423,7 +2440,9 @@ mod tests {
             ("image.svg", "SVG"),
             ("image.avif", "AVIF"),
             ("image.heic", "HEIF"),
-            ("image.dng", "camera RAW"),
+            ("image.dng", "DNG"),
+            ("image.arw", "ARW"),
+            ("image.raf", "Camera RAW"),
         ];
         for (path, expected) in extension_cases {
             assert_eq!(extension_format_label(Path::new(path)), Some(expected));
@@ -2858,5 +2877,28 @@ mod tests {
                 "expected localized decimal comma for {language:?}: {localized}"
             );
         }
+    }
+
+    #[test]
+    fn detected_format_prefers_dng_and_arw_over_tiff_magic() {
+        let workspace = crate::ephemeral::TempWorkspace::new("raw_format_label").unwrap();
+        let tiff_header = b"II*\0\x08\0\0\0\0\0\0\0\0\0";
+        for (name, expected) in [("sample.dng", "DNG"), ("sample.arw", "ARW")] {
+            let path = workspace.path().join(name);
+            std::fs::write(&path, tiff_header).unwrap();
+            let source = crate::fs::ImageSource::open_regular(&path).unwrap();
+            assert_eq!(
+                detected_format_from_source(&path, &source).as_deref(),
+                Some(expected)
+            );
+        }
+        // A misnamed PNG with a `.dng` extension keeps its sniffed PNG magic format.
+        let png_as_dng = workspace.path().join("misnamed.dng");
+        std::fs::write(&png_as_dng, b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR").unwrap();
+        let source = crate::fs::ImageSource::open_regular(&png_as_dng).unwrap();
+        assert_eq!(
+            detected_format_from_source(&png_as_dng, &source).as_deref(),
+            Some("PNG")
+        );
     }
 }

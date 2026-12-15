@@ -2560,7 +2560,8 @@ pub fn is_supported_image(path: &Path) -> bool {
 }
 
 /// `._photo.jpg` is the `AppleDouble` record for `photo.jpg`, not a second image.
-fn is_apple_double_sidecar(path: &Path) -> bool {
+#[must_use]
+pub(crate) fn is_apple_double_sidecar(path: &Path) -> bool {
     path.file_name()
         .is_some_and(|name| name.as_encoded_bytes().starts_with(b"._"))
 }

@@ -42,9 +42,16 @@ for binary in viewr viewr-decode; do
   fi
 done
 
+WORKSPACE_VERSION="$(sed -n '/^version = "[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*"/{s/^version = "\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p;q;}' "$ROOT/Cargo.toml")"
+if [[ -z "$WORKSPACE_VERSION" ]]; then
+  echo "Could not read workspace version from Cargo.toml" >&2
+  exit 1
+fi
+
 rm -rf -- "$BUNDLE"
 mkdir -p "$BUNDLE/Contents/MacOS"
 cp "$ROOT/packaging/macos/Info.plist" "$BUNDLE/Contents/Info.plist"
+plutil -replace CFBundleShortVersionString -string "$WORKSPACE_VERSION" "$BUNDLE/Contents/Info.plist"
 cp "$BINARY_DIR/viewr" "$BUNDLE/Contents/MacOS/viewr"
 cp "$BINARY_DIR/viewr-decode" "$BUNDLE/Contents/MacOS/viewr-decode"
 

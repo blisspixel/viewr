@@ -1487,6 +1487,19 @@ fn primary_modifier_pressed(modifiers: ModifiersState) -> bool {
     }
 }
 
+/// Crop keyboard fine-tune modifier. macOS binds Ctrl+Arrows to Mission Control
+/// and Spaces by default, so accept Option (Alt) alongside Ctrl there.
+fn crop_fine_tune_pressed(modifiers: ModifiersState) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        modifiers.alt_key() || modifiers.control_key()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        modifiers.control_key()
+    }
+}
+
 fn application_shortcuts_blocked<const N: usize>(owners: [bool; N]) -> bool {
     owners.into_iter().any(|owner| owner)
 }
@@ -6142,6 +6155,15 @@ impl App {
                 .as_ref()
                 .map_or(RatingState::Loading, |pl| pl.rating_for_path(p))
         });
+        let rating_applicable = path.is_some_and(|p| {
+            if self.session.presented_path.as_deref() == Some(p.as_path()) {
+                self.current_rating_capability == RatingWriteCapability::WritableJpeg
+                    || (self.current_rating_capability != RatingWriteCapability::ReadOnlyFormat
+                        && crate::ratings::is_jpeg_extension(p))
+            } else {
+                crate::ratings::is_jpeg_extension(p)
+            }
+        });
         crate::ui::ComparePaneUi {
             side,
             catalog_index,
@@ -6151,6 +6173,7 @@ impl App {
             rect,
             selected,
             rating,
+            rating_applicable,
         }
     }
 
@@ -8309,7 +8332,7 @@ impl App {
         let Some(image_size) = self.renderer.as_ref().and_then(Renderer::image_size) else {
             return;
         };
-        let precision = if self.modifiers.control_key() {
+        let precision = if crop_fine_tune_pressed(self.modifiers) {
             0.0025
         } else {
             0.01
@@ -12036,7 +12059,9 @@ impl ApplicationHandler<UserEvent> for App {
                             self.toggle_two_up_compare();
                         }
                         Key::Character(c)
-                            if c.eq_ignore_ascii_case("g") && self.modifiers.shift_key() =>
+                            if c.eq_ignore_ascii_case("g")
+                                && self.modifiers.shift_key()
+                                && !primary_modifier_pressed(self.modifiers) =>
                         {
                             self.leave_full_image_mosaic();
                         }

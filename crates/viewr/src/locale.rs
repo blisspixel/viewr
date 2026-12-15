@@ -41,6 +41,23 @@ impl Language {
         }
     }
 
+    /// Plural rating-filter choice label for unrated images.
+    ///
+    /// English uses "Unrated" for both the single-photo rating choice and the
+    /// multi-photo filter option, whereas French distinguishes singular
+    /// ("Non notée") from plural ("Non notées").
+    #[must_use]
+    pub(crate) fn filter_unrated_label(self) -> &'static str {
+        match self {
+            Self::English => "Unrated",
+            Self::Spanish => "Sin valorar",
+            Self::French => "Non notées",
+            Self::German => "Nicht bewertet",
+            #[cfg(test)]
+            Self::Pseudo => pseudo_text("Unrated"),
+        }
+    }
+
     /// Decimal separator for numeric values in this language.
     #[must_use]
     pub(crate) const fn decimal_separator(self) -> char {
@@ -791,9 +808,9 @@ const MESSAGES: &[Message] = &[
     },
     Message {
         english: "Save Path...",
-        spanish: "Guardar ruta...",
-        french: "Enregistrer un chemin...",
-        german: "Pfad speichern...",
+        spanish: "Guardar en ruta...",
+        french: "Enregistrer vers un chemin...",
+        german: "Unter Pfad speichern...",
     },
     Message {
         english: "Destination path",
@@ -809,9 +826,9 @@ const MESSAGES: &[Message] = &[
     },
     Message {
         english: "No path selected. Use Save Path in the File menu to type a destination.",
-        spanish: "No se seleccionó una ruta. Use Guardar ruta en el menú Archivo para escribir un destino.",
-        french: "Aucun chemin sélectionné. Utilisez Enregistrer un chemin dans le menu Fichier pour saisir une destination.",
-        german: "Kein Pfad ausgewählt. Verwenden Sie Pfad speichern im Menü Datei, um ein Ziel einzugeben.",
+        spanish: "No se seleccionó una ruta. Use Guardar en ruta en el menú Archivo para escribir un destino.",
+        french: "Aucun chemin sélectionné. Utilisez Enregistrer vers un chemin dans le menu Fichier pour saisir une destination.",
+        german: "Kein Pfad ausgewählt. Verwenden Sie Unter Pfad speichern im Menü Datei, um ein Ziel einzugeben.",
     },
     Message {
         english: "Type a destination when no file chooser is available. The original stays unchanged.",
@@ -946,18 +963,6 @@ const MESSAGES: &[Message] = &[
         german: "Vertikal spiegeln (V)",
     },
     Message {
-        english: "Crop (C)",
-        spanish: "Recortar (C)",
-        french: "Recadrer (C)",
-        german: "Zuschneiden (C)",
-    },
-    Message {
-        english: "Spot heal (J)",
-        spanish: "Corrección puntual (J)",
-        french: "Correction ponctuelle (J)",
-        german: "Bereichsreparatur (J)",
-    },
-    Message {
         english: "Image Information",
         spanish: "Información de la imagen",
         french: "Informations sur l’image",
@@ -1038,9 +1043,9 @@ const MESSAGES: &[Message] = &[
     },
     Message {
         english: "Open File, Open Folder, or drop a file or folder. A dropped file also browses its folder when access allows. Open Folder selects the folder for this session.",
-        spanish: "Abrir archivo, Abrir carpeta, o suelte un archivo o una carpeta. Un archivo soltado también explora su carpeta cuando el acceso lo permite. Abrir carpeta selecciona la carpeta para esta sesión.",
-        french: "Ouvrir un fichier, Ouvrir un dossier, ou déposez un fichier ou un dossier. Un fichier déposé parcourt aussi son dossier lorsque l’accès le permet. Ouvrir un dossier sélectionne le dossier pour cette session.",
-        german: "Datei öffnen, Ordner öffnen, oder ziehen Sie eine Datei oder einen Ordner hierher. Eine abgelegte Datei durchsucht auch ihren Ordner, sofern der Zugriff es erlaubt. Ordner öffnen wählt den Ordner für diese Sitzung.",
+        spanish: "Use Abrir archivo o Abrir carpeta, o arrastre y suelte un archivo o una carpeta. Un archivo arrastrado también explora su carpeta cuando el acceso lo permite. Abrir carpeta selecciona la carpeta para esta sesión.",
+        french: "Utilisez Ouvrir un fichier ou Ouvrir un dossier, ou déposez un fichier ou un dossier. Un fichier déposé parcourt aussi son dossier lorsque l’accès le permet. Ouvrir un dossier sélectionne le dossier pour cette session.",
+        german: "Verwenden Sie Datei öffnen oder Ordner öffnen, oder ziehen Sie eine Datei oder einen Ordner hierher. Eine hereingezogene Datei durchsucht auch ihren Ordner, sofern der Zugriff es erlaubt. Ordner öffnen wählt den Ordner für diese Sitzung.",
     },
     Message {
         english: "Decoding locally while the window stays responsive.",
@@ -1418,20 +1423,20 @@ const MESSAGES: &[Message] = &[
     Message {
         english: "Delete \"{name}\" forever?\n\nThis skips the system Trash and cannot be undone from viewr.",
         spanish: "¿Eliminar \"{name}\" para siempre?\n\nEsto omite la papelera del sistema y no se puede deshacer desde viewr.",
-        french: "Supprimer \"{name}\" définitivement ?\n\nCette action ignore la corbeille du système et ne peut pas être annulée depuis viewr.",
-        german: "\"{name}\" endgültig löschen?\n\nDies umgeht den Papierkorb des Systems und kann in viewr nicht rückgängig gemacht werden.",
+        french: "Supprimer « {name} » définitivement ?\n\nCette action ignore la corbeille du système et ne peut pas être annulée depuis viewr.",
+        german: "„{name}“ endgültig löschen?\n\nDies umgeht den Papierkorb des Systems und kann in viewr nicht rückgängig gemacht werden.",
     },
     Message {
         english: "Permanently deleted \"{name}\". This cannot be undone; U still restores the previous Trash action.",
         spanish: "Se eliminó permanentemente \"{name}\". Esto no se puede deshacer; U todavía restaura la acción anterior de la papelera.",
-        french: "\"{name}\" a été supprimé définitivement. Cette action est irréversible ; U restaure encore l’action précédente de la corbeille.",
-        german: "\"{name}\" wurde endgültig gelöscht. Dies kann nicht rückgängig gemacht werden; U stellt weiterhin die vorherige Papierkorb-Aktion wieder her.",
+        french: "« {name} » a été supprimé définitivement. Cette action est irréversible ; U restaure encore l’action précédente de la corbeille.",
+        german: "„{name}“ wurde endgültig gelöscht. Dies kann nicht rückgängig gemacht werden; U stellt weiterhin die vorherige Papierkorb-Aktion wieder her.",
     },
     Message {
         english: "Permanently deleted \"{name}\". This cannot be undone.",
         spanish: "Se eliminó permanentemente \"{name}\". Esto no se puede deshacer.",
-        french: "\"{name}\" a été supprimé définitivement. Cette action est irréversible.",
-        german: "\"{name}\" wurde endgültig gelöscht. Dies kann nicht rückgängig gemacht werden.",
+        french: "« {name} » a été supprimé définitivement. Cette action est irréversible.",
+        german: "„{name}“ wurde endgültig gelöscht. Dies kann nicht rückgängig gemacht werden.",
     },
     Message {
         english: "Wait for this photo to finish opening before moving it to Trash",
@@ -1555,15 +1560,15 @@ const MESSAGES: &[Message] = &[
     },
     Message {
         english: "{files} needs the blocking condition resolved, then U can retry",
-        spanish: "{files} necesita que se resuelva la condición bloqueante, luego U puede reintentar",
-        french: "{files} nécessite la résolution de la condition bloquante, puis U peut réessayer",
-        german: "Bei {files} muss die blockierende Bedingung behoben werden, dann kann U es erneut versuchen",
+        spanish: "{files} necesita que se resuelva la condición bloqueante; luego puede reintentar con U",
+        french: "{files} nécessite la résolution de la condition bloquante ; vous pouvez ensuite réessayer avec U",
+        german: "Bei {files} muss die blockierende Bedingung behoben werden; dann können Sie es erneut mit U versuchen",
     },
     Message {
         english: "{files} need the blocking condition resolved, then U can retry",
-        spanish: "{files} necesitan que se resuelva la condición bloqueante, luego U puede reintentar",
-        french: "{files} nécessitent la résolution de la condition bloquante, puis U peut réessayer",
-        german: "Bei {files} müssen die blockierenden Bedingungen behoben werden, dann kann U es erneut versuchen",
+        spanish: "{files} necesitan que se resuelva la condición bloqueante; luego puede reintentar con U",
+        french: "{files} nécessitent la résolution de la condition bloquante ; vous pouvez ensuite réessayer avec U",
+        german: "Bei {files} muss die blockierende Bedingung behoben werden; dann können Sie es erneut mit U versuchen",
     },
     Message {
         english: "{files} requires system Trash review",
@@ -1936,9 +1941,9 @@ const MESSAGES: &[Message] = &[
     },
     Message {
         english: "Trash restore state is not settled. Follow the current status or recovery guidance before using Undo Trash.",
-        spanish: "El estado de la restauración desde la papelera no está resuelto. Siga el estado actual o la guía de recuperación antes de deshacer la papelera.",
-        french: "L’état de la restauration depuis la corbeille n’est pas stabilisé. Suivez le statut actuel ou les conseils de récupération avant d’annuler la corbeille.",
-        german: "Der Zustand der Papierkorb-Wiederherstellung ist nicht geklärt. Folgen Sie dem aktuellen Status oder der Wiederherstellungsanleitung, bevor Sie den Papierkorb rückgängig machen.",
+        spanish: "El estado de la restauración desde la papelera no está resuelto. Siga el estado actual o la guía de recuperación antes de usar Deshacer envío a la papelera.",
+        french: "L’état de la restauration depuis la corbeille n’est pas stabilisé. Suivez le statut actuel ou les conseils de récupération avant d’utiliser Annuler la mise à la corbeille.",
+        german: "Der Zustand der Papierkorb-Wiederherstellung ist nicht geklärt. Folgen Sie dem aktuellen Status oder der Wiederherstellungsanleitung, bevor Sie „Verschieben in den Papierkorb rückgängig machen“ verwenden.",
     },
     Message {
         english: "Restores the latest safely recoverable Trash action. It may belong to another folder.",
@@ -2073,6 +2078,18 @@ const MESSAGES: &[Message] = &[
         german: "Bewertungsfilter: nicht bewertet",
     },
     Message {
+        english: "0 of {total} rated",
+        spanish: "0 de {total} valoradas",
+        french: "0 sur {total} notée",
+        german: "0 von {total} bewertet",
+    },
+    Message {
+        english: "1 of {total} rated",
+        spanish: "1 de {total} valorada",
+        french: "1 sur {total} notée",
+        german: "1 von {total} bewertet",
+    },
+    Message {
         english: "{rated} of {total} rated",
         spanish: "{rated} de {total} valoradas",
         french: "{rated} sur {total} notées",
@@ -2091,16 +2108,40 @@ const MESSAGES: &[Message] = &[
         german: "{index} / ...",
     },
     Message {
-        english: "{index} / {total} rated {rating}+ · {rated} of {folder} rated",
-        spanish: "{index} / {total} valoradas {rating}+ · {rated} de {folder} valoradas",
-        french: "{index} / {total} notées {rating}+ · {rated} sur {folder} notées",
-        german: "{index} / {total} mit {rating}+ · {rated} von {folder} bewertet",
+        english: "{position} · {progress}",
+        spanish: "{position} · {progress}",
+        french: "{position} · {progress}",
+        german: "{position} · {progress}",
     },
     Message {
-        english: "{index} / {total} unrated · {rated} of {folder} rated",
-        spanish: "{index} / {total} sin valorar · {rated} de {folder} valoradas",
-        french: "{index} / {total} sans note · {rated} sur {folder} notées",
-        german: "{index} / {total} unbewertet · {rated} von {folder} bewertet",
+        english: "{index} / 1 rated {rating}+",
+        spanish: "{index} / 1 valorada {rating}+",
+        french: "{index} / 1 notée {rating}+",
+        german: "{index} / 1 mit {rating}+",
+    },
+    Message {
+        english: "{index} / {total} rated {rating}+",
+        spanish: "{index} / {total} valoradas {rating}+",
+        french: "{index} / {total} notées {rating}+",
+        german: "{index} / {total} mit {rating}+",
+    },
+    Message {
+        english: "{index} / 1 unrated",
+        spanish: "{index} / 1 sin valorar",
+        french: "{index} / 1 non notée",
+        german: "{index} / 1 unbewertet",
+    },
+    Message {
+        english: "{index} / {total} unrated",
+        spanish: "{index} / {total} sin valorar",
+        french: "{index} / {total} non notées",
+        german: "{index} / {total} unbewertet",
+    },
+    Message {
+        english: "1 matching · {total} total",
+        spanish: "1 coincide · {total} en total",
+        french: "1 correspondante · {total} au total",
+        german: "1 zutreffend · {total} insgesamt",
     },
     Message {
         english: "{matching} matching · {total} total",
@@ -2111,7 +2152,7 @@ const MESSAGES: &[Message] = &[
     Message {
         english: "No images are unrated.",
         spanish: "No hay imágenes sin valorar.",
-        french: "Aucune image n’est sans note.",
+        french: "Aucune image non notée.",
         german: "Keine Bilder sind unbewertet.",
     },
     Message {
@@ -2200,9 +2241,9 @@ const MESSAGES: &[Message] = &[
     },
     Message {
         english: "Crop was not applied. Original image unchanged; selection restored. Press Enter to try again.",
-        spanish: "El recorte no se aplicó. La imagen original no cambió; se restauró la selección. Pulse Intro para intentarlo de nuevo.",
-        french: "Le recadrage n’a pas été appliqué. L’image d’origine est inchangée ; la sélection a été restaurée. Appuyez sur Entrée pour réessayer.",
-        german: "Der Zuschnitt wurde nicht angewendet. Das Originalbild ist unverändert; die Auswahl wurde wiederhergestellt. Drücken Sie die Eingabetaste, um es erneut zu versuchen.",
+        spanish: "El recorte no se aplicó. La imagen original no cambió; se restauró la selección. Pulse Enter para intentarlo de nuevo.",
+        french: "Le recadrage n’a pas été appliqué. L’image d’origine est inchangée ; la sélection a été restaurée. Appuyez sur Enter pour réessayer.",
+        german: "Der Zuschnitt wurde nicht angewendet. Das Originalbild ist unverändert; die Auswahl wurde wiederhergestellt. Drücken Sie Enter, um es erneut zu versuchen.",
     },
     Message {
         english: "Crop was not applied because the image changed.",
@@ -2578,7 +2619,7 @@ const MESSAGES: &[Message] = &[
     },
     Message {
         english: "Captured",
-        spanish: "Capturado",
+        spanish: "Capturada",
         french: "Prise le",
         german: "Aufgenommen",
     },
@@ -2603,7 +2644,7 @@ const MESSAGES: &[Message] = &[
     Message {
         english: "No supported EXIF detected.",
         spanish: "No se detectó EXIF compatible.",
-        french: "Aucun EXIF pris en charge n’a été détecté.",
+        french: "Aucune donnée EXIF prise en charge n’a été détectée.",
         german: "Kein unterstütztes EXIF erkannt.",
     },
     Message {
@@ -3232,9 +3273,9 @@ const MESSAGES: &[Message] = &[
     },
     Message {
         english: "Could not start crop. Selection kept; press Enter to try again.",
-        spanish: "No se pudo iniciar el recorte. La selección se conserva; pulse Intro para intentarlo de nuevo.",
-        french: "Impossible de lancer le recadrage. Sélection conservée ; appuyez sur Entrée pour réessayer.",
-        german: "Der Zuschnitt konnte nicht gestartet werden. Die Auswahl bleibt erhalten; drücken Sie die Eingabetaste, um es erneut zu versuchen.",
+        spanish: "No se pudo iniciar el recorte. La selección se conserva; pulse Enter para intentarlo de nuevo.",
+        french: "Impossible de lancer le recadrage. Sélection conservée ; appuyez sur Enter pour réessayer.",
+        german: "Der Zuschnitt konnte nicht gestartet werden. Die Auswahl bleibt erhalten; drücken Sie Enter, um es erneut zu versuchen.",
     },
     Message {
         english: "Applying crop in the background",
@@ -3766,9 +3807,9 @@ const MESSAGES: &[Message] = &[
     },
     Message {
         english: "Right for the next photo.",
-        spanish: "Derecha para la siguiente foto.",
-        french: "Droite pour la photo suivante.",
-        german: "Rechts für das nächste Foto.",
+        spanish: "Right para la siguiente foto.",
+        french: "Right pour la photo suivante.",
+        german: "Right für das nächste Foto.",
     },
     Message {
         english: "This format needs the viewr-decode helper. Run viewr doctor.",
@@ -4006,9 +4047,9 @@ const MESSAGES: &[Message] = &[
     },
     Message {
         english: "Two-up compare  {zoom}%  |  {alignment}",
-        spanish: "Comparación en paralelo  {zoom} %  |  {alignment}",
-        french: "Comparaison côte à côte  {zoom} %  |  {alignment}",
-        german: "Zwei-Bilder-Vergleich  {zoom} %  |  {alignment}",
+        spanish: "Comparación en paralelo  {zoom}%  |  {alignment}",
+        french: "Comparaison côte à côte  {zoom}%  |  {alignment}",
+        german: "Zwei-Bilder-Vergleich  {zoom}%  |  {alignment}",
     },
     Message {
         english: "Tab switches side  |  0-5 rates  |  Left/Right steps  |  Enter opens  |  Esc returns",
@@ -4551,12 +4592,6 @@ const MESSAGES: &[Message] = &[
         german: "Kein Bild entspricht dem Bewertungsfilter",
     },
     Message {
-        english: "Spot heal is unavailable for images larger than the GPU texture limit",
-        spanish: "La corrección puntual no está disponible para imágenes que superan el límite de texturas de la GPU",
-        french: "La correction ponctuelle n’est pas disponible pour les images dépassant la limite de texture du GPU",
-        german: "Die Bereichsreparatur ist für Bilder über dem GPU-Texturlimit nicht verfügbar",
-    },
-    Message {
         english: "Done",
         spanish: "Listo",
         french: "Terminé",
@@ -4636,9 +4671,33 @@ const MESSAGES: &[Message] = &[
     },
     Message {
         english: "Arrows move  |  Shift+Arrows resize  |  Ctrl fine-tunes",
-        spanish: "Flechas mueven  |  Shift+Flechas redimensionan  |  Ctrl ajusta con precisión",
-        french: "Flèches déplacent  |  Shift+Flèches redimensionnent  |  Ctrl affine",
-        german: "Pfeiltasten verschieben  |  Shift+Pfeiltasten ändern die Größe  |  Ctrl verfeinert",
+        spanish: "Arrows mueven  |  Shift+Arrows redimensionan  |  Ctrl ajusta con precisión",
+        french: "Arrows déplacent  |  Shift+Arrows redimensionnent  |  Ctrl affine",
+        german: "Arrows verschieben  |  Shift+Arrows ändern die Größe  |  Ctrl verfeinert",
+    },
+    Message {
+        english: "Arrows move  |  Shift+Arrows resize  |  Option fine-tunes",
+        spanish: "Arrows mueven  |  Shift+Arrows redimensionan  |  Option ajusta con precisión",
+        french: "Arrows déplacent  |  Shift+Arrows redimensionnent  |  Option affine",
+        german: "Arrows verschieben  |  Shift+Arrows ändern die Größe  |  Option verfeinert",
+    },
+    Message {
+        english: "Move / resize crop",
+        spanish: "Mover / redimensionar recorte",
+        french: "Déplacer / redimensionner le recadrage",
+        german: "Zuschnitt verschieben / Größe ändern",
+    },
+    Message {
+        english: "Apply crop",
+        spanish: "Aplicar recorte",
+        french: "Appliquer le recadrage",
+        german: "Zuschnitt anwenden",
+    },
+    Message {
+        english: "Camera RAW",
+        spanish: "RAW de cámara",
+        french: "RAW d’appareil photo",
+        german: "Kamera-RAW",
     },
     Message {
         english: "Drag to redraw  |  X swaps aspect  |  Enter applies  |  Esc cancels",

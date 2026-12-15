@@ -542,8 +542,8 @@ and unsupported containers, remain visibly read-only.
   numeric custom ratio. Landscape and portrait choices are grouped, and the swap
   control reverses any fixed choice without reopening the popover.
 - Crop begins with a usable centered selection, so it never requires a pointer.
-  Arrow keys move the selection; Shift plus an arrow resizes it; holding Ctrl uses
-  a fine adjustment step; Enter applies; Esc cancels. Locked aspect ratios remain
+  Arrow keys move the selection; Shift plus an arrow resizes it; holding Ctrl
+  (or Option on macOS) uses a fine adjustment step; Enter applies; Esc cancels. Locked aspect ratios remain
   locked during keyboard resizing. Rotate and flip remain available until Apply
   begins; rotation refits the idle selection to its visible output ratio. A live
   pointer drag remains exclusive, and entering Crop waits for folder scanning,
@@ -634,7 +634,7 @@ and unsupported containers, remain visibly read-only.
   display the complete decoded image in one texture, Spot Heal is unavailable
   instead of risking an edit at the wrong source coordinate.
 - `Ctrl+Z` or `Command+Z` undoes an in-memory pixel patch, the shifted equivalent
-  redoes it, and Esc leaves the tool. A submitted repair finishes and applies
+  or `Ctrl+Y` / `Command+Y` redoes it, and Esc leaves the tool. A submitted repair finishes and applies
   after the inspector closes; navigation clears edit history and any stale worker
   result.
 - Spot Heal is deliberately scoped to small repairs. It does not expose prompts,

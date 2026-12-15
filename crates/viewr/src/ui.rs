@@ -531,6 +531,7 @@ pub(crate) struct ComparePaneUi {
     pub(crate) rect: [f32; 4],
     pub(crate) selected: bool,
     pub(crate) rating: crate::ratings::RatingState,
+    pub(crate) rating_applicable: bool,
 }
 
 /// Accessible overlay state for the transient two-up compare view.
@@ -1085,7 +1086,9 @@ fn render_mosaic_overlay(
                         ],
                     )
                     .into_string();
-                response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label.clone()));
+                response.widget_info(|| {
+                    WidgetInfo::labeled(Role::Button, ui.is_enabled(), label.clone())
+                });
                 mark_as_list_item(&response, cell.selected);
                 // Keep keyboard and AccessKit focus coupled to the active
                 // collage selection whenever no modal or popup owns focus, so
@@ -1138,28 +1141,43 @@ fn render_mosaic_overlay(
             node.set_label(language.text(tr!("Full-image collage photos")));
         });
 
+    render_mosaic_status_bar(ui, mosaic, colors, language);
+}
+
+fn render_mosaic_status_bar(
+    ui: &egui::Ui,
+    mosaic: &MosaicUiState,
+    colors: ChromeColors,
+    language: Language,
+) {
     let (status, accessible_status) = mosaic_status(language, mosaic);
+    let viewport = ui.ctx().content_rect();
     egui::Area::new(egui::Id::unique("full_image_mosaic_status"))
         .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -14.0])
+        .constrain_to(viewport)
         .order(egui::Order::Foreground)
         .show(ui.ctx(), |ui| {
+            ui.set_max_width((viewport.width() - 28.0).max(viewport.width().min(200.0)));
             egui::Frame::new()
                 .fill(colors.panel)
                 .stroke(egui::Stroke::new(1.0, colors.border))
                 .corner_radius(6.0)
                 .inner_margin(egui::Margin::symmetric(12, 7))
                 .show(ui, |ui| {
-                    let response = ui.label(
-                        RichText::new(
-                            language
-                                .fill(
-                                    tr!("{status}  |  Left/Right select  |  Down/Enter opens  |  Page Up/Down groups  |  Esc returns"),
-                                    &[("status", &status)],
-                                )
-                                .into_string(),
-                        )
+                    let response = ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                language
+                                    .fill(
+                                        tr!("{status}  |  Left/Right select  |  Down/Enter opens  |  Page Up/Down groups  |  Esc returns"),
+                                        &[("status", &status)],
+                                    )
+                                    .into_string(),
+                            )
                             .size(12.5)
                             .color(colors.text),
+                        )
+                        .wrap(),
                     );
                     response.ctx.accesskit_node_builder(response.id, |node| {
                         node.set_value(accessible_status);
@@ -1272,8 +1290,12 @@ fn render_compare_overlay(
                     egui::Sense::click(),
                 );
                 let label = compare_pane_accessible_label(pane, language);
-                response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label.clone()));
-                if let Some(description) = compare_pane_rating_description(pane.rating, language) {
+                response.widget_info(|| {
+                    WidgetInfo::labeled(Role::Button, ui.is_enabled(), label.clone())
+                });
+                if let Some(description) =
+                    compare_pane_rating_description(pane.rating, pane.rating_applicable, language)
+                {
                     response.ctx.accesskit_node_builder(response.id, |node| {
                         node.set_description(description);
                     });
@@ -1326,14 +1348,26 @@ fn render_compare_overlay(
             node.set_label(language.text(tr!("Two-up compare panes")));
         });
 
+    render_compare_status_bar(ui, compare, colors, language);
+}
+
+fn render_compare_status_bar(
+    ui: &egui::Ui,
+    compare: &CompareUiState,
+    colors: ChromeColors,
+    language: Language,
+) {
     let (status, accessible_status) = compare_status(language, compare);
     let hint = language.text(tr!(
         "Tab switches side  |  0-5 rates  |  Left/Right steps  |  Enter opens  |  Esc returns"
     ));
+    let viewport = ui.ctx().content_rect();
     egui::Area::new(egui::Id::unique("two_up_compare_status"))
         .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -14.0])
+        .constrain_to(viewport)
         .order(egui::Order::Foreground)
         .show(ui.ctx(), |ui| {
+            ui.set_max_width((viewport.width() - 28.0).max(viewport.width().min(200.0)));
             egui::Frame::new()
                 .fill(colors.panel)
                 .stroke(egui::Stroke::new(1.0, colors.border))
@@ -1341,13 +1375,18 @@ fn render_compare_overlay(
                 .inner_margin(egui::Margin::symmetric(12, 6))
                 .show(ui, |ui| {
                     ui.vertical_centered(|ui| {
-                        let response =
-                            ui.label(RichText::new(&status).size(12.5).color(colors.text));
+                        let response = ui.add(
+                            egui::Label::new(RichText::new(&status).size(12.5).color(colors.text))
+                                .wrap(),
+                        );
                         response.ctx.accesskit_node_builder(response.id, |node| {
                             node.set_value(accessible_status);
                             node.set_live(egui::accesskit::Live::Polite);
                         });
-                        ui.label(RichText::new(hint).size(11.5).color(colors.muted));
+                        ui.add(
+                            egui::Label::new(RichText::new(hint).size(11.5).color(colors.muted))
+                                .wrap(),
+                        );
                     });
                 });
         });
@@ -1392,6 +1431,7 @@ fn compare_pane_accessible_label(pane: &ComparePaneUi, language: Language) -> St
 
 fn compare_pane_rating_description(
     rating: crate::ratings::RatingState,
+    rating_applicable: bool,
     language: Language,
 ) -> Option<String> {
     match rating {
@@ -1403,7 +1443,9 @@ fn compare_pane_rating_description(
                 )
                 .into_string(),
         ),
-        crate::ratings::RatingState::Unrated => Some(language.text(tr!("Unrated")).to_owned()),
+        crate::ratings::RatingState::Unrated if rating_applicable => {
+            Some(language.text(tr!("Unrated")).to_owned())
+        }
         _ => None,
     }
 }
@@ -1419,7 +1461,8 @@ fn render_compare_pane_badge(
         crate::compare::CompareSide::Left => language.text(tr!("Left")),
         crate::compare::CompareSide::Right => language.text(tr!("Right")),
     };
-    let rating_badge = compare_pane_rating_description(pane.rating, language);
+    let rating_badge =
+        compare_pane_rating_description(pane.rating, pane.rating_applicable, language);
     let position = pane.projection_position.to_string();
     let total = pane.projection_total.to_string();
     let badge = match (pane.file_name.is_empty(), rating_badge) {
@@ -1471,11 +1514,8 @@ fn render_compare_pane_badge(
     // Paint the badge directly so the visual pill shows the filename and rating
     // without adding duplicate StaticText nodes beside the pane ListItem.
     let max_text_width = (rect.width() - 36.0).max(40.0);
-    let mut job = egui::text::LayoutJob::simple_singleline(
-        badge,
-        egui::FontId::proportional(12.0),
-        colors.text,
-    );
+    let mut job =
+        egui::text::LayoutJob::simple_singleline(badge, ui_font_id(ui, 12.0), colors.text);
     job.wrap = egui::text::TextWrapping {
         max_width: max_text_width,
         max_rows: 1,
@@ -1594,6 +1634,7 @@ fn render_context_menu(
     let Some(pos) = frame.context_menu_pos else {
         return;
     };
+    let bg_enabled = ui.is_enabled();
     let mut close = false;
     egui::Window::new(frame.text(tr!("Quick Tools")))
         .id(egui::Id::unique("quick_tools"))
@@ -1603,80 +1644,82 @@ fn render_context_menu(
         .collapsible(false)
         .resizable(false)
         .show(ui.ctx(), |ui| {
-            ui.set_max_width(320.0);
-            ui.horizontal(|ui| {
-                let heal = chrome.heal_control();
-                if context_tool_button(ui, frame.language, heal).clicked() {
-                    actions.push(UiAction::ToggleHeal);
-                    close = true;
+            ui.add_enabled_ui(bg_enabled, |ui| {
+                ui.set_max_width(320.0);
+                ui.horizontal(|ui| {
+                    let heal = chrome.heal_control();
+                    if context_tool_button(ui, frame.language, heal).clicked() {
+                        actions.push(UiAction::ToggleHeal);
+                        close = true;
+                    }
+                    let crop = chrome.crop_control();
+                    if context_tool_button(ui, frame.language, crop).clicked() {
+                        actions.push(UiAction::ToggleCrop);
+                        close = true;
+                    }
+                });
+                if frame.dock.heal_active {
+                    ui.separator();
+                    let mut radius = frame.heal_brush_radius;
+                    ui.label(
+                        RichText::new(frame.text(tr!("Heal Brush Radius")))
+                            .size(11.5)
+                            .color(colors.muted),
+                    );
+                    let slider = egui::Slider::new(
+                        &mut radius,
+                        crate::heal::MIN_BRUSH_RADIUS..=crate::heal::MAX_BRUSH_RADIUS,
+                    )
+                    .suffix(" px");
+                    let adjust_enabled = chrome.is_enabled(ChromeControl::HealAdjust);
+                    let response = ui.add_enabled(adjust_enabled, slider);
+                    response.widget_info(|| {
+                        WidgetInfo::slider(
+                            ui.is_enabled() && adjust_enabled,
+                            f64::from(radius),
+                            frame.text(tr!("Heal brush radius")),
+                        )
+                    });
+                    if response.changed() {
+                        actions.push(UiAction::SetHealBrushRadius(radius));
+                    }
+                    let mut feather = frame.heal_feather_percent;
+                    ui.label(
+                        RichText::new(frame.text(tr!("Heal Feather")))
+                            .size(11.5)
+                            .color(colors.muted),
+                    );
+                    let response = ui.add_enabled(
+                        adjust_enabled,
+                        egui::Slider::new(&mut feather, 0..=crate::heal::MAX_FEATHER_PERCENT)
+                            .suffix("%"),
+                    );
+                    response.widget_info(|| {
+                        WidgetInfo::slider(
+                            ui.is_enabled() && adjust_enabled,
+                            f64::from(feather),
+                            frame.text(tr!("Heal feather")),
+                        )
+                    });
+                    if response.changed() {
+                        actions.push(UiAction::SetHealFeather(feather));
+                    }
                 }
-                let crop = chrome.crop_control();
-                if context_tool_button(ui, frame.language, crop).clicked() {
-                    actions.push(UiAction::ToggleCrop);
-                    close = true;
-                }
-            });
-            if frame.dock.heal_active {
                 ui.separator();
-                let mut radius = frame.heal_brush_radius;
+                if context_copy_button(ui, frame, chrome) {
+                    actions.push(UiAction::CopyImage);
+                    close = true;
+                }
+                if context_open_with_button(ui, frame, chrome) {
+                    actions.push(UiAction::OpenWith);
+                    close = true;
+                }
                 ui.label(
-                    RichText::new(frame.text(tr!("Heal Brush Radius")))
-                        .size(11.5)
+                    RichText::new(frame.text(OPEN_WITH_HELP))
+                        .size(11.0)
                         .color(colors.muted),
                 );
-                let slider = egui::Slider::new(
-                    &mut radius,
-                    crate::heal::MIN_BRUSH_RADIUS..=crate::heal::MAX_BRUSH_RADIUS,
-                )
-                .suffix(" px");
-                let adjust_enabled = chrome.is_enabled(ChromeControl::HealAdjust);
-                let response = ui.add_enabled(adjust_enabled, slider);
-                response.widget_info(|| {
-                    WidgetInfo::slider(
-                        ui.is_enabled() && adjust_enabled,
-                        f64::from(radius),
-                        frame.text(tr!("Heal brush radius")),
-                    )
-                });
-                if response.changed() {
-                    actions.push(UiAction::SetHealBrushRadius(radius));
-                }
-                let mut feather = frame.heal_feather_percent;
-                ui.label(
-                    RichText::new(frame.text(tr!("Heal Feather")))
-                        .size(11.5)
-                        .color(colors.muted),
-                );
-                let response = ui.add_enabled(
-                    adjust_enabled,
-                    egui::Slider::new(&mut feather, 0..=crate::heal::MAX_FEATHER_PERCENT)
-                        .suffix("%"),
-                );
-                response.widget_info(|| {
-                    WidgetInfo::slider(
-                        ui.is_enabled() && adjust_enabled,
-                        f64::from(feather),
-                        frame.text(tr!("Heal feather")),
-                    )
-                });
-                if response.changed() {
-                    actions.push(UiAction::SetHealFeather(feather));
-                }
-            }
-            ui.separator();
-            if context_copy_button(ui, frame, chrome) {
-                actions.push(UiAction::CopyImage);
-                close = true;
-            }
-            if context_open_with_button(ui, frame, chrome) {
-                actions.push(UiAction::OpenWith);
-                close = true;
-            }
-            ui.label(
-                RichText::new(frame.text(OPEN_WITH_HELP))
-                    .size(11.0)
-                    .color(colors.muted),
-            );
+            });
         });
 
     if close || (ui.ctx().input(|i| i.pointer.any_pressed()) && !ui.ctx().is_pointer_over_egui()) {
@@ -1692,7 +1735,7 @@ fn context_open_with_button(
     let enabled = chrome.is_enabled(ChromeControl::OpenWith);
     let label = frame.text(tr!("Open With..."));
     let response = ui.add_enabled(enabled, egui::Button::new(label));
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled() && enabled, label));
     response.on_hover_text(frame.text(OPEN_WITH_HELP)).clicked()
 }
 
@@ -1703,7 +1746,13 @@ fn context_copy_button(ui: &mut egui::Ui, frame: &UiFrameOwned, chrome: ChromeVi
         copy_enabled,
         egui::Button::new(frame.text(tr!("Copy"))).shortcut_text(&copy_shortcut),
     );
-    copy.widget_info(|| WidgetInfo::labeled(Role::Button, copy_enabled, frame.text(tr!("Copy"))));
+    copy.widget_info(|| {
+        WidgetInfo::labeled(
+            Role::Button,
+            ui.is_enabled() && copy_enabled,
+            frame.text(tr!("Copy")),
+        )
+    });
     copy.ctx.accesskit_node_builder(copy.id, |node| {
         node.set_keyboard_shortcut(copy_shortcut.as_str());
         node.set_description(frame.text(COPY_IMAGE_HELP));
@@ -1742,6 +1791,30 @@ fn context_tool_button(
         node.set_keyboard_shortcut(view.shortcut);
     });
     response
+}
+
+fn ui_font_id(ui: &egui::Ui, size: f32) -> FontId {
+    let family = ui
+        .style()
+        .text_styles
+        .get(&egui::TextStyle::Body)
+        .map_or(egui::FontFamily::Proportional, |font| font.family.clone());
+    FontId::new(size, family)
+}
+
+fn overlay_safe_rect(ctx: &egui::Context, frame: &UiFrameOwned) -> Rect {
+    let screen = ctx.content_rect();
+    if frame.dock.immersive {
+        screen
+    } else {
+        Rect::from_min_max(
+            Pos2::new(
+                screen.left(),
+                (screen.top() + TOP_BAR_HEIGHT).min(screen.bottom()),
+            ),
+            screen.max,
+        )
+    }
 }
 
 fn apply_chrome_theme(ctx: &egui::Context, mode: crate::theme::Mode) {
@@ -2272,6 +2345,54 @@ fn scanning_folder_position(language: Language, index: usize) -> String {
         .into_string()
 }
 
+fn filtered_view_position_label(
+    language: Language,
+    filter: crate::ratings::RatingFilter,
+    index: usize,
+    total: usize,
+) -> String {
+    let index_text = index.to_string();
+    match filter {
+        crate::ratings::RatingFilter::AtLeast(minimum) => {
+            let rating_text = minimum.get().to_string();
+            if total == 1 {
+                language
+                    .fill(
+                        tr!("{index} / 1 rated {rating}+"),
+                        &[("index", &index_text), ("rating", &rating_text)],
+                    )
+                    .into_string()
+            } else {
+                language
+                    .fill(
+                        tr!("{index} / {total} rated {rating}+"),
+                        &[
+                            ("index", &index_text),
+                            ("total", &total.to_string()),
+                            ("rating", &rating_text),
+                        ],
+                    )
+                    .into_string()
+            }
+        }
+        crate::ratings::RatingFilter::Unrated => {
+            if total == 1 {
+                language
+                    .fill(tr!("{index} / 1 unrated"), &[("index", &index_text)])
+                    .into_string()
+            } else {
+                language
+                    .fill(
+                        tr!("{index} / {total} unrated"),
+                        &[("index", &index_text), ("total", &total.to_string())],
+                    )
+                    .into_string()
+            }
+        }
+        crate::ratings::RatingFilter::All => known_folder_position(language, index, total),
+    }
+}
+
 fn top_rating_position_label(frame: &UiFrameOwned) -> Option<String> {
     let displayed_position = active_view_position(frame);
     if let Some((index, total)) = displayed_position {
@@ -2283,47 +2404,44 @@ fn top_rating_position_label(frame: &UiFrameOwned) -> Option<String> {
                     known_folder_position(frame.language, index, total)
                 }
             }
-            crate::ratings::RatingFilter::AtLeast(minimum) => frame
-                .language
-                .fill(
-                    tr!("{index} / {total} rated {rating}+ · {rated} of {folder} rated"),
-                    &[
-                        ("index", &index.to_string()),
-                        ("total", &total.to_string()),
-                        ("rating", &minimum.get().to_string()),
-                        ("rated", &frame.rating.rated_count.to_string()),
-                        ("folder", &frame.rating.folder_count.to_string()),
-                    ],
-                )
-                .into_string(),
-            crate::ratings::RatingFilter::Unrated => frame
-                .language
-                .fill(
-                    tr!("{index} / {total} unrated · {rated} of {folder} rated"),
-                    &[
-                        ("index", &index.to_string()),
-                        ("total", &total.to_string()),
-                        ("rated", &frame.rating.rated_count.to_string()),
-                        ("folder", &frame.rating.folder_count.to_string()),
-                    ],
-                )
-                .into_string(),
+            filter @ (crate::ratings::RatingFilter::AtLeast(_)
+            | crate::ratings::RatingFilter::Unrated) => {
+                let position = filtered_view_position_label(frame.language, filter, index, total);
+                let progress = crate::chrome::rated_progress_label(
+                    frame.language,
+                    frame.rating.rated_count,
+                    frame.rating.folder_count,
+                );
+                frame
+                    .language
+                    .fill(
+                        tr!("{position} · {progress}"),
+                        &[("position", &position), ("progress", &progress)],
+                    )
+                    .into_string()
+            }
         })
     } else if !matches!(frame.rating.filter, crate::ratings::RatingFilter::All)
         && frame.rating.match_count > 0
     {
-        Some(
+        let total_text = frame.rating.folder_count.to_string();
+        Some(if frame.rating.match_count == 1 {
+            frame
+                .language
+                .fill(tr!("1 matching · {total} total"), &[("total", &total_text)])
+                .into_string()
+        } else {
             frame
                 .language
                 .fill(
                     tr!("{matching} matching · {total} total"),
                     &[
                         ("matching", &frame.rating.match_count.to_string()),
-                        ("total", &frame.rating.folder_count.to_string()),
+                        ("total", &total_text),
                     ],
                 )
-                .into_string(),
-        )
+                .into_string()
+        })
     } else {
         None
     }
@@ -2641,7 +2759,9 @@ fn render_image_zoom(
             .response
         })
         .inner;
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label.as_str()));
+    response.widget_info(|| {
+        WidgetInfo::labeled(Role::Button, ui.is_enabled() && enabled, label.as_str())
+    });
     response.on_hover_text(label.as_str())
 }
 
@@ -2779,7 +2899,9 @@ fn exit_menu_item(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, language: Lang
     // the accelerator in the name. Each language owns that frame.
     let accessible_name =
         crate::chrome::name_before_shortcut(language, language.text(label), &shortcut);
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, accessible_name.as_str()));
+    response.widget_info(|| {
+        WidgetInfo::labeled(Role::Button, ui.is_enabled(), accessible_name.as_str())
+    });
     response.ctx.accesskit_node_builder(response.id, |node| {
         node.set_keyboard_shortcut(shortcut.as_str());
     });
@@ -2823,8 +2945,13 @@ fn removal_menu_items(
 fn undo_trash_menu_item(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, chrome: ChromeViewModel) {
     let view = chrome.undo_trash();
     let response = add_shortcut_button(ui, view.enabled, view.label, view.shortcut);
-    response
-        .widget_info(|| WidgetInfo::labeled(Role::Button, view.enabled, &view.accessibility_label));
+    response.widget_info(|| {
+        WidgetInfo::labeled(
+            Role::Button,
+            ui.is_enabled() && view.enabled,
+            &view.accessibility_label,
+        )
+    });
     if response.on_hover_text(view.help).clicked() {
         actions.push(UiAction::UndoTrash);
         ui.close();
@@ -2944,7 +3071,7 @@ fn rating_menu(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, chrome: ChromeVie
         response.widget_info(|| {
             WidgetInfo::selected(
                 Role::RadioButton,
-                choice.enabled,
+                ui.is_enabled() && choice.enabled,
                 choice.selected,
                 &choice.accessibility_label,
             )
@@ -3761,7 +3888,7 @@ fn appearance_menu(
             choice.label,
             0.0,
             TextFormat {
-                font_id: FontId::proportional(13.0),
+                font_id: ui_font_id(ui, 13.0),
                 color: colors.text,
                 ..TextFormat::default()
             },
@@ -3770,7 +3897,7 @@ fn appearance_menu(
             "\n",
             0.0,
             TextFormat {
-                font_id: FontId::proportional(11.5),
+                font_id: ui_font_id(ui, 11.5),
                 color: colors.muted,
                 ..TextFormat::default()
             },
@@ -3779,7 +3906,7 @@ fn appearance_menu(
             &choice.description,
             0.0,
             TextFormat {
-                font_id: FontId::proportional(11.5),
+                font_id: ui_font_id(ui, 11.5),
                 color: colors.muted,
                 ..TextFormat::default()
             },
@@ -4748,83 +4875,87 @@ fn render_filtered_empty_state(
         }
     };
     let colors = chrome_colors(ui);
-    let screen = ui.ctx().content_rect();
-    let card_width = (screen.width() - 40.0).clamp(280.0, 430.0);
+    let bg_enabled = ui.is_enabled();
+    let safe_rect = overlay_safe_rect(ui.ctx(), frame);
+    let card_width = (safe_rect.width() - 40.0).clamp(280.0, 430.0);
     Area::new(egui::Id::unique("rating_filter_empty_state"))
-        .fixed_pos(screen.center())
+        .fixed_pos(safe_rect.center())
         .pivot(Align2::CENTER_CENTER)
-        .constrain_to(screen)
+        .constrain_to(safe_rect)
         .movable(false)
         .fade_in(false)
         .order(egui::Order::Foreground)
         .show(ui.ctx(), |ui| {
-            ui.set_width(card_width);
-            let card = Frame::new()
-                .fill(colors.panel)
-                .corner_radius(CornerRadius::same(12))
-                .stroke(Stroke::new(1.0, colors.border))
-                .inner_margin(egui::Margin::symmetric(28, 24))
-                .show(ui, |ui| {
-                    ui.vertical_centered(|ui| {
-                        let heading_response =
-                            ui.heading(RichText::new(&heading).size(20.0).color(colors.text));
-                        heading_response
-                            .widget_info(|| WidgetInfo::labeled(Role::Label, true, &heading));
-                        mark_as_polite_status(&heading_response);
-                        ui.add_space(8.0);
-                        ui.label(
-                            RichText::new(if frame.rating.folder_count == 1 {
-                                frame
-                                    .text(tr!("1 image remains loaded in this folder."))
-                                    .to_owned()
-                            } else {
-                                frame
-                                    .language
-                                    .fill(
-                                        tr!("{count} images remain loaded in this folder."),
-                                        &[("count", &frame.rating.folder_count.to_string())],
-                                    )
-                                    .into_string()
-                            })
-                            .size(13.0)
-                            .color(colors.muted),
-                        );
-                        ui.add_space(16.0);
-                        let show_all = ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(frame.text(tr!("Show all images")))
-                                        .color(colors.accent_ink)
-                                        .strong(),
-                                )
-                                .fill(colors.accent)
-                                .min_size(Vec2::new(140.0, 36.0))
-                                .shortcut_text("Esc"),
-                            )
-                            .on_hover_text(
-                                frame.text(tr!("Esc or Left/Right also shows all images")),
+            ui.add_enabled_ui(bg_enabled, |ui| {
+                ui.set_width(card_width);
+                let card = Frame::new()
+                    .fill(colors.panel)
+                    .corner_radius(CornerRadius::same(12))
+                    .stroke(Stroke::new(1.0, colors.border))
+                    .inner_margin(egui::Margin::symmetric(28, 24))
+                    .show(ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            let heading_response =
+                                ui.heading(RichText::new(&heading).size(20.0).color(colors.text));
+                            heading_response.widget_info(|| {
+                                WidgetInfo::labeled(Role::Label, ui.is_enabled(), &heading)
+                            });
+                            mark_as_polite_status(&heading_response);
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new(if frame.rating.folder_count == 1 {
+                                    frame
+                                        .text(tr!("1 image remains loaded in this folder."))
+                                        .to_owned()
+                                } else {
+                                    frame
+                                        .language
+                                        .fill(
+                                            tr!("{count} images remain loaded in this folder."),
+                                            &[("count", &frame.rating.folder_count.to_string())],
+                                        )
+                                        .into_string()
+                                })
+                                .size(13.0)
+                                .color(colors.muted),
                             );
-                        show_all.widget_info(|| {
-                            WidgetInfo::labeled(
-                                Role::Button,
-                                true,
-                                frame.text(tr!("Show all images")),
-                            )
+                            ui.add_space(16.0);
+                            let show_all = ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(frame.text(tr!("Show all images")))
+                                            .color(colors.accent_ink)
+                                            .strong(),
+                                    )
+                                    .fill(colors.accent)
+                                    .min_size(Vec2::new(140.0, 36.0))
+                                    .shortcut_text("Esc"),
+                                )
+                                .on_hover_text(
+                                    frame.text(tr!("Esc or Left/Right also shows all images")),
+                                );
+                            show_all.widget_info(|| {
+                                WidgetInfo::labeled(
+                                    Role::Button,
+                                    ui.is_enabled(),
+                                    frame.text(tr!("Show all images")),
+                                )
+                            });
+                            show_all.ctx.accesskit_node_builder(show_all.id, |node| {
+                                node.set_keyboard_shortcut("Esc");
+                            });
+                            if show_all.clicked() {
+                                actions.push(UiAction::ShowAllRatings);
+                            }
                         });
-                        show_all.ctx.accesskit_node_builder(show_all.id, |node| {
-                            node.set_keyboard_shortcut("Esc");
-                        });
-                        if show_all.clicked() {
-                            actions.push(UiAction::ShowAllRatings);
-                        }
                     });
+                card.response.widget_info(|| {
+                    WidgetInfo::labeled(
+                        Role::Pane,
+                        ui.is_enabled(),
+                        frame.text(tr!("No images match rating filter")),
+                    )
                 });
-            card.response.widget_info(|| {
-                WidgetInfo::labeled(
-                    Role::Pane,
-                    true,
-                    frame.text(tr!("No images match rating filter")),
-                )
             });
         });
 }
@@ -4861,76 +4992,80 @@ fn render_catalog_open_notice(
         frame.selected_file_name.as_deref(),
     );
     let colors = chrome_colors(ui);
-    let screen = ui.ctx().content_rect();
-    let card_width = (screen.width() - 40.0).clamp(280.0, 420.0);
+    let bg_enabled = ui.is_enabled();
+    let safe_rect = overlay_safe_rect(ui.ctx(), frame);
+    let card_width = (safe_rect.width() - 40.0).clamp(280.0, 420.0);
     let card_position = Pos2::new(
-        screen.center().x - card_width * 0.5,
-        screen.center().y - 72.0,
+        safe_rect.center().x - card_width * 0.5,
+        (safe_rect.center().y - 72.0).max(safe_rect.top() + 12.0),
     );
     Area::new(egui::Id::unique("catalog_open_notice"))
         .fixed_pos(card_position)
-        .constrain_to(screen)
+        .constrain_to(safe_rect)
         .movable(false)
         .fade_in(false)
         .order(egui::Order::Foreground)
         .show(ui.ctx(), |ui| {
-            ui.set_width(card_width);
-            let card = Frame::new()
-                .fill(colors.panel)
-                .corner_radius(CornerRadius::same(12))
-                .stroke(Stroke::new(1.0, colors.border))
-                .inner_margin(egui::Margin::symmetric(24, 20))
-                .show(ui, |ui| {
-                    ui.vertical_centered(|ui| {
-                        let (icon_rect, _) =
-                            ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
-                        paint_failed_image_icon(ui.painter(), icon_rect, colors);
-                        ui.add_space(10.0);
-                        let heading = ui.add(
-                            egui::Label::new(
-                                RichText::new(&copy.heading)
-                                    .size(18.0)
-                                    .color(colors.text)
-                                    .strong(),
-                            )
-                            .truncate()
-                            .show_tooltip_when_elided(true),
-                        );
-                        mark_as_polite_status(&heading);
-                        ui.add_space(8.0);
-                        ui.label(
-                            RichText::new(&copy.description)
-                                .size(13.0)
-                                .color(colors.muted),
-                        );
-                        if later_photo_in_active_view(frame) {
-                            ui.add_space(6.0);
+            ui.add_enabled_ui(bg_enabled, |ui| {
+                ui.set_width(card_width);
+                let card = Frame::new()
+                    .fill(colors.panel)
+                    .corner_radius(CornerRadius::same(12))
+                    .stroke(Stroke::new(1.0, colors.border))
+                    .inner_margin(egui::Margin::symmetric(24, 20))
+                    .show(ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            let (icon_rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
+                            paint_failed_image_icon(ui.painter(), icon_rect, colors);
+                            ui.add_space(10.0);
+                            let heading = ui.add(
+                                egui::Label::new(
+                                    RichText::new(&copy.heading)
+                                        .size(18.0)
+                                        .color(colors.text)
+                                        .strong(),
+                                )
+                                .truncate()
+                                .show_tooltip_when_elided(true),
+                            );
+                            mark_as_polite_status(&heading);
+                            ui.add_space(8.0);
                             ui.label(
-                                RichText::new(frame.text(tr!("Right for the next photo.")))
+                                RichText::new(&copy.description)
                                     .size(13.0)
-                                    .color(colors.text),
+                                    .color(colors.muted),
                             );
-                        }
-                        if copy.show_retry {
-                            ui.add_space(12.0);
-                            ui.add_enabled_ui(
-                                chrome.is_enabled(ChromeControl::OpenSource)
-                                    && chrome.is_enabled(ChromeControl::RetryLoad),
-                                |ui| {
-                                    add_empty_retry_button(
-                                        ui,
-                                        actions,
-                                        frame.language,
-                                        frame.selected_file_name.as_deref(),
-                                        colors,
-                                    );
-                                },
-                            );
-                        }
+                            if later_photo_in_active_view(frame) {
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new(frame.text(tr!("Right for the next photo.")))
+                                        .size(13.0)
+                                        .color(colors.text),
+                                );
+                            }
+                            if copy.show_retry {
+                                ui.add_space(12.0);
+                                ui.add_enabled_ui(
+                                    chrome.is_enabled(ChromeControl::OpenSource)
+                                        && chrome.is_enabled(ChromeControl::RetryLoad),
+                                    |ui| {
+                                        add_empty_retry_button(
+                                            ui,
+                                            actions,
+                                            frame.language,
+                                            frame.selected_file_name.as_deref(),
+                                            colors,
+                                        );
+                                    },
+                                );
+                            }
+                        });
                     });
+                card.response.widget_info(|| {
+                    WidgetInfo::labeled(Role::Pane, ui.is_enabled(), copy.heading.as_str())
                 });
-            card.response
-                .widget_info(|| WidgetInfo::labeled(Role::Pane, true, copy.heading.as_str()));
+            });
         });
 }
 
@@ -4949,14 +5084,15 @@ fn render_empty_state(
     };
     let selected_file_name = frame.selected_file_name.as_deref();
     let colors = chrome_colors(ui);
-    let screen = ui.ctx().content_rect();
-    let card_width = (screen.width() - 40.0).clamp(280.0, 420.0);
-    let minimum_card_top = screen.top() + 20.0;
+    let bg_enabled = ui.is_enabled();
+    let safe_rect = overlay_safe_rect(ui.ctx(), frame);
+    let card_width = (safe_rect.width() - 40.0).clamp(280.0, 420.0);
+    let minimum_card_top = safe_rect.top() + 12.0;
     let maximum_card_top =
-        (screen.bottom() - 20.0 - EMPTY_STATE_EXPECTED_HEIGHT).max(minimum_card_top);
+        (safe_rect.bottom() - 12.0 - EMPTY_STATE_EXPECTED_HEIGHT).max(minimum_card_top);
     let card_position = Pos2::new(
-        screen.center().x - card_width * 0.5,
-        (screen.center().y - EMPTY_STATE_EXPECTED_HEIGHT * 0.5)
+        safe_rect.center().x - card_width * 0.5,
+        (safe_rect.center().y - EMPTY_STATE_EXPECTED_HEIGHT * 0.5)
             .clamp(minimum_card_top, maximum_card_top),
     );
     let copy = if folder_scan_busy {
@@ -4974,65 +5110,89 @@ fn render_empty_state(
             selected_file_name,
         )
     };
+    let max_body_height = (safe_rect.height() - 72.0).max(160.0);
     Area::new(egui::Id::unique("empty_state"))
         .fixed_pos(card_position)
-        .constrain_to(screen)
+        .constrain_to(safe_rect)
         .movable(false)
         .fade_in(false)
         .order(egui::Order::Foreground)
         .show(ui.ctx(), |ui| {
-            ui.set_width(card_width);
-            let card = Frame::new()
-                .fill(colors.panel)
-                .corner_radius(CornerRadius::same(12))
-                .stroke(Stroke::new(1.0, colors.border))
-                .inner_margin(egui::Margin::symmetric(28, 24))
-                .show(ui, |ui| {
-                    ui.vertical_centered(|ui| {
-                        if is_opening {
-                            ui.add(egui::Spinner::new().size(28.0).color(colors.accent));
-                        } else {
-                            let (icon_rect, _) =
-                                ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
-                            if load_error.is_some() {
-                                paint_failed_image_icon(ui.painter(), icon_rect, colors);
-                            } else {
-                                paint_empty_image_icon(ui.painter(), icon_rect, colors);
-                            }
-                        }
-                        ui.add_space(12.0);
-                        let heading_response = ui.add(
-                            egui::Label::new(
-                                RichText::new(&copy.heading)
-                                    .size(20.0)
-                                    .color(colors.text)
-                                    .strong(),
-                            )
-                            .truncate()
-                            .show_tooltip_when_elided(true),
-                        );
-                        if is_opening || load_error.is_some() {
-                            mark_as_polite_status(&heading_response);
-                        }
-                        ui.add_space(8.0);
-                        ui.label(
-                            RichText::new(&copy.description)
-                                .size(13.0)
-                                .color(colors.muted),
-                        );
-                        if !is_opening {
-                            render_empty_state_actions(ui, actions, frame, chrome, colors);
-                        }
-                        ui.label(
-                            RichText::new(frame.text(LOCAL_PRIVACY_SUMMARY))
-                                .size(12.0)
-                                .color(colors.muted),
-                        );
+            ui.add_enabled_ui(bg_enabled, |ui| {
+                ui.set_width(card_width);
+                let card = Frame::new()
+                    .fill(colors.panel)
+                    .corner_radius(CornerRadius::same(12))
+                    .stroke(Stroke::new(1.0, colors.border))
+                    .inner_margin(egui::Margin::symmetric(28, 24))
+                    .show(ui, |ui| {
+                        ScrollArea::vertical()
+                            .id_salt("empty_state_scroll")
+                            .max_height(max_body_height)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                render_empty_state_body(
+                                    ui, actions, frame, chrome, colors, &copy, is_opening,
+                                );
+                            });
                     });
+                card.response.widget_info(|| {
+                    WidgetInfo::labeled(Role::Pane, ui.is_enabled(), copy.heading.as_str())
                 });
-            card.response
-                .widget_info(|| WidgetInfo::labeled(Role::Pane, true, copy.heading.as_str()));
+            });
         });
+}
+
+fn render_empty_state_body(
+    ui: &mut egui::Ui,
+    actions: &mut Vec<UiAction>,
+    frame: &UiFrameOwned,
+    chrome: ChromeViewModel,
+    colors: ChromeColors,
+    copy: &crate::shortcuts::EmptyStateCopy,
+    is_opening: bool,
+) {
+    let has_load_error = !frame.folder_scan_busy && frame.load_error.is_some();
+    ui.vertical_centered(|ui| {
+        if is_opening {
+            ui.add(egui::Spinner::new().size(28.0).color(colors.accent));
+        } else {
+            let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
+            if has_load_error {
+                paint_failed_image_icon(ui.painter(), icon_rect, colors);
+            } else {
+                paint_empty_image_icon(ui.painter(), icon_rect, colors);
+            }
+        }
+        ui.add_space(12.0);
+        let heading_response = ui.add(
+            egui::Label::new(
+                RichText::new(&copy.heading)
+                    .size(20.0)
+                    .color(colors.text)
+                    .strong(),
+            )
+            .truncate()
+            .show_tooltip_when_elided(true),
+        );
+        if is_opening || has_load_error {
+            mark_as_polite_status(&heading_response);
+        }
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new(&copy.description)
+                .size(13.0)
+                .color(colors.muted),
+        );
+        if !is_opening {
+            render_empty_state_actions(ui, actions, frame, chrome, colors);
+        }
+        ui.label(
+            RichText::new(frame.text(LOCAL_PRIVACY_SUMMARY))
+                .size(12.0)
+                .color(colors.muted),
+        );
+    });
 }
 
 fn render_empty_state_actions(
@@ -5291,21 +5451,35 @@ fn render_image_info_panel(
         .resizable(false)
         .frame(docked_frame(colors).inner_margin(16.0))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading(RichText::new(frame.text(tr!("Image Information"))).color(colors.text));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
+            ui.allocate_ui_with_layout(
+                Vec2::new(ui.available_width(), 36.0),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    let close = ui
                         .add(
                             egui::Button::new(frame.text(tr!("Close")))
                                 .min_size(Vec2::new(52.0, 36.0)),
                         )
-                        .on_hover_text(frame.text(tr!("Close panel (I)")))
-                        .clicked()
-                    {
+                        .on_hover_text(frame.text(tr!("Close panel (I)")));
+                    close.ctx.accesskit_node_builder(close.id, |node| {
+                        node.set_keyboard_shortcut("I");
+                    });
+                    if close.clicked() {
                         actions.push(UiAction::ToggleImageInfo);
                     }
-                });
-            });
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(frame.text(tr!("Image Information")))
+                                    .heading()
+                                    .color(colors.text),
+                            )
+                            .truncate()
+                            .show_tooltip_when_elided(true),
+                        );
+                    });
+                },
+            );
             ScrollArea::vertical()
                 .id_salt("image_info_body")
                 .auto_shrink([false, true])
@@ -5569,7 +5743,13 @@ fn render_sequence_step_button(
     delta: isize,
 ) {
     let response = ui.add_enabled(enabled, button).on_hover_text(step.hover);
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, step.accessible_name));
+    response.widget_info(|| {
+        WidgetInfo::labeled(
+            Role::Button,
+            ui.is_enabled() && enabled,
+            step.accessible_name,
+        )
+    });
     response.ctx.accesskit_node_builder(response.id, |node| {
         node.set_keyboard_shortcut(step.shortcut);
     });
@@ -5596,23 +5776,32 @@ fn sequence_menu_items(frame: &UiFrameOwned) -> Option<(&'static str, &'static s
     })
 }
 
+fn localized_format_name(format: &str, language: crate::locale::Language) -> &str {
+    if format.eq_ignore_ascii_case("camera raw") {
+        language.text(tr!("Camera RAW"))
+    } else {
+        format
+    }
+}
+
 fn format_and_size(
     details: &crate::image_info::ImageDetails,
     language: crate::locale::Language,
 ) -> Option<String> {
     match (&details.format, details.file_bytes) {
         (Some(format), Some(bytes)) => {
+            let format = localized_format_name(format, language);
             let size = crate::image_info::format_file_size(bytes, language);
             Some(
                 language
                     .fill(
                         tr!("{format} · {size}"),
-                        &[("format", format.as_str()), ("size", size.as_str())],
+                        &[("format", format), ("size", size.as_str())],
                     )
                     .into_string(),
             )
         }
-        (Some(format), None) => Some(format.clone()),
+        (Some(format), None) => Some(localized_format_name(format, language).to_owned()),
         (None, Some(bytes)) => Some(crate::image_info::format_file_size(bytes, language)),
         (None, None) => None,
     }
@@ -5946,7 +6135,8 @@ fn render_tools_panel(
                                 .color(colors.muted)
                                 .strong(),
                         )
-                        .truncate(),
+                        .truncate()
+                        .show_tooltip_when_elided(true),
                     );
                     ui.separator();
                     ScrollArea::vertical()
@@ -5974,6 +6164,7 @@ fn render_tools_panel_buttons(
                 ui,
                 ToolIcon::RotateCcw,
                 frame.text(tr!("Rotate counterclockwise (L)")),
+                "L",
                 false,
                 || actions.push(UiAction::RotateCcw),
             );
@@ -5981,6 +6172,7 @@ fn render_tools_panel_buttons(
                 ui,
                 ToolIcon::RotateCw,
                 frame.text(tr!("Rotate clockwise (R)")),
+                "R",
                 false,
                 || actions.push(UiAction::RotateCw),
             );
@@ -5988,6 +6180,7 @@ fn render_tools_panel_buttons(
                 ui,
                 ToolIcon::FlipH,
                 frame.text(tr!("Flip horizontally (H)")),
+                "H",
                 false,
                 || actions.push(UiAction::FlipH),
             );
@@ -5995,42 +6188,70 @@ fn render_tools_panel_buttons(
                 ui,
                 ToolIcon::FlipV,
                 frame.text(tr!("Flip vertically (V)")),
+                "V",
                 false,
                 || actions.push(UiAction::FlipV),
             );
         });
         ui.add_space(4.0);
         let crop = chrome.crop_control();
+        let crop_tip = crate::chrome::name_with_shortcut(frame.language, crop.label, crop.shortcut);
         ui.add_enabled_ui(crop.enabled, |ui| {
             icon_btn(
                 ui,
                 ToolIcon::Crop,
-                frame.text(tr!("Crop (C)")),
+                &crop_tip,
+                crop.shortcut,
                 crop.selected,
                 || actions.push(UiAction::ToggleCrop),
             );
         });
-        let heal_tip = if frame.heal_supported {
-            frame.text(tr!("Spot heal (J)"))
-        } else {
-            frame.text(tr!(
-                "Spot heal is unavailable for images larger than the GPU texture limit"
-            ))
-        };
         let heal = chrome.heal_control();
+        let heal_tip = if frame.heal_supported {
+            crate::chrome::name_with_shortcut(frame.language, heal.label, heal.shortcut)
+        } else {
+            frame
+                .text(tr!(
+                    "Spot Heal is unavailable for images larger than the GPU texture limit"
+                ))
+                .to_owned()
+        };
         ui.add_enabled_ui(heal.enabled, |ui| {
-            icon_btn(ui, ToolIcon::Heal, heal_tip, heal.selected, || {
-                actions.push(UiAction::ToggleHeal);
-            });
+            icon_btn(
+                ui,
+                ToolIcon::Heal,
+                &heal_tip,
+                if frame.heal_supported {
+                    heal.shortcut
+                } else {
+                    ""
+                },
+                heal.selected,
+                || {
+                    actions.push(UiAction::ToggleHeal);
+                },
+            );
         });
     });
 }
 
-fn icon_btn(ui: &mut egui::Ui, icon: ToolIcon, tip: &str, active: bool, on_click: impl FnOnce()) {
+fn icon_btn(
+    ui: &mut egui::Ui,
+    icon: ToolIcon,
+    tip: &str,
+    shortcut: &str,
+    active: bool,
+    on_click: impl FnOnce(),
+) {
     let colors = chrome_colors(ui);
     let size = Vec2::splat(38.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), active, tip));
+    if !shortcut.is_empty() {
+        response.ctx.accesskit_node_builder(response.id, |node| {
+            node.set_keyboard_shortcut(shortcut);
+        });
+    }
     let response = response
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text(tip);
@@ -6044,7 +6265,7 @@ fn icon_btn(ui: &mut egui::Ui, icon: ToolIcon, tip: &str, active: bool, on_click
     let border = if active {
         Stroke::new(1.0, colors.accent)
     } else {
-        Stroke::new(1.0, with_alpha(colors.text, 28))
+        Stroke::new(1.0, colors.border)
     };
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::same(8), fill);
@@ -6602,7 +6823,7 @@ fn render_filmstrip_item(
             rect.center(),
             Align2::CENTER_CENTER,
             format!("{}", item.position),
-            egui::FontId::proportional(14.0),
+            ui_font_id(ui, 14.0),
             colors.muted,
         );
     }
@@ -6667,14 +6888,19 @@ fn render_toast(ui: &mut egui::Ui, toast: &ToastView, frame: &UiFrameOwned) {
         .fade_in(false)
         .order(egui::Order::Tooltip)
         .show(ui.ctx(), |ui| {
+            ui.set_max_width(
+                (image_viewport.width() - 28.0).max(image_viewport.width().min(200.0)),
+            );
             Frame::new()
                 .fill(with_alpha(colors.panel, 242))
                 .corner_radius(CornerRadius::same(8))
                 .stroke(Stroke::new(1.0, colors.accent))
                 .inner_margin(egui::Margin::symmetric(14, 8))
                 .show(ui, |ui| {
-                    let response =
-                        ui.label(RichText::new(&toast.text).size(13.0).color(colors.text));
+                    let response = ui.add(
+                        egui::Label::new(RichText::new(&toast.text).size(13.0).color(colors.text))
+                            .wrap(),
+                    );
                     if !frame.rating.write_busy
                         && toast.announcement == ToastAnnouncement::PoliteStatus
                     {
@@ -6701,6 +6927,7 @@ fn render_crop_toolbar(
     actions: &mut Vec<UiAction>,
 ) {
     let colors = chrome_colors(ui);
+    let bg_enabled = ui.is_enabled();
     let image_viewport = image_viewport_rect(ui.ctx(), frame);
     let toolbar_width = (image_viewport.width() - 24.0).clamp(240.0, 520.0);
     let toolbar_origin = Pos2::new(image_viewport.center().x, image_viewport.top() + 8.0);
@@ -6712,76 +6939,84 @@ fn render_crop_toolbar(
         .fade_in(false)
         .order(egui::Order::Foreground)
         .show(ui.ctx(), |ui| {
-            docked_frame(colors)
-                .corner_radius(CornerRadius::same(8))
-                .show(ui, |ui| {
-                    ui.set_width(toolbar_width);
-                    ui.vertical(|ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(
-                                RichText::new(frame.text(tr!("Crop")))
-                                    .color(colors.accent)
-                                    .strong(),
-                            );
-                            ui.separator();
-                            crop_ratio_picker(ui, frame, actions);
-                            let can_swap = match frame.crop_ratio {
-                                crate::crop::CropRatio::Free => false,
-                                crate::crop::CropRatio::Original => frame
-                                    .img_size
-                                    .is_none_or(|(width, height)| width != height),
-                                crate::crop::CropRatio::Fixed { width, height } => width != height,
-                            };
-                            if add_shortcut_button(ui, can_swap, frame.text(tr!("Swap")), "X")
-                                .on_hover_text(frame.text(tr!(
-                                    "Swap the crop between landscape and portrait"
-                                )))
-                                .on_disabled_hover_text(frame.text(tr!(
-                                    "Choose a non-square aspect ratio to swap orientation"
-                                )))
-                                .clicked()
-                            {
-                                actions.push(UiAction::SwapCropRatio);
-                            }
-                            ui.separator();
-                            if ui
-                                .add_enabled(
+            ui.add_enabled_ui(bg_enabled, |ui| {
+                docked_frame(colors)
+                    .corner_radius(CornerRadius::same(8))
+                    .show(ui, |ui| {
+                        ui.set_width(toolbar_width);
+                        ui.vertical(|ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(frame.text(tr!("Crop")))
+                                        .color(colors.accent)
+                                        .strong(),
+                                );
+                                ui.separator();
+                                crop_ratio_picker(ui, frame, actions);
+                                let can_swap = match frame.crop_ratio {
+                                    crate::crop::CropRatio::Free => false,
+                                    crate::crop::CropRatio::Original => frame
+                                        .img_size
+                                        .is_none_or(|(width, height)| width != height),
+                                    crate::crop::CropRatio::Fixed { width, height } => {
+                                        width != height
+                                    }
+                                };
+                                if add_shortcut_button(ui, can_swap, frame.text(tr!("Swap")), "X")
+                                    .on_hover_text(frame.text(tr!(
+                                        "Swap the crop between landscape and portrait"
+                                    )))
+                                    .on_disabled_hover_text(frame.text(tr!(
+                                        "Choose a non-square aspect ratio to swap orientation"
+                                    )))
+                                    .clicked()
+                                {
+                                    actions.push(UiAction::SwapCropRatio);
+                                }
+                                ui.separator();
+                                let apply = ui.add_enabled(
                                     chrome.is_enabled(ChromeControl::ApplyCrop),
                                     egui::Button::new(
                                         RichText::new(frame.text(tr!("Apply")))
                                             .color(colors.accent_ink),
                                     )
                                     .fill(colors.accent),
-                                )
-                                .clicked()
-                            {
-                                actions.push(UiAction::ApplyCrop);
-                            }
-                            if ui.button(frame.text(tr!("Cancel"))).clicked() {
-                                actions.push(UiAction::CancelCrop);
-                            }
-                        });
-                        ui.separator();
-                        ui.label(
-                            RichText::new(
+                                );
+                                apply.ctx.accesskit_node_builder(apply.id, |node| {
+                                    node.set_keyboard_shortcut("Enter");
+                                });
+                                if apply.clicked() {
+                                    actions.push(UiAction::ApplyCrop);
+                                }
+                                let cancel = ui.button(frame.text(tr!("Cancel")));
+                                cancel.ctx.accesskit_node_builder(cancel.id, |node| {
+                                    node.set_keyboard_shortcut("Esc");
+                                });
+                                if cancel.clicked() {
+                                    actions.push(UiAction::CancelCrop);
+                                }
+                            });
+                            ui.separator();
+                            let move_hint = if cfg!(target_os = "macos") {
+                                frame.text(tr!(
+                                    "Arrows move  |  Shift+Arrows resize  |  Option fine-tunes"
+                                ))
+                            } else {
                                 frame.text(tr!(
                                     "Arrows move  |  Shift+Arrows resize  |  Ctrl fine-tunes"
-                                )),
-                            )
-                            .size(11.0)
-                            .color(colors.muted),
-                        );
-                        ui.label(
-                            RichText::new(
-                                frame.text(tr!(
+                                ))
+                            };
+                            ui.label(RichText::new(move_hint).size(11.0).color(colors.muted));
+                            ui.label(
+                                RichText::new(frame.text(tr!(
                                     "Drag to redraw  |  X swaps aspect  |  Enter applies  |  Esc cancels"
-                                )),
-                            )
+                                )))
                                 .size(11.0)
                                 .color(colors.muted),
-                        );
+                            );
+                        });
                     });
-                });
+            });
         });
 }
 
@@ -7012,6 +7247,12 @@ fn render_crop_selection(ui: &mut egui::Ui, frame: &UiFrameOwned, actions: &mut 
         painter.rect_stroke(
             rect,
             CornerRadius::ZERO,
+            Stroke::new(3.0, with_alpha(colors.panel, 220)),
+            egui::StrokeKind::Outside,
+        );
+        painter.rect_stroke(
+            rect,
+            CornerRadius::ZERO,
             Stroke::new(1.5, colors.text),
             egui::StrokeKind::Outside,
         );
@@ -7103,7 +7344,7 @@ fn render_crop_dimensions_and_move(
         return;
     };
     let label = crop_dimension_label(language, pixel_width, pixel_height);
-    let galley = painter.layout_no_wrap(label, egui::FontId::proportional(12.0), colors.text);
+    let galley = painter.layout_no_wrap(label, ui_font_id(ui, 12.0), colors.text);
     let label_size = galley.size() + Vec2::new(12.0, 8.0);
     let below = rect.center_bottom() + Vec2::new(0.0, 20.0);
     let above = rect.center_top() - Vec2::new(0.0, 20.0);
@@ -8516,6 +8757,7 @@ mod tests {
                     rating: crate::ratings::RatingState::Rated(
                         crate::ratings::Rating::new(4).expect("rating"),
                     ),
+                    rating_applicable: true,
                 },
                 ComparePaneUi {
                     side: crate::compare::CompareSide::Right,
@@ -8526,6 +8768,7 @@ mod tests {
                     rect: [500.0, 10.0, 980.0, 650.0],
                     selected: false,
                     rating: crate::ratings::RatingState::Unrated,
+                    rating_applicable: true,
                 },
             ],
             ready: 2,
@@ -8986,7 +9229,7 @@ mod tests {
         for expected in [
             "Collapse tools panel",
             "Rotate clockwise (R)",
-            "Spot heal (J)",
+            "Spot Heal (J)",
             "Collapse folder previews",
             "image 1: current.png",
             "image 2: second.png",
@@ -10795,9 +11038,10 @@ mod tests {
             .nodes
             .iter()
             .map(|(_, node)| node)
-            .find(|node| node.label() == Some("Spot heal (J)"))
+            .find(|node| node.label() == Some("Finish Spot Heal (Esc)"))
             .expect("active dock Spot Heal action");
         assert_eq!(dock_heal.toggled(), Some(egui::accesskit::Toggled::True));
+        assert_eq!(dock_heal.keyboard_shortcut(), Some("Esc"));
         assert!(!dock_heal.is_disabled());
     }
 
@@ -14605,6 +14849,7 @@ mod tests {
                     projection_total: 2,
                     file_name: "left.jpg".to_owned(),
                     rating: crate::ratings::RatingState::Unrated,
+                    rating_applicable: true,
                     rect: [0.0, 0.0, 318.0, 480.0],
                     selected: true,
                 },
@@ -14615,6 +14860,7 @@ mod tests {
                     projection_total: 2,
                     file_name: "right.jpg".to_owned(),
                     rating: crate::ratings::RatingState::Unrated,
+                    rating_applicable: true,
                     rect: [322.0, 0.0, 640.0, 480.0],
                     selected: false,
                 },
@@ -14957,6 +15203,266 @@ mod tests {
                 })
                 .expect("Spot Heal Done button");
             assert_eq!(done_button.keyboard_shortcut(), Some("Esc"));
+        }
+    }
+
+    #[test]
+    fn modal_disables_background_overlays_compare_collage_and_crop_toolbar() {
+        let mut empty = accessibility_test_frame();
+        empty.dock.has_image = false;
+        empty.show_about = true;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let output = run_frame(&ctx, accessibility_input(), |ui| {
+            let _ = render(ui, &empty);
+        });
+        let update = output.platform_output.accesskit_update.unwrap();
+        for label in [
+            "Open File",
+            "Open Folder",
+            "Paste Path",
+            "Image or folder path",
+        ] {
+            let node = update
+                .nodes
+                .iter()
+                .map(|(_, node)| node)
+                .find(|node| node.label() == Some(label))
+                .unwrap_or_else(|| panic!("missing background node {label}"));
+            assert!(
+                node.is_disabled(),
+                "background control {label:?} must be disabled behind modal"
+            );
+        }
+
+        let mut filtered = accessibility_test_frame();
+        filtered.dock.has_image = false;
+        filtered.rating.filter = crate::ratings::RatingFilter::Unrated;
+        filtered.rating.folder_count = 3;
+        filtered.rating.match_count = 0;
+        filtered.rating.outside_filter = false;
+        filtered.show_about = true;
+        let filtered_ctx = egui::Context::default();
+        filtered_ctx.enable_accesskit();
+        let filtered_output = run_frame(&filtered_ctx, accessibility_input(), |ui| {
+            let _ = render(ui, &filtered);
+        });
+        let filtered_update = filtered_output.platform_output.accesskit_update.unwrap();
+        let show_all = filtered_update
+            .nodes
+            .iter()
+            .map(|(_, node)| node)
+            .find(|node| node.label() == Some("Show all images"))
+            .expect("Show all images button");
+        assert!(show_all.is_disabled());
+
+        let mut crop = accessibility_test_frame();
+        crop.is_cropping = true;
+        crop.crop_uv = Some([0.1, 0.1, 0.9, 0.9]);
+        crop.context_menu_pos = Some([120.0, 120.0]);
+        crop.show_about = true;
+        let crop_ctx = egui::Context::default();
+        crop_ctx.enable_accesskit();
+        let crop_output = run_frame(&crop_ctx, accessibility_input(), |ui| {
+            let _ = render(ui, &crop);
+        });
+        let crop_update = crop_output.platform_output.accesskit_update.unwrap();
+        for label in ["Apply", "Cancel", "Copy", "Open With..."] {
+            let node = crop_update
+                .nodes
+                .iter()
+                .map(|(_, node)| node)
+                .find(|node| node.label() == Some(label))
+                .unwrap_or_else(|| panic!("missing crop/context node {label}"));
+            assert!(
+                node.is_disabled(),
+                "crop/context control {label:?} must be disabled behind modal"
+            );
+        }
+
+        let mut compare = compare_accessibility_frame();
+        compare.show_about = true;
+        let compare_ctx = egui::Context::default();
+        compare_ctx.enable_accesskit();
+        let compare_output = run_frame(&compare_ctx, accessibility_input(), |ui| {
+            let _ = render(ui, &compare);
+        });
+        let compare_update = compare_output.platform_output.accesskit_update.unwrap();
+        let left_pane = compare_update
+            .nodes
+            .iter()
+            .map(|(_, node)| node)
+            .find(|node| node.role() == egui::accesskit::Role::ListItem)
+            .expect("compare pane list item");
+        assert!(left_pane.is_disabled());
+    }
+
+    #[test]
+    fn two_up_compare_omits_unrated_on_read_only_non_jpeg_panes() {
+        assert_eq!(
+            super::compare_pane_rating_description(
+                crate::ratings::RatingState::Unrated,
+                false,
+                Language::English,
+            ),
+            None
+        );
+        assert_eq!(
+            super::compare_pane_rating_description(
+                crate::ratings::RatingState::Unrated,
+                true,
+                Language::English,
+            )
+            .as_deref(),
+            Some("Unrated")
+        );
+        assert_eq!(
+            super::compare_pane_rating_description(
+                crate::ratings::RatingState::Rated(crate::ratings::Rating::new(4).expect("rating")),
+                false,
+                Language::English,
+            )
+            .as_deref(),
+            Some("4 of 5")
+        );
+
+        let mut frame = compare_accessibility_frame();
+        let compare = frame.compare.as_mut().expect("compare state");
+        compare.panes[1].file_name = "diagram.png".to_owned();
+        compare.panes[1].rating = crate::ratings::RatingState::Unrated;
+        compare.panes[1].rating_applicable = false;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let output = run_frame(&ctx, accessibility_input(), |ui| {
+            let _ = render(ui, &frame);
+        });
+        let update = output.platform_output.accesskit_update.unwrap();
+        let right = update
+            .nodes
+            .iter()
+            .map(|(_, node)| node)
+            .find(|node| {
+                node.label()
+                    .is_some_and(|label| label.contains("diagram.png"))
+            })
+            .expect("right PNG compare pane");
+        assert_eq!(right.description(), None);
+    }
+
+    #[test]
+    fn image_info_header_close_stays_inside_panel_and_exposes_shortcut() {
+        for language in [Language::French, Language::Spanish] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut frame = accessibility_test_frame();
+            frame.language = language;
+            frame.theme_mode = crate::theme::Mode::Console;
+            frame.dock.show_image_info = true;
+            let mut input = accessibility_input();
+            input.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::new(640.0, 480.0),
+            ));
+            let output = run_frame(&ctx, input, |ui| {
+                let _ = render(ui, &frame);
+            });
+            let update = output.platform_output.accesskit_update.unwrap();
+            let close = update
+                .nodes
+                .iter()
+                .map(|(_, node)| node)
+                .find(|node| {
+                    node.role() == egui::accesskit::Role::Button
+                        && node.label() == Some(language.text(tr!("Close")))
+                })
+                .expect("Image Info Close button");
+            let bounds = close.bounds().expect("Close bounds");
+            assert!(
+                bounds.x0 >= 0.0 && bounds.x1 <= 640.0 && bounds.y1 <= 120.0,
+                "Image Info Close escaped header for {language:?}: {bounds:?}"
+            );
+            assert_eq!(close.keyboard_shortcut(), Some("I"));
+        }
+    }
+
+    #[test]
+    fn rating_filter_counters_and_raw_format_follow_selected_language_grammar() {
+        let mut frame = accessibility_test_frame();
+        frame.playlist_pos = None;
+        frame.rating.filter = crate::ratings::RatingFilter::Unrated;
+        frame.rating.folder_count = 10;
+        frame.rating.match_count = 1;
+        frame.language = Language::Spanish;
+        assert_eq!(
+            super::top_rating_position_label(&frame).as_deref(),
+            Some("1 coincide · 10 en total")
+        );
+        frame.language = Language::French;
+        assert_eq!(
+            super::top_rating_position_label(&frame).as_deref(),
+            Some("1 correspondante · 10 au total")
+        );
+
+        frame.rating.visible_position = Some((1, 1));
+        frame.rating.rated_count = 1;
+        frame.language = Language::French;
+        assert_eq!(
+            super::top_rating_position_label(&frame).as_deref(),
+            Some("1 / 1 non notée · 1 sur 10 notée")
+        );
+        frame.rating.rated_count = 0;
+        assert_eq!(
+            super::top_rating_position_label(&frame).as_deref(),
+            Some("1 / 1 non notée · 0 sur 10 notée")
+        );
+        frame.language = Language::Spanish;
+        frame.rating.rated_count = 1;
+        assert_eq!(
+            super::top_rating_position_label(&frame).as_deref(),
+            Some("1 / 1 sin valorar · 1 de 10 valorada")
+        );
+
+        let mut details = crate::image_info::ImageDetails {
+            format: Some("Camera RAW".to_owned()),
+            file_bytes: Some(1024),
+            ..Default::default()
+        };
+        let fr_raw = super::format_and_size(&details, Language::French).unwrap();
+        assert!(fr_raw.starts_with("RAW d’appareil photo"), "{fr_raw}");
+        details.format = Some("DNG".to_owned());
+        let fr_dng = super::format_and_size(&details, Language::French).unwrap();
+        assert!(fr_dng.starts_with("DNG"), "{fr_dng}");
+    }
+
+    #[test]
+    fn tools_panel_and_crop_toolbar_publish_keyboard_shortcuts() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut frame = accessibility_test_frame();
+        frame.is_cropping = true;
+        frame.crop_uv = Some([0.1, 0.1, 0.9, 0.9]);
+        let output = run_frame(&ctx, accessibility_input(), |ui| {
+            let _ = render(ui, &frame);
+        });
+        let update = output.platform_output.accesskit_update.unwrap();
+        for (label, shortcut) in [
+            ("Rotate clockwise (R)", "R"),
+            ("Cancel Crop (Esc)", "Esc"),
+            ("Spot Heal (J)", "J"),
+            ("Apply", "Enter"),
+            ("Cancel", "Esc"),
+        ] {
+            let node = update
+                .nodes
+                .iter()
+                .map(|(_, node)| node)
+                .find(|node| node.label() == Some(label))
+                .unwrap_or_else(|| panic!("missing node {label}"));
+            assert_eq!(
+                node.keyboard_shortcut(),
+                Some(shortcut),
+                "unexpected shortcut on {label}"
+            );
         }
     }
 }

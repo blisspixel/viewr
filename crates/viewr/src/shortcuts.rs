@@ -228,11 +228,19 @@ pub(crate) const ABOUT_SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 action: "Crop / Spot Heal",
             },
             ShortcutSpec {
+                keys: "Arrows / Shift+Arrows",
+                action: "Move / resize crop",
+            },
+            ShortcutSpec {
                 keys: "X",
                 action: "Swap crop aspect ratio",
             },
             ShortcutSpec {
-                keys: "{primary}+Z / {primary}+Shift+Z",
+                keys: "Enter",
+                action: "Apply crop",
+            },
+            ShortcutSpec {
+                keys: "{primary}+Z / {primary}+Shift+Z / {primary}+Y",
                 action: "Undo / Redo Spot Heal",
             },
             ShortcutSpec {

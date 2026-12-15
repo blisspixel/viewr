@@ -282,7 +282,7 @@ meets the isolated-worker bar.
 | Accessibility | `accesskit` / `accesskit_winit` | semantic tree and native delivery on Windows/macOS/Linux; `accesskit_winit` 0.34 matches egui's accesskit 0.25; Linux local IPC is runtime confined |
 | Decode (common formats) | `image` | pure-Rust |
 | Decode JPEG XL | `jxl-oxide` | pure-Rust; reviewed local `jxl-color` and `jxl-render` patches enforce the 10 MiB ICC initialization ceiling and reject a malformed unused LF-frame level without panicking |
-| Input ICC conversion | `moxcms` | bounded pure-Rust RGB profile transform into the current sRGB path; stays 0.8.1 because image and jxl-oxide require that line |
+| Input ICC conversion | `moxcms` | bounded pure-Rust RGB profile transform into the current sRGB path; stays on the 0.8.x line (0.8.2) because image and jxl-oxide require that line |
 | Trash / recycle | `trash` | recoverable deletes |
 | OS theme | `winit` window theme | resolves System appearance and native decoration; no extra dependency |
 | File dialogs | `rfd` | native open, folder, save, and warning dialogs; OS-managed recent-item history is documented as a platform boundary |

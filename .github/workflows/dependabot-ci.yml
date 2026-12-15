@@ -217,11 +217,12 @@ jobs:
       # reaches Mesa's GL through EGL, and it can only do so when the display
       # connection reaches the instance, so this proves that wiring end to end.
       - name: Present through the OpenGL backend on a software X session
+        timeout-minutes: 15
         env:
           WGPU_BACKEND: gl
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
-          sudo apt-get install -y --no-install-recommends libegl1 libegl-mesa0
+          bash scripts/ci-install-packages.sh --no-install-recommends libegl1 libegl-mesa0
           python -B -m scripts.software_gl_probe --binary target/release/viewr
 
   c-decoder-policy:
@@ -319,7 +320,7 @@ jobs:
         run: rustup show
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-llvm-cov
 
@@ -361,11 +362,11 @@ jobs:
         with:
           ref: ${{ inputs.pin }}
           persist-credentials: false
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-deny,cargo-audit
 
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-about@0.9.1
 

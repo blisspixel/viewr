@@ -126,7 +126,7 @@ jobs:
         working-directory: trusted
         run: rustup show
 
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-about@0.9.1
 
@@ -251,17 +251,14 @@ jobs:
             exit 0
           fi
           mapfile -t names < <(git diff --cached --name-only)
-          sources_ok=false
-          licenses_ok=false
-          if [[ "${#names[@]}" -ne 2 ]]; then
+          if [[ "${#names[@]}" -lt 1 || "${#names[@]}" -gt 2 ]]; then
             echo "refusing to commit unexpected paths" >&2
             printf '%s\n' "${names[@]}" >&2
             exit 1
           fi
           for name in "${names[@]}"; do
             case "$name" in
-              THIRD_PARTY_LICENSES.txt) licenses_ok=true ;;
-              packaging/flatpak/cargo-sources.json) sources_ok=true ;;
+              THIRD_PARTY_LICENSES.txt|packaging/flatpak/cargo-sources.json) ;;
               *)
                 echo "refusing to commit unexpected paths" >&2
                 printf '%s\n' "$name" >&2
@@ -269,10 +266,6 @@ jobs:
                 ;;
             esac
           done
-          if [[ "$sources_ok" != true || "$licenses_ok" != true ]]; then
-            echo "refusing to commit unexpected paths" >&2
-            exit 1
-          fi
           git config user.name "Nick Seal"
           git config user.email "32712898+blisspixel@users.noreply.github.com"
           git commit -m "Refresh generated dependency records"

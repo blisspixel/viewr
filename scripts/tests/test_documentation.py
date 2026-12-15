@@ -913,6 +913,19 @@ class DocumentationTests(unittest.TestCase):
         self.assertIn(
             "<key>LSMinimumSystemVersion</key>\n  <string>12.0</string>", plist
         )
+        cargo_toml = (REPOSITORY_ROOT / "Cargo.toml").read_text(encoding="utf-8")
+        workspace_version = re.search(r'(?m)^version = "(\d+\.\d+\.\d+)"', cargo_toml)
+        self.assertIsNotNone(workspace_version, "missing workspace version")
+        assert workspace_version is not None
+        version = workspace_version.group(1)
+        self.assertIn(
+            f"<key>CFBundleShortVersionString</key>\n  <string>{version}</string>",
+            plist,
+        )
+        appx = (REPOSITORY_ROOT / "packaging/windows/AppxManifest.xml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(f'Version="{version}.0"', appx)
         self.assertIn("strictest declared floor is macOS 12.0", install)
         self.assertIn("declared floor is the 11.0 link target", install)
         self.assertIn("not a runtime qualification", install)

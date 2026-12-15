@@ -41,6 +41,17 @@ const MAX_XML_NAMESPACE_DECLARATIONS: usize = 32;
 const MAX_XML_EVENTS: usize = 4096;
 const COPY_BUFFER_BYTES: usize = 128 * 1024;
 
+/// Return whether a pathname has a JPEG extension (`.jpg` or `.jpeg`).
+///
+/// Used as a read-only UI hint for non-presented compare panes; writes always
+/// verify the file header and source identity directly.
+#[must_use]
+pub(crate) fn is_jpeg_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg"))
+}
+
 /// A validated user rating.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Rating(u8);
@@ -3722,5 +3733,15 @@ mod tests {
         let backup_source = ImageSource::open_regular(&backup).unwrap();
         assert!(super::remove_windows_backup_after_commit(&backup, &backup_source).is_ok());
         assert!(!backup.exists());
+    }
+
+    #[test]
+    fn jpeg_extension_check_matches_only_jpg_and_jpeg() {
+        assert!(super::is_jpeg_extension(Path::new("photo.jpg")));
+        assert!(super::is_jpeg_extension(Path::new("PHOTO.JPEG")));
+        assert!(!super::is_jpeg_extension(Path::new("diagram.png")));
+        assert!(!super::is_jpeg_extension(Path::new("raw.dng")));
+        assert!(!super::is_jpeg_extension(Path::new("raw.arw")));
+        assert!(!super::is_jpeg_extension(Path::new("noext")));
     }
 }

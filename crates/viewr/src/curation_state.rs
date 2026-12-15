@@ -1165,11 +1165,11 @@ mod tests {
         );
         assert_eq!(
             permanent_delete_success_message(Language::French, "bad???gpj", true),
-            "\"bad???gpj\" a \u{00E9}t\u{00E9} supprim\u{00E9} d\u{00E9}finitivement. Cette action est irr\u{00E9}versible ; U restaure encore l\u{2019}action pr\u{00E9}c\u{00E9}dente de la corbeille."
+            "\u{00AB} bad???gpj \u{00BB} a \u{00E9}t\u{00E9} supprim\u{00E9} d\u{00E9}finitivement. Cette action est irr\u{00E9}versible ; U restaure encore l\u{2019}action pr\u{00E9}c\u{00E9}dente de la corbeille."
         );
         assert_eq!(
             permanent_delete_success_message(Language::German, "bad???gpj", false),
-            "\"bad???gpj\" wurde endg\u{00FC}ltig gel\u{00F6}scht. Dies kann nicht r\u{00FC}ckg\u{00E4}ngig gemacht werden."
+            "\u{201E}bad???gpj\u{201C} wurde endg\u{00FC}ltig gel\u{00F6}scht. Dies kann nicht r\u{00FC}ckg\u{00E4}ngig gemacht werden."
         );
         assert_eq!(
             permanent_delete_description(EN, "keep {name}"),

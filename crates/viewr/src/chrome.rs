@@ -73,6 +73,8 @@ const COPY_RATING_CHOICE_NAME: &str = "Rating {label}, shortcut {shortcut}";
 const COPY_FILTER_ALL: &str = "All images";
 const COPY_FILTER_UNRATED_STATUS: &str = "Rating Filter: Unrated";
 const COPY_FILTER_AT_LEAST: &str = "At least {rating}";
+const COPY_RATED_PROGRESS_ZERO: &str = "0 of {total} rated";
+const COPY_RATED_PROGRESS_ONE: &str = "1 of {total} rated";
 const COPY_RATED_PROGRESS: &str = "{rated} of {total} rated";
 const COPY_FILTER_CHOICE_NAME: &str = "Rating filter: {label}";
 const COPY_RATING_FILTER_READING: &str = "Rating Filter: Reading folder...";
@@ -141,6 +143,8 @@ const CHROME_COPY: &[&str] = &[
     COPY_FILTER_ALL,
     COPY_FILTER_UNRATED_STATUS,
     COPY_FILTER_AT_LEAST,
+    COPY_RATED_PROGRESS_ZERO,
+    COPY_RATED_PROGRESS_ONE,
     COPY_RATED_PROGRESS,
     COPY_FILTER_CHOICE_NAME,
     COPY_RATING_FILTER_READING,
@@ -1026,7 +1030,7 @@ impl ChromeViewModel {
     pub fn rating_filter_choices(self) -> Vec<RatingFilterChoiceView> {
         let language = self.input.language;
         let all = language.text(COPY_FILTER_ALL).to_owned();
-        let unrated = language.text(COPY_UNRATED).to_owned();
+        let unrated = language.filter_unrated_label().to_owned();
         let unrated_name = filter_choice_accessible_name(language, &unrated);
         // "All images" already reads as a complete name, so it keeps the
         // unprefixed accessible name it has always had.
@@ -1282,12 +1286,21 @@ pub(crate) fn rating_filter_label(
 }
 
 pub(crate) fn rated_progress_label(language: Language, rated: usize, total: usize) -> String {
-    language
-        .fill(
-            COPY_RATED_PROGRESS,
-            &[("rated", &rated.to_string()), ("total", &total.to_string())],
-        )
-        .into_string()
+    let total_text = total.to_string();
+    match rated {
+        0 => language
+            .fill(COPY_RATED_PROGRESS_ZERO, &[("total", &total_text)])
+            .into_string(),
+        1 => language
+            .fill(COPY_RATED_PROGRESS_ONE, &[("total", &total_text)])
+            .into_string(),
+        _ => language
+            .fill(
+                COPY_RATED_PROGRESS,
+                &[("rated", &rated.to_string()), ("total", &total_text)],
+            )
+            .into_string(),
+    }
 }
 
 pub(crate) fn appearance_menu_label(
@@ -2403,6 +2416,11 @@ mod tests {
         );
         input.language = Language::French;
         let french = ChromeViewModel::new(input).rating_filter_choices();
+        assert_eq!(french[1].label, "Non notées");
+        assert_eq!(
+            french[1].accessibility_label,
+            "Filtre de notes : Non notées"
+        );
         assert_eq!(
             french[4].accessibility_label,
             "Filtre de notes : Au moins 3"

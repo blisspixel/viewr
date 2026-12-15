@@ -112,10 +112,26 @@ where
     parse_args_with(args, &|path| path.exists())
 }
 
-/// `--help` and `-h` are reserved on every command, so a stranger who adds them
-/// to any subcommand reads help instead of running the command.
+/// `--help`, `-h`, and `/?` are reserved on every command, so a stranger who
+/// adds them to any subcommand reads help instead of running the command.
 fn is_help_flag(argument: &str) -> bool {
-    matches!(argument, "--help" | "-h" | "/?" | "help")
+    matches!(argument, "--help" | "-h" | "/?")
+}
+
+fn is_help_token(argument: &str) -> bool {
+    is_help_flag(argument) || argument == "help"
+}
+
+fn has_help_flag_before_double_dash(rest: &[String]) -> bool {
+    for argument in rest {
+        if argument == "--" {
+            break;
+        }
+        if is_help_flag(argument) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Decide whether an unrecognized first token was meant as a file or folder.
@@ -136,6 +152,13 @@ fn looks_like_path(path: &Path, exists: &dyn Fn(&Path) -> bool) -> bool {
 }
 
 fn parse_benchmark(raw_rest: &[PathBuf]) -> Result<Invocation, String> {
+    let rest_strings: Vec<String> = raw_rest
+        .iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    if has_help_flag_before_double_dash(&rest_strings) {
+        return Ok(Invocation::Help(HelpTopic::Benchmark));
+    }
     let mut verbose = false;
     let mut dir = None;
     let mut end_of_options = false;
@@ -166,6 +189,9 @@ fn parse_benchmark(raw_rest: &[PathBuf]) -> Result<Invocation, String> {
 }
 
 fn parse_update(rest: &[String]) -> Result<Invocation, String> {
+    if rest.iter().any(|argument| is_help_flag(argument)) {
+        return Ok(Invocation::Help(HelpTopic::Update));
+    }
     let mut check_only = false;
     for argument in rest {
         if argument == "--check" {
@@ -180,11 +206,7 @@ fn parse_update(rest: &[String]) -> Result<Invocation, String> {
     Ok(Invocation::Update { check_only })
 }
 
-fn parse_open(
-    args: &[PathBuf],
-    rest: &[String],
-    asked_for_help: bool,
-) -> Result<Invocation, String> {
+fn parse_open(args: &[PathBuf], rest: &[String]) -> Result<Invocation, String> {
     if rest.first().is_some_and(|argument| argument == "--") {
         if args.len() != 3 {
             return Err("usage: viewr open <path>. Try `viewr open --help`.".into());
@@ -193,7 +215,7 @@ fn parse_open(
             image: Some(args[2].clone()),
         });
     }
-    if asked_for_help {
+    if has_help_flag_before_double_dash(rest) {
         return Ok(Invocation::Help(HelpTopic::Open));
     }
     if let Some(flag) = rest.first().filter(|argument| argument.starts_with('-')) {
@@ -206,6 +228,34 @@ fn parse_open(
         return Err("usage: viewr open <path>. Try `viewr open --help`.".into());
     };
     Ok(Invocation::Gui { image: Some(image) })
+}
+
+fn parse_performance_probe(args: &[PathBuf], rest: &[String]) -> Result<Invocation, String> {
+    if rest.first().is_some_and(|argument| argument == "--") {
+        if args.len() != 3 {
+            return Err(
+                "usage: viewr performance-probe <path>. Try `viewr performance-probe --help`."
+                    .into(),
+            );
+        }
+        return Ok(Invocation::PerformanceProbe {
+            image: args[2].clone(),
+        });
+    }
+    if has_help_flag_before_double_dash(rest) {
+        return Ok(Invocation::Help(HelpTopic::PerformanceProbe));
+    }
+    if let Some(flag) = rest.first().filter(|argument| argument.starts_with('-')) {
+        return Err(unexpected_argument(flag, "viewr performance-probe"));
+    }
+    if args.len() != 2 {
+        return Err(
+            "usage: viewr performance-probe <path>. Try `viewr performance-probe --help`.".into(),
+        );
+    }
+    Ok(Invocation::PerformanceProbe {
+        image: args[1].clone(),
+    })
 }
 
 fn unexpected_argument(argument: &str, command: &str) -> String {
@@ -239,20 +289,33 @@ where
         .iter()
         .map(|argument| argument.to_string_lossy().into_owned())
         .collect();
-    let asked_for_help = rest.first().is_some_and(|argument| is_help_flag(argument));
+    let asked_for_help = rest.first().is_some_and(|argument| is_help_token(argument));
 
     match first.as_str() {
         "help" | "--help" | "-h" | "/?" => match rest.first() {
             None => Ok(Invocation::Help(HelpTopic::Overview)),
-            Some(topic) => HelpTopic::from_name(topic).map(Invocation::Help).ok_or_else(|| {
-                format!("`viewr help` has no topic '{topic}'. Try `viewr help` for the command list.")
-            }),
+            Some(topic) if is_help_flag(topic) => Ok(Invocation::Help(HelpTopic::Overview)),
+            Some(topic) => {
+                if rest.iter().skip(1).any(|argument| is_help_flag(argument)) {
+                    return Ok(Invocation::Help(
+                        HelpTopic::from_name(topic).unwrap_or(HelpTopic::Overview),
+                    ));
+                }
+                if let Some(extra) = rest.get(1) {
+                    return Err(unexpected_argument(extra, "viewr help"));
+                }
+                HelpTopic::from_name(topic)
+                    .map(Invocation::Help)
+                    .ok_or_else(|| {
+                        format!("`viewr help` has no topic '{topic}'. Try `viewr help` for the command list.")
+                    })
+            }
         },
         "version" | "--version" | "-V" => {
             // `viewr version` answers help and rejects extras. `--version` and
             // `-V` keep printing the version.
             if first == "version" {
-                if asked_for_help {
+                if asked_for_help || has_help_flag_before_double_dash(&rest) {
                     return Ok(Invocation::Help(HelpTopic::Version));
                 }
                 if let Some(extra) = rest.first() {
@@ -262,7 +325,7 @@ where
             Ok(Invocation::Version)
         }
         "doctor" => {
-            if asked_for_help {
+            if asked_for_help || has_help_flag_before_double_dash(&rest) {
                 return Ok(Invocation::Help(HelpTopic::Doctor));
             }
             if let Some(extra) = rest.first() {
@@ -282,21 +345,16 @@ where
             }
             parse_benchmark(&args[1..])
         }
-        "performance-probe" => {
-            if asked_for_help {
-                return Ok(Invocation::Help(HelpTopic::PerformanceProbe));
-            }
+        "performance-probe" => parse_performance_probe(&args, &rest),
+        "open" => parse_open(&args, &rest),
+        "--" => {
             if args.len() != 2 {
-                return Err(
-                    "usage: viewr performance-probe <path>. Try `viewr performance-probe --help`."
-                        .into(),
-                );
+                return Err("usage: viewr -- <path>. Try `viewr help` for usage.".into());
             }
-            Ok(Invocation::PerformanceProbe {
-                image: args[1].clone(),
+            Ok(Invocation::Gui {
+                image: Some(args[1].clone()),
             })
         }
-        "open" => parse_open(&args, &rest, asked_for_help),
         // Flags that are not paths.
         flag if flag.starts_with('-') => Err(format!(
             "unknown option '{flag}'. Try `viewr help` for usage."
@@ -575,7 +633,7 @@ fn apply_update_offer(
     if !confirm() {
         writeln!(
             stdout,
-            "Install cancelled. The current installation was not changed."
+            "Install canceled. The current installation was not changed."
         )?;
         return Ok(ExitCode::SUCCESS);
     }
@@ -1024,8 +1082,9 @@ fn report_binary_layout<W: Write>(
     report.plain(
         "       Release archives ship bin/viewr and bin/viewr-decode together; keep the pair.",
     )?;
-    report
-        .plain("       Core formats still open. Optional AVIF and HEIC files report an error.")?;
+    report.plain(
+        "       Core formats still open. Optional AVIF, HEIC, DNG, and Sony ARW previews report an error.",
+    )?;
     Ok((true, false))
 }
 
@@ -1767,7 +1826,7 @@ mod tests {
         let output = String::from_utf8(buffer.lock().expect("stdout").clone()).unwrap();
         assert_eq!(code, ExitCode::SUCCESS);
         assert!(!installed);
-        assert!(output.contains("Install cancelled"));
+        assert!(output.contains("Install canceled"));
         assert!(output.contains("was not changed"));
 
         let mut stdout = Vec::new();
@@ -2481,5 +2540,71 @@ mod tests {
         let text = String::from_utf8(stderr).unwrap();
         assert!(!text.contains('\x1b'));
         assert!(text.contains("bad?[31m??line"));
+    }
+
+    #[test]
+    fn cli_parses_help_paths_trailing_help_flags_and_double_dash() {
+        assert_eq!(
+            parse_args_with(["viewr", "open", "help"], &|_| false).unwrap(),
+            Invocation::Gui {
+                image: Some(PathBuf::from("help"))
+            }
+        );
+        assert_eq!(
+            parse_args_with(["viewr", "performance-probe", "help"], &|_| false).unwrap(),
+            Invocation::PerformanceProbe {
+                image: PathBuf::from("help")
+            }
+        );
+        assert_eq!(
+            parse_args_with(["viewr", "performance-probe", "--", "-img.png"], &|_| false).unwrap(),
+            Invocation::PerformanceProbe {
+                image: PathBuf::from("-img.png")
+            }
+        );
+        assert!(
+            parse_args_with(["viewr", "performance-probe", "--bogus"], &|_| false)
+                .unwrap_err()
+                .contains("unknown option '--bogus' for `viewr performance-probe`")
+        );
+        assert_eq!(
+            parse_args_with(["viewr", "--", "-photo.png"], &|_| false).unwrap(),
+            Invocation::Gui {
+                image: Some(PathBuf::from("-photo.png"))
+            }
+        );
+        assert_eq!(
+            parse_args(["viewr", "benchmark", "--verbose", "--help"]).unwrap(),
+            Invocation::Help(HelpTopic::Benchmark)
+        );
+        assert_eq!(
+            parse_args(["viewr", "benchmark", "corpus", "--help"]).unwrap(),
+            Invocation::Help(HelpTopic::Benchmark)
+        );
+        assert_eq!(
+            parse_args(["viewr", "benchmark", "--bogus", "--help"]).unwrap(),
+            Invocation::Help(HelpTopic::Benchmark)
+        );
+        assert_eq!(
+            parse_args(["viewr", "benchmark", "a", "b", "--help"]).unwrap(),
+            Invocation::Help(HelpTopic::Benchmark)
+        );
+        assert_eq!(
+            parse_args(["viewr", "update", "--check", "--help"]).unwrap(),
+            Invocation::Help(HelpTopic::Update)
+        );
+        assert_eq!(
+            parse_args(["viewr", "help", "--help"]).unwrap(),
+            Invocation::Help(HelpTopic::Overview)
+        );
+        assert_eq!(
+            parse_args(["viewr", "help", "doctor", "--help"]).unwrap(),
+            Invocation::Help(HelpTopic::Doctor)
+        );
+        assert!(
+            parse_args(["viewr", "help", "doctor", "extra"])
+                .unwrap_err()
+                .contains("`viewr help` takes no argument 'extra'")
+        );
     }
 }

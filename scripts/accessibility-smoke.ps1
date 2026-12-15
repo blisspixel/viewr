@@ -1568,7 +1568,7 @@ try {
         [System.Windows.Automation.ControlType]::Button
     )
     Activate-Element -Element $cancelCrop
-    $spotHeal = Wait-ForElement -Name "Spot heal (J)" -ControlType (
+    $spotHeal = Wait-ForElement -Name "Spot Heal (J)" -ControlType (
         [System.Windows.Automation.ControlType]::Button
     )
     Activate-Element -Element $spotHeal

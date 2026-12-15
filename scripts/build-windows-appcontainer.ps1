@@ -72,9 +72,19 @@ if (Test-Path -LiteralPath $output) {
 New-Item -ItemType Directory -Path (Join-Path $layout "Assets") -Force | Out-Null
 New-Item -ItemType Directory -Path (Split-Path -Parent $output) -Force | Out-Null
 
+$cargoToml = Get-Content -LiteralPath "Cargo.toml" -Raw
+if ($cargoToml -notmatch '(?m)^version = "(\d+\.\d+\.\d+)"') {
+    throw "Could not read workspace version from Cargo.toml"
+}
+$workspaceVersion = "$($Matches[1]).0"
+
 Copy-Item -LiteralPath (Join-Path $binaryRoot "viewr.exe") -Destination $layout
 Copy-Item -LiteralPath (Join-Path $binaryRoot "viewr-decode.exe") -Destination $layout
-Copy-Item -LiteralPath "packaging\windows\AppxManifest.xml" -Destination $layout
+$manifestPath = Join-Path $layout "AppxManifest.xml"
+Copy-Item -LiteralPath "packaging\windows\AppxManifest.xml" -Destination $manifestPath
+$manifestXml = [xml](Get-Content -LiteralPath $manifestPath -Raw -Encoding utf8)
+$manifestXml.Package.Identity.Version = $workspaceVersion
+$manifestXml.Save($manifestPath)
 
 Add-Type -AssemblyName System.Drawing
 $icon = [System.Drawing.Icon]::new((Resolve-Path -LiteralPath "assets\icon.ico").Path)

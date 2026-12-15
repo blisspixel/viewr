@@ -17,7 +17,10 @@ workflow results, and release assets remain the source of truth:
   secret scanning, and push protection are enabled.
 - [x] GitHub Actions uses read-only default token permissions. Only the final
   tag-only publication job receives `contents: write`, `id-token: write`, and
-  `attestations: write`.
+  `attestations: write`; attestation-verification jobs (`update-from-v074-*`,
+  `quality`, and `verify-published`) request `attestations: read` with
+  `id-token: write`, and `dependabot-records.yml` uses scoped `contents: write`
+  and `checks: write` to refresh generated dependency records on Dependabot PRs.
 - [x] Merged branches are deleted automatically. Dependabot limits each update lane
   to one grouped patch proposal.
 - [x] `main` requires the seven stable CI checks, an up-to-date branch, linear

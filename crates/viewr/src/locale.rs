@@ -3897,7 +3897,7 @@ const MESSAGES: &[Message] = &[
         german: "Collage vollständiger Bilder  0 von {target} Fotos passen in das Speicherlimit von 640 MiB",
     },
     Message {
-        english: "Full-image collage  1 of {target} photos fit the 640 MiB memory limit",
+        english: "Full-image collage  1 of {target} photos fits the 640 MiB memory limit",
         spanish: "Collage de imágenes completas  1 de {target} fotos cabe en el límite de memoria de 640 MiB",
         french: "Mosaïque d’images complètes  1 photo sur {target} tient dans la limite de mémoire de 640 MiB",
         german: "Collage vollständiger Bilder  1 von {target} Fotos passt in das Speicherlimit von 640 MiB",
@@ -3915,7 +3915,7 @@ const MESSAGES: &[Message] = &[
         german: "Collage vollständiger Bilder  0 von {target} Fotos erfüllen die Grenzen für vollständige Anzeige",
     },
     Message {
-        english: "Full-image collage  1 of {target} photos meet full-image display limits",
+        english: "Full-image collage  1 of {target} photos meets full-image display limits",
         spanish: "Collage de imágenes completas  1 de {target} fotos cumple los límites de visualización completa",
         french: "Mosaïque d’images complètes  1 photo sur {target} respecte les limites d’affichage complet",
         german: "Collage vollständiger Bilder  1 von {target} Fotos erfüllt die Grenzen für vollständige Anzeige",
@@ -4047,7 +4047,7 @@ const MESSAGES: &[Message] = &[
         german: "Zwei-Bilder-Vergleich  0 von 2 Fotos passen in das Speicherlimit von 640 MiB",
     },
     Message {
-        english: "Two-up compare  1 of 2 photos fit the 640 MiB memory limit",
+        english: "Two-up compare  1 of 2 photos fits the 640 MiB memory limit",
         spanish: "Comparación en paralelo  1 de 2 fotos cabe en el límite de memoria de 640 MiB",
         french: "Comparaison côte à côte  1 photo sur 2 tient dans la limite de mémoire de 640 MiB",
         german: "Zwei-Bilder-Vergleich  1 von 2 Fotos passt in das Speicherlimit von 640 MiB",
@@ -4065,7 +4065,7 @@ const MESSAGES: &[Message] = &[
         german: "Zwei-Bilder-Vergleich  0 von 2 Fotos erfüllen die Anzeigegrenzen",
     },
     Message {
-        english: "Two-up compare  1 of 2 photos meet display limits",
+        english: "Two-up compare  1 of 2 photos meets display limits",
         spanish: "Comparación en paralelo  1 de 2 fotos cumple los límites de visualización",
         french: "Comparaison côte à côte  1 photo sur 2 respecte les limites d’affichage",
         german: "Zwei-Bilder-Vergleich  1 von 2 Fotos erfüllt die Anzeigegrenzen",

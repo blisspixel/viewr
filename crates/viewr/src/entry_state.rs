@@ -121,8 +121,11 @@ pub(crate) fn parse_clipboard_path(raw: &str) -> ClipboardPathResult {
     if unquoted.is_empty() {
         return ClipboardPathResult::Empty;
     }
-    if let Some(path) = parse_file_url_path(unquoted, cfg!(target_os = "windows")) {
-        return ClipboardPathResult::Path(path);
+    if unquoted.len() >= 7 && unquoted[..7].eq_ignore_ascii_case("file://") {
+        return match parse_file_url_path(unquoted, cfg!(target_os = "windows")) {
+            Some(path) => ClipboardPathResult::Path(path),
+            None => ClipboardPathResult::Empty,
+        };
     }
     ClipboardPathResult::Path(PathBuf::from(unquoted))
 }
@@ -143,7 +146,14 @@ fn parse_file_url_path(unquoted: &str, is_windows: bool) -> Option<PathBuf> {
         rest
     };
     let decoded = if is_windows {
-        if let Some(win_rest) = after_host.strip_prefix('/') {
+        if let Some(unc_rest) = after_host.strip_prefix("//") {
+            let decoded_unc = percent_decode_file_url(unc_rest.trim_start_matches('/'));
+            if decoded_unc.is_empty() {
+                String::new()
+            } else {
+                format!("\\\\{}", decoded_unc.replace('/', "\\"))
+            }
+        } else if let Some(win_rest) = after_host.strip_prefix('/') {
             percent_decode_file_url(win_rest)
         } else {
             let decoded_rest = percent_decode_file_url(after_host);
@@ -160,7 +170,11 @@ fn parse_file_url_path(unquoted: &str, is_windows: bool) -> Option<PathBuf> {
     } else {
         percent_decode_file_url(after_host)
     };
-    Some(PathBuf::from(decoded))
+    if decoded.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(decoded))
+    }
 }
 
 /// Decode `%HH` bytes in a `file://` path. A literal pasted path is not decoded.
@@ -949,6 +963,14 @@ mod tests {
             parse_file_url_path("file://fileserver/photos/My%20Trip/a.jpg", true),
             Some(PathBuf::from("\\\\fileserver\\photos\\My Trip\\a.jpg"))
         );
+        assert_eq!(
+            parse_file_url_path("file:////fileserver/photos/My%20Trip/a.jpg", true),
+            Some(PathBuf::from("\\\\fileserver\\photos\\My Trip\\a.jpg"))
+        );
+        assert_eq!(parse_file_url_path("file://", true), None);
+        assert_eq!(parse_file_url_path("file:///", true), None);
+        assert_eq!(parse_file_url_path("file://", false), None);
+        assert_eq!(parse_clipboard_path("file://"), ClipboardPathResult::Empty);
         assert_eq!(
             parse_file_url_path("file://C:/Users/a.jpg", true),
             Some(PathBuf::from("C:/Users/a.jpg"))

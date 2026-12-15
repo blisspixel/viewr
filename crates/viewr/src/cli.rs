@@ -1163,18 +1163,19 @@ fn benchmark_to(
         None
     };
 
-    writeln!(
-        stdout,
-        "{:<28} {:>10} {:>12} {:>12}",
-        "file", "pixels", "median ms", "MP/s"
-    )
-    .map_err(|e| e.to_string())?;
-    writeln!(stdout, "{}", "-".repeat(64)).map_err(|e| e.to_string())?;
-
     if let Some(entries) = directory_entries {
         let mut decoded = 0usize;
+        let mut header_written = false;
         for path in entries {
-            if bench_one_path(&path, ITERATIONS, stdout, stderr, verbose, color_details)? {
+            if bench_one_path(
+                &path,
+                ITERATIONS,
+                stdout,
+                stderr,
+                verbose,
+                color_details,
+                &mut header_written,
+            )? {
                 decoded += 1;
             }
         }
@@ -1182,6 +1183,7 @@ fn benchmark_to(
             return Err("no supported images in the given directory could be decoded".into());
         }
     } else {
+        write_bench_header(stdout).map_err(|e| e.to_string())?;
         writeln!(
             stdout,
             "benchmark: in-memory corpus (no temp files written)"
@@ -1207,6 +1209,15 @@ fn benchmark_to(
     Ok(())
 }
 
+fn write_bench_header(stdout: &mut impl Write) -> io::Result<()> {
+    writeln!(
+        stdout,
+        "{:<28} {:>10} {:>12} {:>12}",
+        "file", "pixels", "median ms", "MP/s"
+    )?;
+    writeln!(stdout, "{}", "-".repeat(64))
+}
+
 fn bench_one_path(
     path: &Path,
     iterations: u32,
@@ -1214,6 +1225,7 @@ fn bench_one_path(
     stderr: &mut impl Write,
     verbose: bool,
     color_details: bool,
+    header_written: &mut bool,
 ) -> Result<bool, String> {
     let mut times = Vec::with_capacity(iterations as usize);
     let mut pixels = 0u64;
@@ -1230,6 +1242,10 @@ fn bench_one_path(
                 return Ok(false);
             }
         }
+    }
+    if !*header_written {
+        write_bench_header(stdout).map_err(|e| e.to_string())?;
+        *header_written = true;
     }
     print_bench_row(
         &crate::prefetch::privacy_safe_file_name(path),
@@ -2329,6 +2345,11 @@ mod tests {
             )
             .unwrap_err(),
             "no supported images in the given directory could be decoded"
+        );
+        assert!(
+            bad_out.is_empty(),
+            "all-bad directory must not emit a table header to stdout: {}",
+            String::from_utf8_lossy(&bad_out)
         );
         assert!(
             String::from_utf8_lossy(&bad_err).contains("skip broken.png"),

@@ -3368,10 +3368,7 @@ impl App {
     }
 
     fn sequence_presentation_suspended(&self) -> bool {
-        self.transform.is_cropping
-            || self.heal.active
-            || self.mosaic.is_active()
-            || self.compare.is_active()
+        self.sequence_edit_blocked() || self.mosaic.is_active() || self.compare.is_active()
     }
 
     fn advance_animation(&mut self, now: Instant) {
@@ -5363,7 +5360,12 @@ impl App {
             self.session.selected_path = Some(path.clone());
             if self.session.presented_path.as_deref() == Some(path.as_path()) {
                 self.session.clear_load_error();
-                self.start_auxiliary_load(&path);
+                if !self.unsaved_crop
+                    && !self.heal.history.can_undo()
+                    && !self.heal.history.can_redo()
+                {
+                    self.start_auxiliary_load(&path);
+                }
             } else {
                 self.transform = Transform::default();
                 self.spawn_image_load_with_cached(path.clone(), cached_target, false, false);
@@ -9333,8 +9335,15 @@ impl App {
         if self.copy_job.is_some() {
             return;
         }
+        if self.crop_recovery_unsettled {
+            self.show_status_toast(
+                self.language
+                    .localize(tr!("Wait for the edit to finish before copying.")),
+            );
+            return;
+        }
         let Some(path) = self.compare.focused_uploaded_path().map(Path::to_owned) else {
-            self.show_status_toast(self.language.localize(tr!("Open an image before copying.")));
+            self.show_status_toast(self.language.localize(tr!("Could not copy this image.")));
             return;
         };
         let is_presented = self.session.presented_path.as_deref() == Some(path.as_path());
@@ -11242,12 +11251,18 @@ impl ApplicationHandler<UserEvent> for App {
                         {
                             self.last_click = None;
                         }
-                        let image_size = self.renderer.as_ref().and_then(|renderer| {
+                        let source_size = self.renderer.as_ref().and_then(|renderer| {
                             renderer
                                 .mosaic_image_size(side.slot())
-                                .or_else(|| renderer.mosaic_image_size(side.other().slot()))
+                                .map(|size| (side.slot(), size))
+                                .or_else(|| {
+                                    renderer
+                                        .mosaic_image_size(side.other().slot())
+                                        .map(|size| (side.other().slot(), size))
+                                })
                         });
-                        if let Some(image_size) = image_size {
+                        if let Some((source_slot, raw_size)) = source_size {
+                            let image_size = self.compare_slot_display_size(source_slot, raw_size);
                             self.compare.camera.pan_by_physical_delta(
                                 dx as f32,
                                 dy as f32,
@@ -11509,7 +11524,9 @@ impl ApplicationHandler<UserEvent> for App {
                         Key::Named(NamedKey::Tab) if compare_tab_switches_pane(self.modifiers) => {
                             self.toggle_compare_focus();
                         }
-                        Key::Named(NamedKey::Enter) => self.open_focused_compare_photo(),
+                        Key::Named(NamedKey::Enter | NamedKey::ArrowDown) => {
+                            self.open_focused_compare_photo();
+                        }
                         Key::Named(NamedKey::ArrowRight | NamedKey::PageDown) => {
                             self.step_compare_focused(1);
                         }

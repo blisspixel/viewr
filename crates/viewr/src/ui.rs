@@ -827,58 +827,15 @@ pub(crate) fn settle_accessibility_focus(update: &mut egui::accesskit::TreeUpdat
     }
 }
 
-const MOSAIC_FOCUS_STATE: &str = "viewr_mosaic_focus_state";
-const COMPARE_FOCUS_STATE: &str = "viewr_compare_focus_state";
 const FILE_ASSOC_COPIED_STATE: &str = "viewr_file_assoc_copied_state";
 
 fn sync_overlay_focus(ctx: &egui::Context, frame: &UiFrameOwned) {
-    if frame.mosaic.is_none() {
-        let id = egui::Id::unique(MOSAIC_FOCUS_STATE);
-        ctx.data_mut(|data| {
-            data.remove::<usize>(id);
-        });
-    }
-    if frame.compare.is_none() {
-        let id = egui::Id::unique(COMPARE_FOCUS_STATE);
-        ctx.data_mut(|data| {
-            data.remove::<(usize, usize)>(id);
-        });
-    }
     if !frame.show_file_associations {
         let id = egui::Id::unique(FILE_ASSOC_COPIED_STATE);
         ctx.data_mut(|data| {
             data.remove::<bool>(id);
         });
     }
-}
-
-fn should_claim_mosaic_focus(ctx: &egui::Context, catalog_index: usize) -> bool {
-    if egui::Popup::is_any_open(ctx) {
-        return false;
-    }
-    let id = egui::Id::unique(MOSAIC_FOCUS_STATE);
-    ctx.data_mut(|data| {
-        if data.get_temp::<usize>(id) == Some(catalog_index) {
-            return false;
-        }
-        data.insert_temp(id, catalog_index);
-        true
-    })
-}
-
-fn should_claim_compare_focus(ctx: &egui::Context, slot: usize, catalog_index: usize) -> bool {
-    if egui::Popup::is_any_open(ctx) {
-        return false;
-    }
-    let id = egui::Id::unique(COMPARE_FOCUS_STATE);
-    let target = (slot, catalog_index);
-    ctx.data_mut(|data| {
-        if data.get_temp::<(usize, usize)>(id) == Some(target) {
-            return false;
-        }
-        data.insert_temp(id, target);
-        true
-    })
 }
 
 fn add_shortcut_button(
@@ -1130,12 +1087,13 @@ fn render_mosaic_overlay(
                     .into_string();
                 response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label.clone()));
                 mark_as_list_item(&response, cell.selected);
-                // Move keyboard focus when Collage opens or selection changes,
-                // without reclaiming focus once a keyboard user navigates to
-                // menus or other controls.
+                // Keep keyboard and AccessKit focus coupled to the active
+                // collage selection whenever no modal or popup owns focus, so
+                // screen readers always announce the photo that Delete/Enter
+                // acts on.
                 if ui.is_enabled()
+                    && !egui::Popup::is_any_open(ui.ctx())
                     && cell.selected
-                    && should_claim_mosaic_focus(ui.ctx(), cell.catalog_index)
                     && !response.has_focus()
                 {
                     response.request_focus();
@@ -1228,7 +1186,7 @@ fn mosaic_status_template(state: MosaicLoadState, ready: usize) -> (&'static str
             false,
         ),
         (MosaicLoadState::MemoryLimited, 1) => (
-            tr!("Full-image collage  1 of {target} photos fit the 640 MiB memory limit"),
+            tr!("Full-image collage  1 of {target} photos fits the 640 MiB memory limit"),
             false,
         ),
         (MosaicLoadState::MemoryLimited, _) => (
@@ -1240,7 +1198,7 @@ fn mosaic_status_template(state: MosaicLoadState, ready: usize) -> (&'static str
             false,
         ),
         (MosaicLoadState::DisplayLimited, 1) => (
-            tr!("Full-image collage  1 of {target} photos meet full-image display limits"),
+            tr!("Full-image collage  1 of {target} photos meets full-image display limits"),
             false,
         ),
         (MosaicLoadState::DisplayLimited, _) => (
@@ -1322,8 +1280,8 @@ fn render_compare_overlay(
                 }
                 mark_as_list_item(&response, pane.selected);
                 if ui.is_enabled()
+                    && !egui::Popup::is_any_open(ui.ctx())
                     && pane.selected
-                    && should_claim_compare_focus(ui.ctx(), pane.side.slot(), pane.catalog_index)
                     && !response.has_focus()
                 {
                     response.request_focus();
@@ -1565,7 +1523,7 @@ fn compare_status(language: Language, compare: &CompareUiState) -> (String, Stri
             .to_owned(),
         (crate::compare::CompareLoadState::MemoryLimited, 1) => language
             .text(tr!(
-                "Two-up compare  1 of 2 photos fit the 640 MiB memory limit"
+                "Two-up compare  1 of 2 photos fits the 640 MiB memory limit"
             ))
             .to_owned(),
         (crate::compare::CompareLoadState::MemoryLimited, _) => language
@@ -1578,7 +1536,7 @@ fn compare_status(language: Language, compare: &CompareUiState) -> (String, Stri
             .text(tr!("Two-up compare  0 of 2 photos meet display limits"))
             .to_owned(),
         (crate::compare::CompareLoadState::DisplayLimited, 1) => language
-            .text(tr!("Two-up compare  1 of 2 photos meet display limits"))
+            .text(tr!("Two-up compare  1 of 2 photos meets display limits"))
             .to_owned(),
         (crate::compare::CompareLoadState::DisplayLimited, _) => language
             .fill(
@@ -14567,9 +14525,10 @@ mod tests {
     }
 
     #[test]
-    fn collage_and_compare_focus_moves_on_selection_change_without_trapping_focus() {
-        // Collage: focuses selected cell on entry, follows selection changes,
-        // and does not steal focus back once focus moves elsewhere.
+    fn collage_focus_stays_synced_to_selection_and_respects_modals() {
+        // Collage keeps AccessKit/keyboard focus synchronized with the active
+        // selection (preventing destructive Delete split-brain) while yielding
+        // focus cleanly whenever a modal opens.
         let context = egui::Context::default();
         context.enable_accesskit();
         let mut frame = accessibility_test_frame();
@@ -14602,32 +14561,37 @@ mod tests {
         let cell2_id = egui::Id::unique(("full_image_mosaic", 2_usize));
         assert_eq!(context.memory(egui::Memory::focused), Some(cell1_id));
 
-        // Simulate user moving focus away (e.g. Shift+Tab / menu focus).
+        // If stray Tab focus lands on an unselected cell, Collage restores focus
+        // to the active selection so Delete/Enter and screen readers always agree.
         context.memory_mut(|m| m.request_focus(cell2_id));
         let _ = run_frame(&context, accessibility_input(), |ui| {
             let _ = render(ui, &frame);
         });
         assert_eq!(
             context.memory(egui::Memory::focused),
-            Some(cell2_id),
-            "Collage must not trap focus by reclaiming it when selection did not change"
+            Some(cell1_id),
+            "Collage must keep keyboard focus synchronized with the selected photo"
         );
 
-        // Moving selection to cell 2 then back to cell 1 updates focus cleanly.
-        frame.mosaic.as_mut().unwrap().cells[0].selected = false;
-        frame.mosaic.as_mut().unwrap().cells[1].selected = true;
+        // Opening a modal yields focus to the modal and restores Collage focus on close.
+        frame.show_keyboard_shortcuts = true;
         let _ = run_frame(&context, accessibility_input(), |ui| {
             let _ = render(ui, &frame);
         });
-        assert_eq!(context.memory(egui::Memory::focused), Some(cell2_id));
-        frame.mosaic.as_mut().unwrap().cells[0].selected = true;
-        frame.mosaic.as_mut().unwrap().cells[1].selected = false;
+        assert_ne!(
+            context.memory(egui::Memory::focused),
+            Some(cell1_id),
+            "Collage must not steal focus from an open modal"
+        );
+        frame.show_keyboard_shortcuts = false;
         let _ = run_frame(&context, accessibility_input(), |ui| {
             let _ = render(ui, &frame);
         });
         assert_eq!(context.memory(egui::Memory::focused), Some(cell1_id));
+    }
 
-        // Two-up compare: same non-trapping focus behavior.
+    #[test]
+    fn compare_focus_stays_synced_to_selection_and_respects_modals() {
         let compare_ctx = egui::Context::default();
         compare_ctx.enable_accesskit();
         let mut compare_frame = accessibility_test_frame();
@@ -14674,9 +14638,24 @@ mod tests {
         });
         assert_eq!(
             compare_ctx.memory(egui::Memory::focused),
-            Some(right_id),
-            "Compare must not steal focus back when selection did not change"
+            Some(left_id),
+            "Compare must keep keyboard focus synchronized with the selected pane"
         );
+
+        compare_frame.show_keyboard_shortcuts = true;
+        let _ = run_frame(&compare_ctx, accessibility_input(), |ui| {
+            let _ = render(ui, &compare_frame);
+        });
+        assert_ne!(
+            compare_ctx.memory(egui::Memory::focused),
+            Some(left_id),
+            "Compare must not steal focus from an open modal"
+        );
+        compare_frame.show_keyboard_shortcuts = false;
+        let _ = run_frame(&compare_ctx, accessibility_input(), |ui| {
+            let _ = render(ui, &compare_frame);
+        });
+        assert_eq!(compare_ctx.memory(egui::Memory::focused), Some(left_id));
     }
 
     #[test]

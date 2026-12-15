@@ -342,14 +342,11 @@ pub(crate) fn mosaic_key_reaches_app(key: &Key) -> bool {
         )
 }
 
-/// Plain Tab switches the focused compare side; Shift+Tab leaves compare focus
-/// for chrome controls so keyboard navigation is never trapped.
+/// Tab and Shift+Tab switch the focused compare side without letting unmodified
+/// Tab focus diverge from active selection inside the full-window overlay.
 #[must_use]
 pub(crate) fn compare_tab_switches_pane(modifiers: ModifiersState) -> bool {
-    !modifiers.shift_key()
-        && !modifiers.control_key()
-        && !modifiers.alt_key()
-        && !modifiers.super_key()
+    !modifiers.control_key() && !modifiers.alt_key() && !modifiers.super_key()
 }
 
 /// Keys two-up compare must receive even when a pane holds AccessKit focus.
@@ -360,6 +357,7 @@ pub(crate) fn compare_key_reaches_app(key: &Key) -> bool {
         Key::Named(
             NamedKey::Tab
                 | NamedKey::Enter
+                | NamedKey::ArrowDown
                 | NamedKey::ArrowLeft
                 | NamedKey::ArrowRight
                 | NamedKey::PageUp
@@ -711,13 +709,14 @@ mod tests {
         assert!(compare_key_reaches_app(&Key::Named(NamedKey::PageDown)));
         assert!(compare_key_reaches_app(&Key::Character("1".into())));
         assert!(compare_key_reaches_app(&Key::Character("+".into())));
+        assert!(compare_key_reaches_app(&Key::Named(NamedKey::ArrowDown)));
         assert!(compare_key_reaches_app(&Key::Character("C".into())));
         assert!(compare_key_reaches_app(&Key::Character("G".into())));
         assert!(compare_key_reaches_app(&Key::Character("j".into())));
         assert!(compare_key_reaches_app(&Key::Character("r".into())));
         assert!(!compare_key_reaches_app(&Key::Character("b".into())));
         assert!(compare_tab_switches_pane(ModifiersState::empty()));
-        assert!(!compare_tab_switches_pane(ModifiersState::SHIFT));
+        assert!(compare_tab_switches_pane(ModifiersState::SHIFT));
         assert!(!compare_tab_switches_pane(ModifiersState::CONTROL));
         assert!(!compare_tab_switches_pane(ModifiersState::ALT));
     }

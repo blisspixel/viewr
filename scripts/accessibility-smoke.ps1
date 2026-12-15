@@ -2141,6 +2141,19 @@ try {
         -Name "Right compare pane, cull-b.jpg, photo 1 of 2" `
         -Selected $false `
         -ControlType ([System.Windows.Automation.ControlType]::ListItem) | Out-Null
+    $compareSwappedStatus = Wait-ForElement -Name "Two-up compare" -Prefix -ControlType (
+        [System.Windows.Automation.ControlType]::Text
+    )
+    $swappedDeadline = [DateTime]::UtcNow.AddSeconds(10)
+    while ($compareSwappedStatus.Current.Name -notlike "*Pixel-aligned*") {
+        if ([DateTime]::UtcNow -ge $swappedDeadline) {
+            throw "Swapped compare pane did not finish loading: '$($compareSwappedStatus.Current.Name)'"
+        }
+        Start-Sleep -Milliseconds 50
+        $compareSwappedStatus = Wait-ForElement -Name "Two-up compare" -Prefix -ControlType (
+            [System.Windows.Automation.ControlType]::Text
+        )
+    }
     Send-ApplicationKey -VirtualKey 0x33
     Wait-ForElementAbsent -Name "Two-up compare" -Prefix | Out-Null
     Wait-ForElement -Name "cull-b.jpg" -ControlType (

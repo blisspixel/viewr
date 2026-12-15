@@ -991,6 +991,8 @@ impl ChromeViewModel {
             enabled,
             selected: selected
                 && self.input.dock.has_image
+                && !self.input.is_opening
+                && !self.input.load_failed
                 && self.input.rating_capability
                     != crate::ratings::RatingWriteCapability::ReadOnlyFormat,
         })
@@ -2300,6 +2302,12 @@ mod tests {
         input.load_failed = true;
         let failed = ChromeViewModel::new(input);
         assert!(failed.rating_strip_label().is_none());
+        assert!(
+            failed
+                .rating_choices()
+                .iter()
+                .all(|choice| !choice.selected)
+        );
         assert_eq!(failed.rating_menu_label(), "Rating: Image unavailable");
         assert_eq!(
             failed.rating_unavailable_text(),
@@ -2310,6 +2318,12 @@ mod tests {
         input.is_opening = true;
         let opening = ChromeViewModel::new(input);
         assert!(opening.rating_strip_label().is_none());
+        assert!(
+            opening
+                .rating_choices()
+                .iter()
+                .all(|choice| !choice.selected)
+        );
         assert_eq!(opening.rating_menu_label(), "Rating: Loading image");
         assert_eq!(
             opening.rating_unavailable_text(),

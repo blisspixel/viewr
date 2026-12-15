@@ -512,7 +512,7 @@ struct CompareView {
     camera: crate::compare::CompareCamera,
     uploaded_paths: [Option<PathBuf>; 2],
     pane_observations: [Option<(PathBuf, crate::ratings::RatingObservation)>; 2],
-    observe_job: Option<OneShotJob<PathBuf, crate::ratings::RatingObservation>>,
+    observe_jobs: [Option<OneShotJob<PathBuf, crate::ratings::RatingObservation>>; 2],
     pending_rating: Option<(PathBuf, RatingAssignment)>,
     coherence_job: Option<OneShotJob<(), Vec<PathBuf>>>,
     unavailable_paths: HashSet<PathBuf>,
@@ -524,6 +524,12 @@ struct CompareView {
 impl CompareView {
     fn is_active(&self) -> bool {
         self.pair.is_some()
+    }
+
+    fn slot_for_path(&self, path: &Path) -> Option<usize> {
+        self.pane_paths
+            .iter()
+            .position(|candidate| candidate.as_deref() == Some(path))
     }
 
     fn focused_uploaded_path(&self) -> Option<&Path> {
@@ -1750,11 +1756,24 @@ impl App {
     fn set_folder_sort(&mut self, sort: crate::fs::FolderSort) {
         if self.folder_sort != sort {
             self.folder_sort = sort;
-            if let Some(playlist) = self.playlist.as_mut() {
-                playlist.sort(sort);
+            if self.playlist.is_some() {
+                let was_overview = self.compare.is_active() || self.mosaic.is_active();
+                let cached_selected = was_overview
+                    .then(|| self.session.selected_path.clone())
+                    .flatten()
+                    .and_then(|path| {
+                        self.take_prefetched_image(&path)
+                            .map(|loaded| (path, loaded))
+                    });
+                if let Some(playlist) = self.playlist.as_mut() {
+                    playlist.sort(sort);
+                }
                 self.reset_prefetch_for_playlist_change();
                 self.thumbnail_schedule.reset();
                 self.thumb_textures.clear();
+                if was_overview {
+                    self.ensure_selected_loaded_after_overview_exit(cached_selected);
+                }
                 self.kick_prefetch();
             }
         }
@@ -2106,9 +2125,10 @@ impl App {
         {
             return;
         }
-        if self
-            .compare
-            .observe_job
+        let Some(slot) = self.compare.slot_for_path(path) else {
+            return;
+        };
+        if self.compare.observe_jobs[slot]
             .as_ref()
             .is_some_and(|job| job.context().as_path() == path)
         {
@@ -2120,17 +2140,18 @@ impl App {
         else {
             return;
         };
-        self.start_compare_pane_observation(path.to_path_buf(), source);
+        self.start_compare_pane_observation(slot, path, source);
     }
 
     fn start_compare_pane_observation(
         &mut self,
-        path: PathBuf,
+        slot: usize,
+        path: &Path,
         source: Arc<crate::fs::ImageSource>,
     ) {
         let event_proxy = self.event_proxy.clone();
-        let job_path = path.clone();
-        let (completion, job) = OneShotJob::new(path, move || {
+        let job_path = path.to_path_buf();
+        let (completion, job) = OneShotJob::new(path.to_path_buf(), move || {
             let _ = event_proxy.send_event(UserEvent::Wake);
         });
         let spawned = std::thread::Builder::new()
@@ -2140,26 +2161,48 @@ impl App {
                 completion.complete(observation);
             });
         if spawned.is_ok() {
-            self.compare.observe_job = Some(job);
-        } else if self.compare.pending_rating.take().is_some() {
+            self.compare.observe_jobs[slot] = Some(job);
+        } else if self
+            .compare
+            .pending_rating
+            .as_ref()
+            .is_some_and(|(pending_path, _)| pending_path.as_path() == path)
+        {
+            self.compare.pending_rating = None;
             self.show_status_toast(self.language.localize(tr!(
                 "The rating could not be read. Close and reopen viewr before changing this file."
             )));
         }
     }
 
+    fn has_blocking_modal_for_rating(&self) -> bool {
+        self.pending_save.is_some()
+            || self.pending_rating_write.is_some()
+            || self.show_about
+            || self.show_update
+            || self.show_preferences
+            || self.show_file_associations
+            || self.show_keyboard_shortcuts
+    }
+
     fn poll_compare_jobs(&mut self) {
-        if let Some(job) = self.compare.observe_job.as_ref() {
-            match job.poll() {
+        for slot in 0..2 {
+            let Some(polled) = self.compare.observe_jobs[slot]
+                .as_ref()
+                .map(OneShotJob::poll)
+            else {
+                continue;
+            };
+            match polled {
                 JobPoll::Pending => {}
                 JobPoll::Ready(observation) => {
-                    let path = self
-                        .compare
-                        .observe_job
+                    let path = self.compare.observe_jobs[slot]
                         .take()
                         .expect("compare observe job exists")
                         .into_context();
-                    if self.compare.is_active() {
+                    if self.compare.is_active()
+                        && self.compare.pane_paths[slot].as_deref() == Some(path.as_path())
+                    {
                         self.compare.set_cached_observation(&path, observation);
                         if let Some(playlist) = self.playlist.as_mut()
                             && playlist.rating_for_path(&path) == RatingState::Loading
@@ -2177,18 +2220,37 @@ impl App {
                                 .pending_rating
                                 .take()
                                 .expect("pending compare rating exists");
-                            self.apply_rating_assignment_with_observation(
-                                pending_path,
-                                assignment,
-                                observation.state,
-                                observation.capability,
-                            );
+                            let still_valid = self.compare.focused_uploaded_path()
+                                == Some(pending_path.as_path())
+                                && self.session.selected_path.as_deref()
+                                    == Some(pending_path.as_path())
+                                && !self.has_blocking_modal_for_rating()
+                                && rating_recovery_blocker(self.rating_recovery_unsettled)
+                                    .is_none()
+                                && !self.block_action_while_busy(BlockedAction::ChangeRating);
+                            if still_valid {
+                                self.apply_rating_assignment_with_observation(
+                                    pending_path,
+                                    assignment,
+                                    observation.state,
+                                    observation.capability,
+                                );
+                            }
                         }
                     }
                 }
                 JobPoll::Disconnected => {
-                    self.compare.observe_job = None;
-                    if self.compare.pending_rating.take().is_some() {
+                    let path = self.compare.observe_jobs[slot]
+                        .take()
+                        .expect("compare observe job exists")
+                        .into_context();
+                    if self
+                        .compare
+                        .pending_rating
+                        .as_ref()
+                        .is_some_and(|(pending_path, _)| pending_path == &path)
+                    {
+                        self.compare.pending_rating = None;
                         self.show_status_toast(self.language.localize(tr!(
                             "The rating could not be read. Close and reopen viewr before changing this file."
                         )));
@@ -2196,6 +2258,10 @@ impl App {
                 }
             }
         }
+        self.poll_compare_coherence_job();
+    }
+
+    fn poll_compare_coherence_job(&mut self) {
         if let Some(job) = self.compare.coherence_job.as_ref() {
             match job.poll() {
                 JobPoll::Pending => {}
@@ -2213,7 +2279,16 @@ impl App {
                                 self.remove_prefetched_image(&stale_path);
                                 self.prefetch_schedule.allow(&stale_path);
                                 self.compare.uploaded_paths[slot] = None;
+                                self.compare.observe_jobs[slot] = None;
                                 self.compare.clear_cached_observation(&stale_path);
+                                if self
+                                    .compare
+                                    .pending_rating
+                                    .as_ref()
+                                    .is_some_and(|(pending_path, _)| pending_path == &stale_path)
+                                {
+                                    self.compare.pending_rating = None;
+                                }
                                 self.compare.unavailable_paths.remove(&stale_path);
                                 invalidated = true;
                             }
@@ -2486,18 +2561,6 @@ impl App {
                 ScanPurpose::SelectedFile { .. },
                 Ok(entries),
             ) => {
-                let entries = self.filter_committed_scan_entries(entries);
-                if entries.is_empty() {
-                    self.reset_prefetch_for_playlist_change();
-                    self.thumbnail_schedule.reset();
-                    self.thumb_textures.clear();
-                    self.playlist = None;
-                    self.playlist_scope = None;
-                    self.cancel_pending_image_load();
-                    self.session.selected_path = None;
-                    self.invalidate_displayed_image();
-                    return true;
-                }
                 let index = crate::playlist::initial_folder_index(
                     entries.iter().map(crate::fs::ScannedImage::path),
                 );
@@ -3364,8 +3427,9 @@ impl App {
             } else if let Some(observation) = self.compare.cached_observation(&path) {
                 (path, observation.state, observation.capability)
             } else {
+                let _ = source;
                 self.compare.pending_rating = Some((path.clone(), assignment));
-                self.start_compare_pane_observation(path, source);
+                self.ensure_compare_pane_observation(&path);
                 return;
             }
         } else {
@@ -3639,22 +3703,44 @@ impl App {
         match rating_discovery_transition(filter, worker_active, has_loading_ratings) {
             RatingDiscoveryTransition::Apply => {}
             RatingDiscoveryTransition::Start => {
+                let was_overview = self.compare.is_active() || self.mosaic.is_active();
+                let cached_selected = was_overview
+                    .then(|| self.session.selected_path.clone())
+                    .flatten()
+                    .and_then(|path| {
+                        self.take_prefetched_image(&path)
+                            .map(|loaded| (path, loaded))
+                    });
                 if self.compare.is_active() {
                     self.clear_two_up_compare();
                 }
                 if self.mosaic.is_active() {
                     self.clear_full_image_mosaic();
+                }
+                if was_overview {
+                    self.ensure_selected_loaded_after_overview_exit(cached_selected);
                 }
                 self.start_rating_discovery();
                 self.request_redraw();
                 return;
             }
             RatingDiscoveryTransition::KeepRunning => {
+                let was_overview = self.compare.is_active() || self.mosaic.is_active();
+                let cached_selected = was_overview
+                    .then(|| self.session.selected_path.clone())
+                    .flatten()
+                    .and_then(|path| {
+                        self.take_prefetched_image(&path)
+                            .map(|loaded| (path, loaded))
+                    });
                 if self.compare.is_active() {
                     self.clear_two_up_compare();
                 }
                 if self.mosaic.is_active() {
                     self.clear_full_image_mosaic();
+                }
+                if was_overview {
+                    self.ensure_selected_loaded_after_overview_exit(cached_selected);
                 }
                 self.request_redraw();
                 return;
@@ -3807,6 +3893,26 @@ impl App {
         }
     }
 
+    fn ensure_selected_loaded_after_overview_exit(
+        &mut self,
+        cached_selected: Option<(PathBuf, LoadedImage)>,
+    ) {
+        if self.session.is_loading() {
+            return;
+        }
+        let Some(path) = self.session.selected_path.clone() else {
+            return;
+        };
+        if self.session.presented_path.as_deref() == Some(path.as_path()) {
+            self.session.clear_load_error();
+            return;
+        }
+        let cached = cached_selected
+            .and_then(|(cached_path, loaded)| (cached_path == path).then_some(loaded));
+        self.transform = Transform::default();
+        self.spawn_image_load_with_cached(path, cached, false, false);
+    }
+
     fn apply_filter_selection(&mut self, selection: FilterSelection) {
         if filter_selection_changes_source(selection, self.current_image.is_some()) {
             self.cancel_save_overwrite_for_source_change();
@@ -3814,7 +3920,14 @@ impl App {
         }
         match selection {
             FilterSelection::Stay => {
-                if self.current_image.is_none()
+                let in_overview = self.compare.is_active() || self.mosaic.is_active();
+                let needs_selected_load = self.current_image.is_none()
+                    || (!in_overview
+                        && !self.session.is_loading()
+                        && self.session.selected_path.is_some()
+                        && self.session.presented_path.as_deref()
+                            != self.session.selected_path.as_deref());
+                if needs_selected_load
                     && let Some(path) = self
                         .playlist
                         .as_ref()
@@ -3896,8 +4009,24 @@ impl App {
             return;
         }
         let Some(path) = self.current_loaded_path().map(Path::to_owned) else {
-            if self.session.selected_path.is_some() {
-                self.retry_current_image_load();
+            if !self.compare.is_active()
+                && !self.mosaic.is_active()
+                && self.session.load_error.is_some()
+                && let Some(selected) = self.session.selected_path.clone()
+            {
+                if self.session.selected_missing {
+                    self.retry_current_image_load();
+                } else {
+                    if let Some(message) =
+                        preview_retry_blocker(self.language, self.preview_load_retry_blocked)
+                    {
+                        self.show_toast(Localized::from_translated_seam(message));
+                        return;
+                    }
+                    self.remove_prefetched_image(&selected);
+                    self.spawn_refreshed_image_load(selected);
+                    self.request_redraw();
+                }
             }
             return;
         };
@@ -4097,9 +4226,6 @@ impl App {
             return;
         }
         let Some(path) = self.current_loaded_path().map(Path::to_owned) else {
-            if self.session.selected_path.is_some() {
-                self.retry_current_image_load();
-            }
             return;
         };
         let Some(source) = self.current_source.clone() else {
@@ -4249,9 +4375,6 @@ impl App {
 
     fn reload_current_from_disk_quietly(&mut self) {
         let Some(path) = self.current_loaded_path().map(Path::to_owned) else {
-            if self.session.selected_path.is_some() {
-                self.retry_current_image_load();
-            }
             return;
         };
         self.remove_prefetched_image(&path);
@@ -4841,7 +4964,7 @@ impl App {
             camera,
             uploaded_paths: [None, None],
             pane_observations: preserved_observations,
-            observe_job: None,
+            observe_jobs: [None, None],
             pending_rating: None,
             coherence_job: None,
             unavailable_paths: HashSet::new(),
@@ -4879,9 +5002,6 @@ impl App {
                         previous_page.page_size,
                     )
                 {
-                    if let (Some(path), Some(loaded)) = (selected, cached_selected) {
-                        let _ = self.insert_prefetched_image(path, loaded);
-                    }
                     self.install_mosaic_page(page);
                     return;
                 }
@@ -4997,7 +5117,6 @@ impl App {
             &pair.return_to,
             exit_target,
             target_path.as_ref(),
-            cached_target.as_ref(),
         );
         if !returned_to_collage {
             self.present_single_photo_after_compare_shortfall(
@@ -5008,7 +5127,11 @@ impl App {
             );
             self.kick_prefetch();
         }
-        let announcement = self.compare_shortfall_announcement(settled_rating, returned_to_collage);
+        let announcement = self.compare_shortfall_announcement(
+            settled_rating,
+            returned_to_collage,
+            exit_target.is_some(),
+        );
         self.show_image_status_toast(announcement);
     }
 
@@ -5017,7 +5140,6 @@ impl App {
         return_to: &crate::compare::CompareReturn,
         exit_target: Option<usize>,
         target_path: Option<&PathBuf>,
-        cached_target: Option<&LoadedImage>,
     ) -> bool {
         let (crate::compare::CompareReturn::Collage(previous_page), Some(target_index)) =
             (return_to, exit_target)
@@ -5033,14 +5155,11 @@ impl App {
         }) else {
             return false;
         };
-        if let (Some(path), Some(loaded)) = (target_path, cached_target) {
-            let _ = self.insert_prefetched_image(
-                path.clone(),
-                LoadedImage {
-                    image: Arc::clone(&loaded.image),
-                    source: Arc::clone(&loaded.source),
-                },
-            );
+        if let Some(playlist) = self.playlist.as_mut() {
+            playlist.select(target_index);
+        }
+        if let Some(path) = target_path {
+            self.session.selected_path = Some(path.clone());
         }
         self.install_mosaic_page(page);
         true
@@ -5082,10 +5201,11 @@ impl App {
         &self,
         settled_rating: Option<(&Path, RatingAssignment)>,
         returned_to_collage: bool,
+        has_single_target: bool,
     ) -> Localized {
         if let Some((rated_path, assignment)) = settled_rating {
             let name = prefetch::privacy_safe_file_name(rated_path);
-            if returned_to_collage {
+            if returned_to_collage || !has_single_target || name.is_empty() {
                 self.settled_rating_message(assignment, &name)
             } else {
                 match assignment {
@@ -5213,7 +5333,9 @@ impl App {
             .filter_map(|(slot, index)| {
                 let path = playlist.files.get(index)?.clone();
                 let is_current = self.session.presented_path.as_deref() == Some(path.as_path());
-                let image = if is_current {
+                let image = if self.compare.unavailable_paths.contains(&path) {
+                    None
+                } else if is_current {
                     self.current_image.clone()
                 } else {
                     self.prefetch.get_shared(&path)
@@ -5598,7 +5720,9 @@ impl App {
             .filter_map(|index| {
                 let path = playlist.files.get(*index)?.clone();
                 let is_current = self.session.presented_path.as_deref() == Some(path.as_path());
-                let image = if is_current {
+                let image = if self.mosaic.unavailable_paths.contains(&path) {
+                    None
+                } else if is_current {
                     self.current_image.clone()
                 } else {
                     self.prefetch.get_shared(&path)
@@ -8714,6 +8838,7 @@ impl App {
     }
 
     fn cancel_rating_disclosure_for_source_change(&mut self) {
+        self.compare.pending_rating = None;
         if cancel_pending_rating_for_source_change(&mut self.pending_rating_write) {
             self.show_status_toast(self.language.localize(tr!(
                 "Pending rating change canceled because the active image was reopened or changed."

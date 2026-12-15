@@ -976,7 +976,7 @@ fn render_background(
 
     if rating_filter_is_empty(frame) {
         render_filtered_empty_state(ui, actions, frame);
-        if frame.dock.immersive
+        if should_render_canvas_toast(frame)
             && let Some(toast) = &frame.toast
         {
             render_toast(ui, toast, frame);
@@ -990,7 +990,7 @@ fn render_background(
         } else {
             render_empty_state(ui, actions, frame, chrome);
         }
-        if frame.dock.immersive
+        if should_render_canvas_toast(frame)
             && let Some(toast) = &frame.toast
         {
             render_toast(ui, toast, frame);
@@ -1170,12 +1170,12 @@ fn render_compare_overlay(
     let list_response = ui.scope_builder(
         egui::UiBuilder::new().id_salt("two_up_compare_list"),
         |ui| {
-            let painter = ui.painter();
             for pane in &compare.panes {
                 let rect = egui::Rect::from_min_max(
                     egui::pos2(pane.rect[0], pane.rect[1]),
                     egui::pos2(pane.rect[2], pane.rect[3]),
                 );
+                ui.expand_to_include_rect(rect);
                 // Key the accessible node by both slot and catalog index so replacing
                 // the photo in a slot (stepping or rating out of a filter) mints a
                 // fresh AccessKit NodeId and fires a focus-change announcement.
@@ -1213,6 +1213,7 @@ fn render_compare_overlay(
                 } else {
                     egui::Stroke::new(1.0, colors.border)
                 };
+                let painter = ui.painter();
                 if pane.selected && is_console {
                     painter.rect_stroke(
                         rect,
@@ -1996,7 +1997,10 @@ fn should_render_canvas_toast(frame: &UiFrameOwned) -> bool {
     }
     let open_failure_renders_toast = frame.dock.has_image
         && frame.load_error.is_some()
-        && !(frame.save_recovery_unsettled
+        && !(frame.curation_status.is_some()
+            || frame.rating.write_busy
+            || frame.rating.discovery_busy
+            || frame.save_recovery_unsettled
             || frame.crop_recovery_unsettled
             || frame.preview_recovery_unsettled
             || frame.rating.recovery_unsettled);

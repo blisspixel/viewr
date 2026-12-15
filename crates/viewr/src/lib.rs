@@ -8,6 +8,7 @@
 
 pub(crate) mod animated;
 pub mod app;
+pub mod busy_latency;
 mod chrome;
 pub mod cli;
 pub mod color;

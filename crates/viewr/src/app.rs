@@ -131,7 +131,7 @@ pub fn run() -> Result<(), Error> {
 /// # Errors
 /// Returns [`Error`] if the event loop cannot be created or fails while running.
 pub fn run_with_image(image_path: Option<PathBuf>) -> Result<(), Error> {
-    run_internal(image_path, None).map(|_| ())
+    run_internal(image_path, None, None).map(|_| ())
 }
 
 /// Run an explicit local-only GUI performance probe and return its measurements.
@@ -149,8 +149,38 @@ pub fn run_performance_probe(
     run_internal(
         Some(image_path),
         Some(PerformanceProbe::new(application_started)),
+        None,
     )?
+    .0
     .ok_or_else(|| Error::Platform("performance probe ended without a report".into()))
+}
+
+/// Run an explicit local-only busy-thumbnail navigation qualification probe.
+///
+/// Used only by standalone local qualification runs; normal viewer launches
+/// never instantiate this probe or attach thumbnail hold hooks.
+///
+/// # Errors
+/// Returns [`Error`] if the event loop, renderer, or qualification scenario
+/// fails before producing a complete report.
+pub fn run_busy_latency_probe(
+    mut config: crate::busy_latency::BusyLatencyConfig,
+) -> Result<crate::busy_latency::BusyLatencyReport, Error> {
+    let canonicalize = |path: PathBuf| crate::fs::canonical_file_path(&path).unwrap_or(path);
+    config.initial_path = canonicalize(config.initial_path);
+    config.path_ids = config
+        .path_ids
+        .into_iter()
+        .map(|(path, id)| (canonicalize(path), id))
+        .collect();
+    if let Some((path, id)) = config.folder_switch_target.take() {
+        config.folder_switch_target = Some((canonicalize(path), id));
+    }
+    let initial_path = config.initial_path.clone();
+    let probe = crate::busy_latency::BusyLatencyProbe::new(config, Instant::now());
+    run_internal(Some(initial_path), None, Some(probe))?
+        .1
+        .ok_or_else(|| Error::Platform("busy latency probe ended without a report".into()))
 }
 
 #[allow(
@@ -160,7 +190,14 @@ pub fn run_performance_probe(
 fn run_internal(
     image_path: Option<PathBuf>,
     performance_probe: Option<PerformanceProbe>,
-) -> Result<Option<crate::performance::PerformanceReport>, Error> {
+    busy_latency_probe: Option<crate::busy_latency::BusyLatencyProbe>,
+) -> Result<
+    (
+        Option<crate::performance::PerformanceReport>,
+        Option<crate::busy_latency::BusyLatencyReport>,
+    ),
+    Error,
+> {
     // A desktop viewer that cannot reach a window says so before starting the
     // event loop, instead of aborting inside the dynamic loader.
     crate::startup::preflight().map_err(Error::Launch)?;
@@ -172,11 +209,26 @@ fn run_internal(
         schedule_performance_wake(event_proxy.clone(), "viewr-performance-deadline", deadline)
             .map_err(Error::Platform)?;
     }
+    if let Some(deadline) = busy_latency_probe.as_ref().map(|probe| probe.deadline) {
+        schedule_performance_wake(event_proxy.clone(), "viewr-busy-probe-deadline", deadline)
+            .map_err(Error::Platform)?;
+    }
     #[cfg(target_os = "macos")]
     crate::macos::install_open_file_handler(event_proxy.clone())
         .map_err(|message| Error::Platform(message.to_owned()))?;
     let image_path = image_path.map(|path| crate::fs::canonical_file_path(&path).unwrap_or(path));
-    let probe_enabled = performance_probe.is_some();
+    let show_filmstrip_on_start = performance_probe.is_some()
+        || busy_latency_probe
+            .as_ref()
+            .is_some_and(|probe| probe.config.mode.filmstrip_open());
+    let mut thumbnail_schedule = thumbs::ThumbnailSchedule::default();
+    if let Some(probe) = busy_latency_probe.as_ref() {
+        crate::decode::reset_peak_active_file_decodes();
+        if probe.config.mode.uses_rendezvous() {
+            let rv = Arc::clone(&probe.rendezvous);
+            thumbnail_schedule.set_background_decode_hook(Some(Arc::new(move || rv.enter())));
+        }
+    }
     let appearance = crate::theme::load_preference();
     let appearance_recovery = appearance.recovery();
     if let Some(recovery) = appearance_recovery {
@@ -272,7 +324,7 @@ fn run_internal(
         show_tools_panel: false,
         tools_panel_open: true,
         tools_panel_side: crate::chrome::DockSide::Left,
-        show_filmstrip_panel: probe_enabled,
+        show_filmstrip_panel: show_filmstrip_on_start,
         filmstrip_panel_open: true,
         image_info_side: crate::chrome::DockSide::Right,
         // Privacy default: Save As strips EXIF/GPS unless the user opts in.
@@ -309,7 +361,7 @@ fn run_internal(
         mouse_right_down: false,
         right_click_start: None,
         context_menu_pos: None,
-        thumbnail_schedule: thumbs::ThumbnailSchedule::default(),
+        thumbnail_schedule,
         thumb_textures: HashMap::new(),
         prefetch: PrefetchCache::with_limits(
             prefetch::DEFAULT_CAPACITY,
@@ -320,6 +372,7 @@ fn run_internal(
         navigation_heading: prefetch::Heading::default(),
         event_proxy,
         performance_probe,
+        busy_latency_probe,
         startup_failure: None,
         window_loss_result: WindowLossResult::Clean,
     };
@@ -333,14 +386,28 @@ fn run_internal(
     if app.window_loss_result == WindowLossResult::FileWorkFailed {
         return Err(Error::Shutdown);
     }
-    let Some(probe) = app.performance_probe else {
-        return Ok(None);
+    let perf_report = if let Some(probe) = app.performance_probe {
+        Some(
+            probe
+                .outcome
+                .unwrap_or_else(|| Err("performance probe exited before completion".into()))
+                .map_err(Error::Platform)?,
+        )
+    } else {
+        None
     };
-    probe
-        .outcome
-        .unwrap_or_else(|| Err("performance probe exited before completion".into()))
-        .map(Some)
-        .map_err(Error::Platform)
+    let busy_report = if let Some(probe) = app.busy_latency_probe {
+        probe.rendezvous.release();
+        Some(
+            probe
+                .outcome
+                .unwrap_or_else(|| Err("busy latency probe exited before completion".into()))
+                .map_err(Error::Platform)?,
+        )
+    } else {
+        None
+    };
+    Ok((perf_report, busy_report))
 }
 
 /// Create the event loop, pinned to the backend viewr resolved for this host.
@@ -1320,6 +1387,8 @@ struct App {
     event_proxy: EventLoopProxy<UserEvent>,
     /// Explicit developer/CI performance probe; absent from normal launches.
     performance_probe: Option<PerformanceProbe>,
+    /// Explicit local busy-thumbnail latency probe; absent from normal launches.
+    busy_latency_probe: Option<crate::busy_latency::BusyLatencyProbe>,
     /// Why the window or its GPU surface never appeared. Reported on exit so a
     /// failed launch is never a silent success.
     startup_failure: Option<Error>,
@@ -7423,15 +7492,27 @@ impl App {
             .collect()
     }
 
+    fn filmstrip_is_visible_now(&self) -> bool {
+        self.show_filmstrip_panel
+            && self.filmstrip_panel_open
+            && !self.is_fullscreen
+            && !self.mosaic.is_active()
+            && !self.compare.is_active()
+    }
+
     fn request_thumbs_for_filmstrip(&mut self) {
         if self.session.is_loading() {
             return;
         }
-        let blocked = self.pending_source_removal_paths();
-        let paths = exclude_blocked_neighbors(self.visible_filmstrip_paths(), &blocked);
+        if !self.filmstrip_is_visible_now() {
+            self.thumbnail_schedule.cancel_off_window(&HashSet::new());
+            return;
+        }
+        let paths = self.visible_eligible_filmstrip_paths();
         let visible = paths.iter().cloned().collect::<HashSet<_>>();
         self.thumb_textures.retain(|path, _| visible.contains(path));
         self.thumbnail_schedule.retain_visible_failures(&visible);
+        self.thumbnail_schedule.cancel_off_window(&visible);
         for path in paths {
             if self.thumb_textures.contains_key(&path) {
                 continue;
@@ -7461,6 +7542,15 @@ impl App {
         }
     }
 
+    fn visible_eligible_filmstrip_paths(&self) -> Vec<PathBuf> {
+        let mut blocked = self.pending_source_removal_paths();
+        // A thumbnail decode must not race a rating write's atomic replacement.
+        if let Some(worker) = self.rating_write_worker.as_ref() {
+            blocked.insert(worker.path.clone());
+        }
+        exclude_blocked_neighbors(self.visible_filmstrip_paths(), &blocked)
+    }
+
     fn visible_filmstrip_paths(&self) -> Vec<PathBuf> {
         let Some(playlist) = &self.playlist else {
             return Vec::new();
@@ -7473,14 +7563,15 @@ impl App {
     }
 
     fn poll_thumbnails(&mut self) {
-        let visible = if self.show_filmstrip_panel && self.filmstrip_panel_open {
-            self.visible_filmstrip_paths()
+        let visible = if self.filmstrip_is_visible_now() {
+            self.visible_eligible_filmstrip_paths()
                 .into_iter()
                 .collect::<HashSet<_>>()
         } else {
             HashSet::new()
         };
         self.thumbnail_schedule.retain_visible_failures(&visible);
+        self.thumbnail_schedule.cancel_off_window(&visible);
         let poll = self.thumbnail_schedule.poll(&visible);
         let has_visible_completion = !poll.completions.is_empty();
         for completion in poll.completions {
@@ -7499,6 +7590,10 @@ impl App {
                                 .egui_ctx
                                 .load_texture(id, image, egui::TextureOptions::LINEAR);
                         self.thumb_textures.insert(path, handle);
+                        if let Some(probe) = self.busy_latency_probe.as_mut() {
+                            probe.background_thumbnails_completed =
+                                probe.background_thumbnails_completed.saturating_add(1);
+                        }
                     }
                 }
                 ThumbnailCompletion::Failed { failure } => {
@@ -7514,7 +7609,7 @@ impl App {
         }
         if poll.made_progress {
             self.kick_prefetch();
-            if self.show_filmstrip_panel && self.filmstrip_panel_open {
+            if self.filmstrip_is_visible_now() {
                 self.request_thumbs_for_filmstrip();
             }
         }
@@ -8090,7 +8185,8 @@ impl App {
             }
             return;
         }
-        self.prefetch_schedule.allow(&path);
+        self.prefetch_schedule
+            .prepare_for_foreground_load(&path, refresh_scanned);
         let (tx, rx) = std::sync::mpsc::channel();
         self.session.receiver = Some(rx);
         let event_proxy = self.event_proxy.clone();
@@ -9184,6 +9280,494 @@ impl App {
         }
 
         self.complete_performance_probe(event_loop, playlist_len);
+    }
+
+    fn fail_busy_latency_probe(&mut self, event_loop: &ActiveEventLoop, message: String) {
+        if let Some(probe) = self.busy_latency_probe.as_mut() {
+            probe.rendezvous.release();
+            probe.phase = crate::busy_latency::BusyProbePhase::Done;
+            probe.outcome = Some(Err(message));
+        }
+        event_loop.exit();
+    }
+
+    fn complete_busy_latency_probe(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(adapter) = self
+            .renderer
+            .as_ref()
+            .map(|renderer| renderer.performance_adapter().clone())
+        else {
+            self.fail_busy_latency_probe(
+                event_loop,
+                "busy latency probe never initialized a GPU adapter".into(),
+            );
+            return;
+        };
+        if let Ok(resident_bytes) = crate::performance::peak_resident_bytes()
+            && let Some(probe) = self.busy_latency_probe.as_mut()
+        {
+            probe.peak_resident_bytes = probe.peak_resident_bytes.max(resident_bytes);
+        }
+        let active_thumbs = self.thumbnail_schedule.in_flight_len();
+        let peak_decodes = crate::decode::peak_active_file_decodes();
+        let concurrency_limit = crate::decode::max_concurrent_file_decodes();
+        let background_limit = crate::decode::max_background_file_decodes();
+        if let Some(probe) = self.busy_latency_probe.as_mut() {
+            probe.rendezvous.release();
+            probe.sample_activity(active_thumbs, peak_decodes);
+            probe.phase = crate::busy_latency::BusyProbePhase::Done;
+            let report = probe.build_report(adapter, concurrency_limit, background_limit);
+            probe.outcome = Some(Ok(report));
+        }
+        event_loop.exit();
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "explicit qualification probe coordinates arm, step, post-release check, and drain states"
+    )]
+    fn advance_busy_latency_probe(&mut self, event_loop: &ActiveEventLoop) {
+        use crate::busy_latency::{BusyLatencyMode, BusyProbePhase};
+
+        let Some(deadline) = self
+            .busy_latency_probe
+            .as_ref()
+            .filter(|p| p.outcome.is_none())
+            .map(|p| p.deadline)
+        else {
+            return;
+        };
+        let now = Instant::now();
+        if now >= deadline {
+            self.fail_busy_latency_probe(
+                event_loop,
+                format!(
+                    "busy latency probe timed out in phase {:?} (loading={}, thumbs={}, prefetch={})",
+                    self.busy_latency_probe.as_ref().map(|p| &p.phase),
+                    self.session.is_loading(),
+                    self.thumbnail_schedule.in_flight_len(),
+                    self.prefetch_schedule.in_flight_len(),
+                ),
+            );
+            return;
+        }
+        let active_thumbs = self.thumbnail_schedule.in_flight_len();
+        let peak_decodes = crate::decode::peak_active_file_decodes();
+        if let Some(probe) = self.busy_latency_probe.as_mut() {
+            probe.sample_activity(active_thumbs, peak_decodes);
+        }
+        if let Ok(resident_bytes) = crate::performance::peak_resident_bytes()
+            && let Some(probe) = self.busy_latency_probe.as_mut()
+        {
+            probe.peak_resident_bytes = probe.peak_resident_bytes.max(resident_bytes);
+        }
+
+        let phase = self.busy_latency_probe.as_ref().unwrap().phase.clone();
+        let mode = self.busy_latency_probe.as_ref().unwrap().config.mode;
+        match phase {
+            BusyProbePhase::Done
+            | BusyProbePhase::WaitingStep {
+                awaiting_c_index: None,
+                ..
+            }
+            | BusyProbePhase::WaitingStep {
+                b_sent_at: None, ..
+            } => {}
+            BusyProbePhase::WaitingInitial => {
+                let initial_path = self
+                    .busy_latency_probe
+                    .as_ref()
+                    .unwrap()
+                    .config
+                    .initial_path
+                    .clone();
+                let initial_id = self.busy_latency_probe.as_ref().unwrap().config.initial_id;
+                let initial_ready = self.folder_scan_job.is_none()
+                    && self.playlist.is_some()
+                    && !self.session.is_loading()
+                    && self.preview_job.is_none()
+                    && self.session.presented_path.as_deref() == Some(initial_path.as_path())
+                    && self.current_image.as_deref().is_some_and(|image| {
+                        crate::busy_latency::verify_decoded_marker(image, initial_id)
+                    });
+                if !initial_ready {
+                    return;
+                }
+                if mode == BusyLatencyMode::Idle
+                    && (!self.prefetch_schedule.is_idle() || !self.thumbnail_schedule.is_idle())
+                {
+                    return;
+                }
+                self.busy_latency_probe.as_mut().unwrap().phase = BusyProbePhase::ReadyForNextStep;
+                self.prepare_next_busy_probe_step(event_loop);
+            }
+            BusyProbePhase::ReadyForNextStep => {
+                self.prepare_next_busy_probe_step(event_loop);
+            }
+            BusyProbePhase::ArmingHold {
+                started,
+                min_held,
+                epoch,
+            } => {
+                let held_now = self
+                    .busy_latency_probe
+                    .as_ref()
+                    .unwrap()
+                    .rendezvous
+                    .held_now();
+                let arm_timeout = now.saturating_duration_since(started) >= Duration::from_secs(3);
+                if mode.uses_rendezvous() && held_now < min_held && !arm_timeout {
+                    return;
+                }
+                if mode == BusyLatencyMode::BusyNatural
+                    && self.thumbnail_schedule.is_idle()
+                    && now.saturating_duration_since(started) < Duration::from_millis(50)
+                {
+                    self.request_thumbs_for_filmstrip();
+                    self.request_redraw();
+                    return;
+                }
+                if let Some(probe) = self.busy_latency_probe.as_mut() {
+                    probe.held_workers_observed = probe.held_workers_observed.max(held_now);
+                }
+                if mode.uses_rendezvous() {
+                    let rv = Arc::clone(&self.busy_latency_probe.as_ref().unwrap().rendezvous);
+                    let hold = self
+                        .busy_latency_probe
+                        .as_ref()
+                        .unwrap()
+                        .config
+                        .hold_duration;
+                    let proxy = self.event_proxy.clone();
+                    let _ = std::thread::Builder::new()
+                        .name("viewr-busy-hold-release".into())
+                        .spawn(move || {
+                            std::thread::park_timeout(hold);
+                            rv.release_epoch(epoch);
+                            let _ = proxy.send_event(UserEvent::Wake);
+                        });
+                }
+                self.dispatch_next_busy_probe_step(event_loop);
+            }
+            BusyProbePhase::WaitingStep {
+                awaiting_c_index: Some(c_index),
+                b_sent_at: Some(b_sent_at),
+                ..
+            } => {
+                if now.saturating_duration_since(b_sent_at) < Duration::from_millis(4) {
+                    return;
+                }
+                let presented_now = self.session.presented_path.clone();
+                if let Some(probe) = self.busy_latency_probe.as_mut()
+                    && let BusyProbePhase::WaitingStep {
+                        started,
+                        presented_at_step_start,
+                        awaiting_c_index,
+                        b_sent_at,
+                        ..
+                    } = &mut probe.phase
+                {
+                    *started = Instant::now();
+                    *presented_at_step_start = presented_now;
+                    *awaiting_c_index = None;
+                    *b_sent_at = None;
+                }
+                self.go_to_index(c_index);
+                self.request_redraw();
+            }
+            BusyProbePhase::VerifyingPostRelease {
+                wait_until,
+                post_release_frame_seen,
+                ..
+            } => {
+                let held = self
+                    .busy_latency_probe
+                    .as_ref()
+                    .unwrap()
+                    .rendezvous
+                    .held_now();
+                if now < wait_until || held > 0 || !self.thumbnail_schedule.is_idle() {
+                    return;
+                }
+                if !post_release_frame_seen {
+                    self.request_redraw();
+                    return;
+                }
+                self.busy_latency_probe.as_mut().unwrap().phase = BusyProbePhase::ReadyForNextStep;
+                self.prepare_next_busy_probe_step(event_loop);
+            }
+            BusyProbePhase::WaitingBackgroundDrain {
+                deadline: drain_deadline,
+            } => {
+                if !self.thumbnail_schedule.is_idle() && now < drain_deadline {
+                    return;
+                }
+                self.complete_busy_latency_probe(event_loop);
+            }
+        }
+    }
+
+    fn has_more_busy_probe_steps(&self) -> bool {
+        let Some(probe) = self.busy_latency_probe.as_ref() else {
+            return false;
+        };
+        match probe.config.mode {
+            crate::busy_latency::BusyLatencyMode::Idle
+            | crate::busy_latency::BusyLatencyMode::BusyNatural
+            | crate::busy_latency::BusyLatencyMode::BusyHeld => !probe.pending_indices.is_empty(),
+            crate::busy_latency::BusyLatencyMode::FastAbc => !probe.pending_abc.is_empty(),
+            crate::busy_latency::BusyLatencyMode::FolderSwitch => {
+                probe.pending_folder_switch.is_some()
+            }
+        }
+    }
+
+    fn prepare_next_busy_probe_step(&mut self, event_loop: &ActiveEventLoop) {
+        use crate::busy_latency::{BusyLatencyMode, BusyProbePhase};
+
+        if !self.has_more_busy_probe_steps() {
+            let mode = self.busy_latency_probe.as_ref().unwrap().config.mode;
+            if mode.filmstrip_open() {
+                self.busy_latency_probe
+                    .as_ref()
+                    .unwrap()
+                    .rendezvous
+                    .release();
+                self.request_thumbs_for_filmstrip();
+                if !self.thumbnail_schedule.is_idle() {
+                    self.busy_latency_probe.as_mut().unwrap().phase =
+                        BusyProbePhase::WaitingBackgroundDrain {
+                            deadline: Instant::now() + Duration::from_secs(5),
+                        };
+                    return;
+                }
+            }
+            self.complete_busy_latency_probe(event_loop);
+            return;
+        }
+
+        let mode = self.busy_latency_probe.as_ref().unwrap().config.mode;
+        match mode {
+            BusyLatencyMode::Idle => {
+                if !self.prefetch_schedule.is_idle() || !self.thumbnail_schedule.is_idle() {
+                    return;
+                }
+                self.dispatch_next_busy_probe_step(event_loop);
+            }
+            BusyLatencyMode::BusyNatural => {
+                self.thumb_textures.clear();
+                self.request_thumbs_for_filmstrip();
+                self.busy_latency_probe.as_mut().unwrap().phase = BusyProbePhase::ArmingHold {
+                    started: Instant::now(),
+                    min_held: 0,
+                    epoch: 0,
+                };
+                self.request_redraw();
+            }
+            BusyLatencyMode::BusyHeld
+            | BusyLatencyMode::FastAbc
+            | BusyLatencyMode::FolderSwitch => {
+                if !self.thumbnail_schedule.is_idle() {
+                    self.busy_latency_probe
+                        .as_ref()
+                        .unwrap()
+                        .rendezvous
+                        .release();
+                    return;
+                }
+                let visible_count = self.visible_filmstrip_paths().len();
+                let min_held = crate::decode::max_background_file_decodes()
+                    .min(visible_count)
+                    .max(1);
+                let rv = Arc::clone(&self.busy_latency_probe.as_ref().unwrap().rendezvous);
+                self.thumb_textures.clear();
+                let epoch = rv.arm();
+                self.request_thumbs_for_filmstrip();
+                let proxy = self.event_proxy.clone();
+                let _ = std::thread::Builder::new()
+                    .name("viewr-busy-hold-waiter".into())
+                    .spawn(move || {
+                        let _ = rv.wait_until_held(min_held, Duration::from_secs(3));
+                        let _ = proxy.send_event(UserEvent::Wake);
+                    });
+                self.busy_latency_probe.as_mut().unwrap().phase = BusyProbePhase::ArmingHold {
+                    started: Instant::now(),
+                    min_held,
+                    epoch,
+                };
+                self.request_redraw();
+            }
+        }
+    }
+
+    fn dispatch_next_busy_probe_step(&mut self, event_loop: &ActiveEventLoop) {
+        use crate::busy_latency::BusyLatencyMode;
+
+        match self.busy_latency_probe.as_ref().unwrap().config.mode {
+            BusyLatencyMode::Idle | BusyLatencyMode::BusyNatural | BusyLatencyMode::BusyHeld => {
+                self.dispatch_busy_navigation_step(event_loop);
+            }
+            BusyLatencyMode::FastAbc => self.dispatch_busy_fast_abc_step(event_loop),
+            BusyLatencyMode::FolderSwitch => self.dispatch_busy_folder_switch_step(event_loop),
+        }
+    }
+
+    fn dispatch_busy_navigation_step(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(next_index) = self
+            .busy_latency_probe
+            .as_mut()
+            .unwrap()
+            .pending_indices
+            .pop_front()
+        else {
+            self.complete_busy_latency_probe(event_loop);
+            return;
+        };
+        let Some(target_path) = self
+            .playlist
+            .as_ref()
+            .and_then(|p| p.files.get(next_index))
+            .cloned()
+        else {
+            self.fail_busy_latency_probe(
+                event_loop,
+                format!("navigation index {next_index} out of bounds"),
+            );
+            return;
+        };
+        let Some(&expected_id) = self
+            .busy_latency_probe
+            .as_ref()
+            .unwrap()
+            .config
+            .path_ids
+            .get(&target_path)
+        else {
+            self.fail_busy_latency_probe(
+                event_loop,
+                "missing stable marker ID for target path".into(),
+            );
+            return;
+        };
+        let presented_now = self.session.presented_path.clone();
+        self.busy_latency_probe.as_mut().unwrap().phase =
+            crate::busy_latency::BusyProbePhase::WaitingStep {
+                started: Instant::now(),
+                target_path,
+                expected_id,
+                superseded_path: None,
+                presented_at_step_start: presented_now,
+                forbidden_ids: HashSet::new(),
+                input_ack_recorded: false,
+                awaiting_c_index: None,
+                b_sent_at: None,
+            };
+        self.go_to_index(next_index);
+        self.request_redraw();
+    }
+
+    fn dispatch_busy_fast_abc_step(&mut self, event_loop: &ActiveEventLoop) {
+        let Some((b_index, c_index)) = self
+            .busy_latency_probe
+            .as_mut()
+            .unwrap()
+            .pending_abc
+            .pop_front()
+        else {
+            self.complete_busy_latency_probe(event_loop);
+            return;
+        };
+        let (Some(b_path), Some(c_path)) = (
+            self.playlist
+                .as_ref()
+                .and_then(|p| p.files.get(b_index))
+                .cloned(),
+            self.playlist
+                .as_ref()
+                .and_then(|p| p.files.get(c_index))
+                .cloned(),
+        ) else {
+            self.fail_busy_latency_probe(event_loop, "fast ABC indices out of bounds".into());
+            return;
+        };
+        let Some(&expected_id) = self
+            .busy_latency_probe
+            .as_ref()
+            .unwrap()
+            .config
+            .path_ids
+            .get(&c_path)
+        else {
+            self.fail_busy_latency_probe(
+                event_loop,
+                "missing stable marker ID for fast ABC target".into(),
+            );
+            return;
+        };
+        let now = Instant::now();
+        let presented_now = self.session.presented_path.clone();
+        self.busy_latency_probe.as_mut().unwrap().phase =
+            crate::busy_latency::BusyProbePhase::WaitingStep {
+                started: now,
+                target_path: c_path,
+                expected_id,
+                superseded_path: Some(b_path),
+                presented_at_step_start: presented_now,
+                forbidden_ids: HashSet::new(),
+                input_ack_recorded: false,
+                awaiting_c_index: Some(c_index),
+                b_sent_at: Some(now),
+            };
+        let _ = schedule_performance_wake(
+            self.event_proxy.clone(),
+            "viewr-busy-fast-abc-c",
+            now + Duration::from_millis(4),
+        );
+        self.go_to_index(b_index);
+        self.request_redraw();
+    }
+
+    fn dispatch_busy_folder_switch_step(&mut self, event_loop: &ActiveEventLoop) {
+        let Some((target_path, expected_id)) = self
+            .busy_latency_probe
+            .as_mut()
+            .unwrap()
+            .pending_folder_switch
+            .take()
+        else {
+            self.complete_busy_latency_probe(event_loop);
+            return;
+        };
+        let forbidden_ids: HashSet<u32> = self
+            .playlist
+            .as_ref()
+            .into_iter()
+            .flat_map(|playlist| playlist.files.iter())
+            .filter_map(|path| {
+                self.busy_latency_probe
+                    .as_ref()
+                    .unwrap()
+                    .config
+                    .path_ids
+                    .get(path)
+                    .copied()
+            })
+            .collect();
+        let presented_now = self.session.presented_path.clone();
+        self.busy_latency_probe.as_mut().unwrap().phase =
+            crate::busy_latency::BusyProbePhase::WaitingStep {
+                started: Instant::now(),
+                target_path: target_path.clone(),
+                expected_id,
+                superseded_path: None,
+                presented_at_step_start: presented_now,
+                forbidden_ids,
+                input_ack_recorded: false,
+                awaiting_c_index: None,
+                b_sent_at: None,
+            };
+        self.open_path_request(target_path);
+        self.request_redraw();
     }
 }
 
@@ -10614,6 +11198,65 @@ impl ApplicationHandler<UserEvent> for App {
                         probe.record_presented_image(path, now);
                     }
                 }
+                if frame_output.result == FrameResult::Presented
+                    && let Some(probe) = self.busy_latency_probe.as_mut()
+                {
+                    let now = Instant::now();
+                    let presented = if presents_image {
+                        performance_image_path.as_deref()
+                    } else {
+                        None
+                    };
+                    let post_release_ready = matches!(
+                        probe.phase,
+                        crate::busy_latency::BusyProbePhase::VerifyingPostRelease { wait_until, .. }
+                            if now >= wait_until
+                    ) && probe.rendezvous.held_now() == 0
+                        && self.thumbnail_schedule.is_idle();
+                    let step_done = probe.observe_presented_frame(
+                        presented,
+                        self.session.selected_path.as_deref(),
+                        self.session.is_loading() || self.preview_job.is_some(),
+                        self.current_image.as_deref(),
+                        now,
+                        post_release_ready,
+                    );
+                    if step_done {
+                        let mode = probe.config.mode;
+                        if matches!(
+                            mode,
+                            crate::busy_latency::BusyLatencyMode::FastAbc
+                                | crate::busy_latency::BusyLatencyMode::FolderSwitch
+                        ) {
+                            if let crate::busy_latency::BusyProbePhase::WaitingStep {
+                                target_path,
+                                expected_id,
+                                superseded_path,
+                                forbidden_ids,
+                                ..
+                            } = probe.phase.clone()
+                            {
+                                probe.phase =
+                                    crate::busy_latency::BusyProbePhase::VerifyingPostRelease {
+                                        target_path,
+                                        expected_id,
+                                        superseded_path,
+                                        forbidden_ids,
+                                        wait_until: now + Duration::from_millis(30),
+                                        post_release_frame_seen: false,
+                                    };
+                                let _ = schedule_performance_wake(
+                                    self.event_proxy.clone(),
+                                    "viewr-busy-post-release",
+                                    now + Duration::from_millis(35),
+                                );
+                            }
+                        } else {
+                            probe.phase = crate::busy_latency::BusyProbePhase::ReadyForNextStep;
+                            let _ = self.event_proxy.send_event(UserEvent::Wake);
+                        }
+                    }
+                }
 
                 let mut save_overwrite_owns_dispatch = false;
                 let mut rating_disclosure_owns_dispatch = false;
@@ -11072,6 +11715,7 @@ impl ApplicationHandler<UserEvent> for App {
         self.advance_animation(Instant::now());
 
         self.advance_performance_probe(event_loop);
+        self.advance_busy_latency_probe(event_loop);
         let probe_repaint_at = self
             .performance_probe
             .as_ref()
@@ -11081,6 +11725,29 @@ impl ApplicationHandler<UserEvent> for App {
                     .idle_until
                     .unwrap_or(probe.deadline)
                     .min(probe.deadline)
+            })
+            .or_else(|| {
+                self.busy_latency_probe
+                    .as_ref()
+                    .filter(|probe| probe.outcome.is_none())
+                    .map(|probe| match probe.phase {
+                        crate::busy_latency::BusyProbePhase::ArmingHold { .. } => {
+                            Instant::now() + Duration::from_millis(10)
+                        }
+                        crate::busy_latency::BusyProbePhase::WaitingStep {
+                            b_sent_at: Some(b_sent_at),
+                            awaiting_c_index: Some(_),
+                            ..
+                        } => b_sent_at + Duration::from_millis(4),
+                        crate::busy_latency::BusyProbePhase::VerifyingPostRelease {
+                            wait_until,
+                            ..
+                        } => wait_until.min(probe.deadline),
+                        crate::busy_latency::BusyProbePhase::WaitingBackgroundDrain {
+                            deadline,
+                        } => deadline.min(probe.deadline),
+                        _ => probe.deadline,
+                    })
             });
         let animation_repaint_at = self
             .animation

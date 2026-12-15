@@ -151,9 +151,14 @@ stable regression tripwires for a shared virtual runner, not universal latency
 promises or a substitute for profiling target hardware.
 
 File decode uses extra cores without growing those memory caps. Concurrent file
-decodes are `logical_cpus - 1`, at least two and at most six. Foreground opens
-still outrank prefetch and thumbnails. The GUI probe continues to measure
-latency and resident set, not core utilization.
+decodes are `logical_cpus - 1`, at least two and at most six. Within that same
+ceiling, background thumbnails and neighbor prefetches may hold at most
+`limit - 1` permits so foreground opens keep one reserved slot instead of
+queuing behind busy thumbnails; foreground waiters also outrank background
+waiters when slots free up. Queued or in-flight filmstrip thumbnails cancel
+cooperatively on folder switches and when scrolled outside the visible window,
+and filmstrip scheduling pauses in fullscreen, collage, and two-up compare. The
+GUI probe continues to measure latency and resident set, not core utilization.
 
 ## How to reproduce
 
@@ -189,7 +194,58 @@ cargo run --release --example bench_decode -- corpus
 and the GUI gate are dependency-free beyond the application itself, keeping the
 measurement surface small and auditable.
 
+To qualify selected-photo latency under busy filmstrip thumbnails separately
+from deterministic `cargo test` correctness assertions:
+
+```text
+cargo run --release --locked --example qualify_busy_latency -- [--mode <mode>] [--warmed]
+```
+
+This standalone harness generates temporary local JPEGs with distinct visible
+color markers and stable IDs, compares idle navigation against natural and
+rendezvous-held filmstrip work plus fast A-to-B-to-C stepping and folder
+switches across first-launch and warmed OS page-cache runs, verifies every
+presented frame's pixel marker, and removes its temporary corpus on exit.
+
 ## Current evidence
+
+On this Windows development host on 2026-12-14 (Vulkan, discrete NVIDIA
+GeForce RTX 4090, 6 concurrent file-decode permits, synthetic 3600x2400 marked
+JPEGs), `qualify_busy_latency` baselined the unbounded-background gate
+(`background_decode_limit = 6`, uninterruptible thumbnails) against the
+reserved-slot gate (`background_decode_limit = 5`, 1 reserved foreground slot,
+cooperative thumbnail cancellation) on the exact same fixture. All measurements
+below are development-host evidence, not a cross-platform latency guarantee.
+
+- **Idle navigation** (`n = 10` uncached steps, filmstrip closed): first-launch
+  input-to-first-correct-visible median 223.1 ms (p95/worst 244.8 ms, decode
+  median 161.8 ms, input responsiveness median 1.19 ms) at baseline vs 220.3 ms
+  median (p95/worst 261.5 ms, decode median 161.0 ms, responsiveness 1.27 ms)
+  tuned; warmed OS page cache 224.3 ms median (p95/worst 240.6 ms) at baseline
+  vs 250.0 ms median (p95/worst 267.6 ms, decode median 179.8 ms) tuned.
+- **Natural busy filmstrip** (`n = 10`, filmstrip open, no artificial hold):
+  first-launch p95/worst input-to-first-correct-visible dropped from 463.1 ms
+  (median 275.5 ms) to 287.0 ms (median 258.8 ms); warmed p95/worst dropped
+  from 468.5 ms (median 301.2 ms) to 292.9 ms (median 278.4 ms).
+- **Rendezvous-held busy filmstrip** (`n = 10`, 150 ms hold saturating the
+  background lane): first-launch median dropped from 659.1 ms (p95/worst
+  698.7 ms, peak RSS 715.5 MiB) to 247.4 ms (p95/worst 299.8 ms, peak RSS
+  611.9 MiB); warmed median dropped from 653.6 ms (p95/worst 683.0 ms, peak RSS
+  715.8 MiB) to 251.7 ms (p95/worst 289.5 ms, peak RSS 638.8 MiB). All 87
+  background thumbnails still completed in both runs, with input responsiveness
+  at 1.23-1.24 ms median.
+- **Fast A-to-B-to-C navigation** (`n = 5` triplets with B in flight and
+  filmstrip held): first-launch median dropped from 628.9 ms (p95/worst
+  670.8 ms) to 210.5 ms (p95/worst 226.9 ms); warmed median dropped from
+  615.6 ms (p95/worst 635.7 ms) to 225.5 ms (p95/worst 232.1 ms). All 39
+  background thumbnails completed, with zero stale, stalled, or wrong-marker
+  frames.
+- **Folder switch with held Folder A thumbnails** (`n = 1`, overlapping
+  `photo-000.jpg` filename with distinct Folder B marker): saturated
+  first-launch switch dropped from 646.5 ms (peak RSS 519.9 MiB) to 239.9 ms
+  (peak RSS 463.1 MiB); warmed switch measured 239.1 ms (peak RSS 463.1 MiB)
+  with 5 of 5 background permits saturated and zero stale or wrong-marker
+  frames. Peak active file decodes remained capped at 6 across every run.
 
 On this Windows development host on 2026-12-07, six additional optimized
 50,000-image runs built with Rust 1.100.1 and egui 0.38 passed two consecutive

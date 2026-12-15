@@ -639,7 +639,37 @@ pub(crate) fn permanent_delete_source(
     path: &Path,
     source: &crate::fs::ImageSource,
 ) -> Result<(), GuardedActionError> {
-    guarded_source_action_with(path, source, permanent_delete)
+    #[cfg(unix)]
+    {
+        verify_accepted_source(path, source)?;
+        let Some(file_name) = path.file_name().filter(|name| !name.is_empty()) else {
+            return Err(GuardedActionError::Unavailable);
+        };
+        let parent_path = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let parent = crate::fs::DirectorySource::open(parent_path).map_err(|error| {
+            GuardedActionError::OperationFailed(file_access_failure(error.kind()).to_owned())
+        })?;
+        let entry_identity = parent.open_image_identity(file_name).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                GuardedActionError::Missing
+            } else {
+                GuardedActionError::Changed
+            }
+        })?;
+        if !entry_identity.same_object(source) {
+            return Err(GuardedActionError::Changed);
+        }
+        parent.unlink_regular_entry(file_name).map_err(|error| {
+            GuardedActionError::OperationFailed(file_access_failure(error.kind()).to_owned())
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        guarded_source_action_with(path, source, permanent_delete)
+    }
 }
 
 /// Verify that `path` still identifies the source which supplied accepted pixels.

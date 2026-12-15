@@ -1350,11 +1350,79 @@ fn new_xmp_packet(rating: Rating) -> String {
     )
 }
 
+fn collect_retained_xmp_prefixes(
+    packet: &[u8],
+) -> Result<std::collections::HashSet<String>, MetadataError> {
+    let mut reader = NsReader::from_reader(packet);
+    reader
+        .resolver_mut()
+        .set_max_namespace_bindings(MAX_XML_NAMESPACE_DECLARATIONS);
+    let mut buffer = Vec::new();
+    let mut skip_depth = 0_usize;
+    let mut prefixes = std::collections::HashSet::new();
+    loop {
+        let event = reader
+            .read_event_into(&mut buffer)
+            .map_err(|_| MetadataError::Unsupported)?;
+        match event {
+            Event::Start(element) => {
+                if skip_depth > 0 {
+                    skip_depth = skip_depth.saturating_add(1);
+                } else if resolved_element_is(&reader, &element, XMP_NAMESPACE, "Rating")? {
+                    skip_depth = 1;
+                } else {
+                    record_element_retained_prefixes(&reader, &element, &mut prefixes)?;
+                }
+            }
+            Event::Empty(element) => {
+                if skip_depth == 0
+                    && !resolved_element_is(&reader, &element, XMP_NAMESPACE, "Rating")?
+                {
+                    record_element_retained_prefixes(&reader, &element, &mut prefixes)?;
+                }
+            }
+            Event::End(_) => {
+                skip_depth = skip_depth.saturating_sub(1);
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+        buffer.clear();
+    }
+    Ok(prefixes)
+}
+
+fn record_element_retained_prefixes(
+    reader: &NsReader<&[u8]>,
+    element: &BytesStart<'_>,
+    prefixes: &mut std::collections::HashSet<String>,
+) -> Result<(), MetadataError> {
+    if let Some(prefix) = element.name().prefix() {
+        prefixes.insert(prefix.as_ref().to_owned());
+    }
+    for attribute in element.attributes().with_checks(true) {
+        let attribute = attribute.map_err(|_| MetadataError::Unsupported)?;
+        let (namespace, local) = reader.resolver().resolve_attribute(attribute.key);
+        if namespace_is(&namespace, XMP_NAMESPACE) && local.as_ref() == "Rating" {
+            continue;
+        }
+        let key = attribute.key.as_ref();
+        if key.starts_with("xmlns:") || key == "xmlns" {
+            continue;
+        }
+        if let Some(prefix) = attribute.key.prefix() {
+            prefixes.insert(prefix.as_ref().to_owned());
+        }
+    }
+    Ok(())
+}
+
 fn rewrite_xmp_packet(
     packet: &[u8],
     assignment: RatingAssignment,
 ) -> Result<Vec<u8>, MetadataError> {
     parse_xmp_rating(packet)?;
+    let retained_prefixes = collect_retained_xmp_prefixes(packet)?;
     let mut reader = NsReader::from_reader(packet);
     reader
         .resolver_mut()
@@ -1381,8 +1449,14 @@ fn rewrite_xmp_packet(
                 } else if resolved_element_is(&reader, &element, XMP_NAMESPACE, "Rating")? {
                     skip_depth = 1;
                 } else {
-                    let rewritten =
-                        rewrite_start(&reader, element, is_description, assignment, &mut inserted)?;
+                    let rewritten = rewrite_start(
+                        &reader,
+                        element,
+                        is_description,
+                        assignment,
+                        &retained_prefixes,
+                        &mut inserted,
+                    )?;
                     writer
                         .write_event(Event::Start(rewritten))
                         .map_err(|_| MetadataError::Unsupported)?;
@@ -1398,8 +1472,14 @@ fn rewrite_xmp_packet(
                 if skip_depth == 0
                     && !resolved_element_is(&reader, &element, XMP_NAMESPACE, "Rating")?
                 {
-                    let rewritten =
-                        rewrite_start(&reader, element, is_description, assignment, &mut inserted)?;
+                    let rewritten = rewrite_start(
+                        &reader,
+                        element,
+                        is_description,
+                        assignment,
+                        &retained_prefixes,
+                        &mut inserted,
+                    )?;
                     writer
                         .write_event(Event::Empty(rewritten))
                         .map_err(|_| MetadataError::Unsupported)?;
@@ -1441,6 +1521,7 @@ fn rewrite_start(
     element: BytesStart<'_>,
     is_description: bool,
     assignment: RatingAssignment,
+    retained_prefixes: &std::collections::HashSet<String>,
     inserted: &mut bool,
 ) -> Result<BytesStart<'static>, MetadataError> {
     let mut retained = Vec::<(String, String)>::new();
@@ -1456,9 +1537,9 @@ fn rewrite_start(
         if let Some(prefix) = key.strip_prefix("xmlns:")
             && value == XMP_NAMESPACE
         {
-            if prefix.starts_with("viewrRating") {
-                // Prune prior synthetic viewrRating* bindings so repeated edits
-                // never accumulate declarations toward MAX_XML_NAMESPACE_DECLARATIONS.
+            if prefix.starts_with("viewrRating") && !retained_prefixes.contains(prefix) {
+                // Prune unreferenced synthetic viewrRating* bindings so repeated
+                // edits never accumulate declarations toward MAX_XML_NAMESPACE_DECLARATIONS.
                 continue;
             }
             if reusable_xmp_prefix.is_none() {
@@ -3470,6 +3551,24 @@ mod tests {
             String::from_utf8_lossy(&fs::read(&path_no_prefix).unwrap()).into_owned();
         assert!(final_no_prefix.contains("xmlns:viewrRating=\"http://ns.adobe.com/xap/1.0/\""));
         assert!(!final_no_prefix.contains("viewrRating1"));
+
+        // If an input XMP packet uses `viewrRating` on another attribute, keep
+        // the namespace declaration instead of leaving an unbound prefix.
+        let path_reused_prefix = workspace.path().join("viewr_prefix_in_use.jpg");
+        let custom_xmp = b"http://ns.adobe.com/xap/1.0/\0<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" xmlns:viewrRating=\"http://ns.adobe.com/xap/1.0/\" viewrRating:CreatorTool=\"test\"/></rdf:RDF></x:xmpmeta>";
+        fs::write(&path_reused_prefix, jpeg(&[segment(0xe1, custom_xmp)])).unwrap();
+        let src_custom = ImageSource::open(&path_reused_prefix).unwrap();
+        let written = write_rating(
+            &path_reused_prefix,
+            &src_custom,
+            RatingAssignment::Set(Rating::new(4).unwrap()),
+        )
+        .expect("used viewrRating prefix must be preserved and reused");
+        assert_eq!(written.state, RatingState::Rated(Rating::new(4).unwrap()));
+        let final_custom =
+            String::from_utf8_lossy(&fs::read(&path_reused_prefix).unwrap()).into_owned();
+        assert!(final_custom.contains(r#"viewrRating:CreatorTool="test""#));
+        assert!(final_custom.contains(r#"viewrRating:Rating="4""#));
     }
 
     #[test]

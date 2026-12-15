@@ -211,7 +211,7 @@ pub(crate) fn admit_display_profile(bytes: &[u8]) -> bool {
     if bytes.is_empty() || bytes.len() > viewr_protocol::MAX_COLOR_PROFILE_BYTES {
         return false;
     }
-    let Ok(profile) = moxcms::ColorProfile::new_from_slice(bytes) else {
+    let Some(profile) = crate::color::parse_bounded_icc_profile(bytes) else {
         return false;
     };
     profile.color_space == moxcms::DataColorSpace::Rgb

@@ -33,7 +33,7 @@ impl DisplayOutputNormalizer {
         if !crate::display_state::admit_display_profile(bytes) {
             return None;
         }
-        let destination = moxcms::ColorProfile::new_from_slice(bytes).ok()?;
+        let destination = crate::color::parse_bounded_icc_profile(bytes)?;
         let source = moxcms::ColorProfile::new_srgb();
         let transform = source
             .create_transform_8bit(

@@ -25,6 +25,8 @@ const MAX_SVG_GEOMETRY_BYTES: usize = 512 * 1024;
 const MAX_SVG_GEOMETRY_TOKENS: usize = 100_000;
 const MAX_SVG_RENDER_NODES: usize = 100_000;
 const MAX_SVG_PATH_SEGMENTS: usize = 100_000;
+const MAX_SVG_SEGMENTS_PER_PATH: usize = 8_192;
+const MAX_SVG_SCANLINE_EDGE_WORK: u64 = 4_000_000;
 const MAX_SVG_SEGMENT_TILE_WORK: u64 = 400_000;
 const MAX_SVG_INTERMEDIATE_BYTES: u64 = 256 * 1024 * 1024;
 const SVG_RENDER_WORK_FLOOR_PIXELS: u64 = 16 * 1024 * 1024;
@@ -705,7 +707,7 @@ impl ColorNormalizer {
         if profile.len() > MAX_ICC_PROFILE_BYTES {
             return Self::fallback();
         }
-        let Ok(source) = moxcms::ColorProfile::new_from_slice(profile) else {
+        let Some(source) = crate::color::parse_bounded_icc_profile(profile) else {
             return Self::fallback();
         };
         Self::from_color_profile(&source)
@@ -1449,6 +1451,9 @@ fn validate_svg_element(
         if matches!(local_name.as_ref(), "style" | "stroke-dasharray") {
             return Err(Error::Decode(SVG_COMPLEX_FEATURE_ERROR.into()));
         }
+        if local_name.as_ref() == "stroke" && !attribute.value.trim().eq_ignore_ascii_case("none") {
+            return Err(Error::Decode(SVG_COMPLEX_FEATURE_ERROR.into()));
+        }
         if matches!(local_name.as_ref(), "d" | "points") {
             let value = attribute.value.as_bytes();
             *geometry_bytes = geometry_bytes.saturating_add(value.len());
@@ -1513,8 +1518,47 @@ fn validate_svg_render_budget(
     canvas_width: u32,
     canvas_height: u32,
 ) -> Result<(), Error> {
+    let mut precheck_nodes = 0_usize;
+    validate_svg_tree_nodes(tree.root(), &mut precheck_nodes)?;
     let mut budget = SvgRenderBudget::new(canvas_width, canvas_height)?;
     validate_svg_group_budget(tree.root(), 0, &mut budget)
+}
+
+/// Reject strokes, filters, masks, clips, images, and text before any group
+/// bounding-box query (`abs_layer_bounding_box`), which otherwise tessellates
+/// stroked paths with unbounded `stroke-width`.
+fn validate_svg_tree_nodes(group: &resvg::usvg::Group, nodes: &mut usize) -> Result<(), Error> {
+    *nodes = nodes.saturating_add(1);
+    if *nodes > MAX_SVG_RENDER_NODES {
+        return Err(Error::Decode(SVG_RENDER_WORK_ERROR.into()));
+    }
+    if !group.filters().is_empty() || group.clip_path().is_some() || group.mask().is_some() {
+        return Err(Error::Decode(SVG_COMPLEX_FEATURE_ERROR.into()));
+    }
+    for node in group.children() {
+        match node {
+            resvg::usvg::Node::Group(child) => validate_svg_tree_nodes(child, nodes)?,
+            resvg::usvg::Node::Path(path) => {
+                *nodes = nodes.saturating_add(1);
+                if *nodes > MAX_SVG_RENDER_NODES {
+                    return Err(Error::Decode(SVG_RENDER_WORK_ERROR.into()));
+                }
+                if path.stroke().is_some() {
+                    return Err(Error::Decode(SVG_COMPLEX_FEATURE_ERROR.into()));
+                }
+                if let Some(fill) = path.fill() {
+                    validate_svg_paint(fill.paint())?;
+                }
+            }
+            resvg::usvg::Node::Image(_) => {
+                return Err(Error::Decode(SVG_IMAGE_RESOURCE_ERROR.into()));
+            }
+            resvg::usvg::Node::Text(_) => {
+                return Err(Error::Decode(SVG_COMPLEX_FEATURE_ERROR.into()));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn validate_svg_group_budget(
@@ -1552,13 +1596,15 @@ fn validate_svg_group_budget(
             }
             resvg::usvg::Node::Path(path) => {
                 budget.record_node()?;
-                budget.record_path_segments(path.data().segments().count())?;
+                let segments = path.data().segments().count();
+                budget.record_path_segments(segments)?;
                 if let Some(fill) = path.fill() {
                     validate_svg_paint(fill.paint())?;
                     if path.is_visible()
                         && let Some(bounds) = path.abs_bounding_box()
                     {
                         budget.charge_paint_bounds(bounds.width(), bounds.height())?;
+                        budget.charge_scanline_edge_work(segments, bounds.height())?;
                     }
                 }
                 if path.stroke().is_some() {
@@ -1613,6 +1659,7 @@ struct SvgRenderBudget {
     nodes: usize,
     path_segments: usize,
     segment_tile_work: u64,
+    scanline_edge_work: u64,
 }
 
 impl SvgRenderBudget {
@@ -1631,6 +1678,7 @@ impl SvgRenderBudget {
             nodes: 0,
             path_segments: 0,
             segment_tile_work: 0,
+            scanline_edge_work: 0,
         })
     }
 
@@ -1643,6 +1691,9 @@ impl SvgRenderBudget {
     }
 
     fn record_path_segments(&mut self, segments: usize) -> Result<(), Error> {
+        if segments > MAX_SVG_SEGMENTS_PER_PATH {
+            return Err(Error::Decode(SVG_RENDER_WORK_ERROR.into()));
+        }
         self.path_segments = self.path_segments.saturating_add(segments);
         let horizontal_tiles = u64::from(self.canvas_width).div_ceil(8191);
         let vertical_tiles = u64::from(self.canvas_height).div_ceil(8191);
@@ -1658,6 +1709,23 @@ impl SvgRenderBudget {
         if self.path_segments > MAX_SVG_PATH_SEGMENTS
             || self.segment_tile_work > MAX_SVG_SEGMENT_TILE_WORK
         {
+            return Err(Error::Decode(SVG_RENDER_WORK_ERROR.into()));
+        }
+        Ok(())
+    }
+
+    fn charge_scanline_edge_work(&mut self, segments: usize, height: f32) -> Result<(), Error> {
+        let clipped_height =
+            u64::from(positive_f32_to_px(height)).min(u64::from(self.canvas_height));
+        let edge_work = u64::try_from(segments)
+            .ok()
+            .and_then(|count| count.checked_mul(clipped_height))
+            .ok_or_else(|| Error::Decode(SVG_RENDER_WORK_ERROR.into()))?;
+        self.scanline_edge_work = self
+            .scanline_edge_work
+            .checked_add(edge_work)
+            .ok_or_else(|| Error::Decode(SVG_RENDER_WORK_ERROR.into()))?;
+        if self.scanline_edge_work > MAX_SVG_SCANLINE_EDGE_WORK {
             return Err(Error::Decode(SVG_RENDER_WORK_ERROR.into()));
         }
         Ok(())
@@ -1795,6 +1863,47 @@ fn enforce_png_icc_limit(reader: &mut (impl Read + Seek)) -> Result<(), Error> {
     }
 }
 
+fn read_next_jpeg_marker(
+    reader: &mut (impl Read + Seek),
+    pending_marker: &mut Option<u8>,
+) -> Option<u8> {
+    if let Some(marker) = pending_marker.take() {
+        return Some(marker);
+    }
+    let mut byte = [0_u8; 1];
+    reader.read_exact(&mut byte).ok()?;
+    if byte[0] != 0xff {
+        return None;
+    }
+    loop {
+        reader.read_exact(&mut byte).ok()?;
+        if byte[0] != 0xff {
+            return Some(byte[0]);
+        }
+    }
+}
+
+fn skip_progressive_sos_scan(
+    reader: &mut (impl Read + Seek),
+    entropy_scanned_bytes: &mut u64,
+) -> Result<Option<u8>, Error> {
+    let mut len_buf = [0_u8; 2];
+    if reader.read_exact(&mut len_buf).is_err() {
+        return Ok(None);
+    }
+    let length = u16::from_be_bytes(len_buf);
+    if length < 2 {
+        return Ok(None);
+    }
+    if reader
+        .seek(SeekFrom::Current(i64::from(length - 2)))
+        .is_err()
+    {
+        return Ok(None);
+    }
+    scan_jpeg_entropy_to_next_marker(reader, entropy_scanned_bytes)
+}
+
 fn enforce_jpeg_metadata_limit(reader: &mut (impl Read + Seek)) -> Result<(), Error> {
     let mut soi = [0_u8; 2];
     if reader.read_exact(&mut soi).is_err() || soi != [0xff, 0xd8] {
@@ -1805,23 +1914,28 @@ fn enforce_jpeg_metadata_limit(reader: &mut (impl Read + Seek)) -> Result<(), Er
     let mut exif_bytes = 0_u64;
     let mut comment_bytes = 0_u64;
     let mut total_metadata_bytes = 0_u64;
+    let mut is_progressive = false;
+    let mut pending_marker: Option<u8> = None;
+    let mut entropy_scanned_bytes = 0_u64;
     let max_icc = u64::try_from(MAX_ICC_PROFILE_BYTES).unwrap_or(u64::MAX);
 
     for _ in 0..MAX_CONTAINER_CHUNKS {
-        let mut byte = [0_u8; 1];
-        if reader.read_exact(&mut byte).is_err() || byte[0] != 0xff {
+        let Some(marker) = read_next_jpeg_marker(reader, &mut pending_marker) else {
+            return Ok(());
+        };
+        if marker == 0xd9 {
             return Ok(());
         }
-        let marker = loop {
-            if reader.read_exact(&mut byte).is_err() {
+        is_progressive |= matches!(marker, 0xc2 | 0xc6 | 0xca | 0xce);
+        if marker == 0xda {
+            if !is_progressive {
                 return Ok(());
             }
-            if byte[0] != 0xff {
-                break byte[0];
-            }
-        };
-        if matches!(marker, 0xda | 0xd9) {
-            return Ok(());
+            let Some(next) = skip_progressive_sos_scan(reader, &mut entropy_scanned_bytes)? else {
+                return Ok(());
+            };
+            pending_marker = Some(next);
+            continue;
         }
         if matches!(marker, 0x00 | 0x01 | 0xd0..=0xd8) {
             continue;
@@ -1882,8 +1996,7 @@ fn enforce_jpeg_metadata_limit(reader: &mut (impl Read + Seek)) -> Result<(), Er
             }
         }
 
-        let remaining = payload_len.saturating_sub(consumed);
-        let Ok(offset) = i64::try_from(remaining) else {
+        let Ok(offset) = i64::try_from(payload_len.saturating_sub(consumed)) else {
             return Ok(());
         };
         if reader.seek(SeekFrom::Current(offset)).is_err() {
@@ -1893,6 +2006,49 @@ fn enforce_jpeg_metadata_limit(reader: &mut (impl Read + Seek)) -> Result<(), Er
     Err(Error::Decode(
         "JPEG contains too many header segments".into(),
     ))
+}
+
+fn scan_jpeg_entropy_to_next_marker(
+    reader: &mut (impl Read + Seek),
+    scanned_bytes: &mut u64,
+) -> Result<Option<u8>, Error> {
+    let mut buf = [0_u8; 16 * 1024];
+    let mut saw_ff = false;
+    loop {
+        let Ok(read) = reader.read(&mut buf) else {
+            return Ok(None);
+        };
+        if read == 0 {
+            return Ok(None);
+        }
+        for (index, &byte) in buf[..read].iter().enumerate() {
+            if saw_ff {
+                if byte == 0xff {
+                    continue;
+                }
+                saw_ff = false;
+                if byte == 0x00 || (0xd0..=0xd7).contains(&byte) {
+                    continue;
+                }
+                let unread = read - index - 1;
+                if unread > 0 {
+                    let back = i64::try_from(unread).unwrap_or(0);
+                    if reader.seek(SeekFrom::Current(-back)).is_err() {
+                        return Ok(None);
+                    }
+                }
+                *scanned_bytes = scanned_bytes.saturating_add((index + 1) as u64);
+                return Ok(Some(byte));
+            }
+            if byte == 0xff {
+                saw_ff = true;
+            }
+        }
+        *scanned_bytes = scanned_bytes.saturating_add(read as u64);
+        if *scanned_bytes > JPEG_EOI_MAX_STREAM {
+            return Err(Error::Decode("JPEG stream exceeds safety limit".into()));
+        }
+    }
 }
 
 fn enforce_webp_icc_limit(reader: &mut (impl Read + Seek)) -> Result<(), Error> {
@@ -2170,17 +2326,24 @@ fn validate_dimensions(width: u32, height: u32) -> Result<usize, Error> {
 
 const MAX_JXL_CONTAINER_BOXES: usize = 1024;
 const MAX_JXL_FRAMES: usize = 1024;
-// `jxl-frame`'s `Splines::parse` pre-allocates `Vec<QuantSpline>::with_capacity`
-// up to `min(1 << 24, num_pixels / 4)` without consulting `AllocTracker`.
-// Capping frames with splines to 65,536 pixels bounds that untracked allocation
-// to ~9 MiB instead of multi-gigabyte OOM aborts.
-const MAX_JXL_SPLINE_FRAME_PIXELS: u64 = 65_536;
+// `jxl-frame`'s `Splines::parse` and `Patches::parse` pre-allocate large
+// vectors without consulting `AllocTracker`. Capping frames with splines or
+// patches to 65,536 pixels bounds those untracked allocations instead of
+// allowing multi-gigabyte OOM aborts (tracked upstream in #371).
+const MAX_JXL_UNTRACKED_FEATURE_FRAME_PIXELS: u64 = 65_536;
 const OPENEXR_MAGIC: [u8; 4] = [0x76, 0x2f, 0x31, 0x01];
 const MAX_EXR_HEADER_BYTES: usize = 4 * 1024 * 1024;
 const MAX_EXR_PARTS: usize = 64;
 const MAX_EXR_ATTRIBUTES_PER_PART: usize = 512;
 const MAX_EXR_CHANNELS: usize = 64;
 const MAX_EXR_CHUNKS: u64 = 262_144;
+// Bound single compressed OpenEXR block/tile allocations (`exr` pre-allocates
+// `Vec::with_capacity(data_size)` up to `Header::max_block_byte_size()`).
+const MAX_EXR_BLOCK_BYTES: u64 = 32 * 1024 * 1024;
+// `exr`'s `unpack_rle_tokens` uses `!= expected_byte_size`, allowing up to 64x
+// memory amplification on overshoot. Cap RLE blocks to 1 MiB (<= 64 MiB worst
+// case), which still permits full 65,535px RGBA f32 scanlines and 256x256 tiles.
+const MAX_EXR_RLE_BLOCK_BYTES: u64 = 1024 * 1024;
 
 fn validate_jxl_loaded_frames(image: &jxl_oxide::JxlImage) -> Result<(), Error> {
     let loaded_frames = image.num_loaded_frames();
@@ -2196,9 +2359,11 @@ fn validate_jxl_loaded_frames(image: &jxl_oxide::JxlImage) -> Result<(), Error> 
         let header = frame.header();
         validate_dimensions(header.width, header.height)?;
         let frame_pixels = u64::from(header.width).saturating_mul(u64::from(header.height));
-        if header.flags.splines() && frame_pixels > MAX_JXL_SPLINE_FRAME_PIXELS {
+        if (header.flags.splines() || header.flags.patches())
+            && frame_pixels > MAX_JXL_UNTRACKED_FEATURE_FRAME_PIXELS
+        {
             return Err(Error::Decode(
-                "JXL splines on large frames exceed safety limits".into(),
+                "JXL splines or patches on large frames exceed safety limits".into(),
             ));
         }
     }
@@ -2734,18 +2899,38 @@ fn check_openexr_part_limits(
     let max_layer_bytes = pixels
         .checked_mul(bpp)
         .ok_or_else(|| Error::Decode("OpenEXR layer size overflowed".into()))?;
-    if max_scanline_block > viewr_protocol::MAX_RGBA_BYTES
+    let (chunks, max_block_bytes) = if let Some(tiles) = tile_desc {
+        if tiles.width == 0
+            || tiles.height == 0
+            || tiles.width > u64::from(MAX_DECODE_DIMENSION)
+            || tiles.height > u64::from(MAX_DECODE_DIMENSION)
+        {
+            return Err(Error::Decode(
+                "OpenEXR tile dimensions exceed safety limits".into(),
+            ));
+        }
+        let max_tile_block = tiles
+            .width
+            .checked_mul(tiles.height)
+            .and_then(|px| px.checked_mul(bpp))
+            .ok_or_else(|| Error::Decode("OpenEXR tile block size overflowed".into()))?;
+        (exr_tile_chunk_count(width, height, tiles)?, max_tile_block)
+    } else {
+        (height.div_ceil(scanlines_per_block), max_scanline_block)
+    };
+    let block_limit = if compression == Some(1) {
+        MAX_EXR_RLE_BLOCK_BYTES
+    } else {
+        MAX_EXR_BLOCK_BYTES
+    };
+    if max_block_bytes > block_limit
+        || max_scanline_block > viewr_protocol::MAX_RGBA_BYTES
         || max_layer_bytes > viewr_protocol::MAX_RGBA_BYTES.saturating_mul(4)
     {
         return Err(Error::Decode(
             "OpenEXR pixel allocation exceeds safety limits".into(),
         ));
     }
-    let chunks = if let Some(tiles) = tile_desc {
-        exr_tile_chunk_count(width, height, tiles)?
-    } else {
-        height.div_ceil(scanlines_per_block)
-    };
     if chunks > MAX_EXR_CHUNKS {
         return Err(Error::Decode(
             "OpenEXR tile chunk count exceeds safety limits".into(),
@@ -5476,5 +5661,106 @@ mod tests {
         let truncated = build_anmf_alph_non_vp8(200, 44);
         let err = super::enforce_webp_icc_limit(&mut Cursor::new(truncated)).unwrap_err();
         assert!(err.to_string().contains("truncated"), "{err}");
+    }
+
+    #[test]
+    fn openexr_preflight_rejects_oversized_tile_and_rle_blocks() {
+        // 1x1 dataWindow with 20,000x20,000 tiles would allow a 2 GiB chunk pre-allocation.
+        let huge_tile = super::ExrTileDesc {
+            width: 20_000,
+            height: 20_000,
+            level_mode: 0,
+            rounding_mode: 0,
+        };
+        let err =
+            super::check_openexr_part_limits(Some((1, 1)), Some(huge_tile), Some(16), Some(0))
+                .unwrap_err();
+        assert!(err.to_string().contains("safety limits"), "{err}");
+
+        // RLE compression (1) with a 2 MiB block could amplify 64x into 128 MiB+.
+        let large_rle_tile = super::ExrTileDesc {
+            width: 512,
+            height: 256,
+            level_mode: 0,
+            rounding_mode: 0,
+        };
+        let err = super::check_openexr_part_limits(
+            Some((512, 256)),
+            Some(large_rle_tile),
+            Some(16),
+            Some(1),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("safety limits"), "{err}");
+
+        // Normal 64x64 RGBA f32 RLE tile (64 KiB) remains accepted.
+        let small_rle_tile = super::ExrTileDesc {
+            width: 64,
+            height: 64,
+            level_mode: 0,
+            rounding_mode: 0,
+        };
+        assert!(
+            super::check_openexr_part_limits(
+                Some((256, 256)),
+                Some(small_rle_tile),
+                Some(16),
+                Some(1),
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn svg_rejects_huge_stroke_before_group_layer_tessellation_and_caps_scanline_work() {
+        use std::fmt::Write as _;
+
+        let stroked_group = br#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+            <g opacity="0.5"><path stroke="black" stroke-width="1e12" fill="none" d="M 0 0 C 10 0 0 10 10 10"/></g>
+        </svg>"#;
+        let Err(err) = DecodedImage::load_svg_bytes(stroked_group) else {
+            panic!("huge stroke inside isolated group must be rejected");
+        };
+        assert!(err.to_string().contains("safety profile"), "{err}");
+
+        // Tall path with many full-height diagonal segments exceeds scanline edge work.
+        let mut tall_diag = String::from(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="8000"><path fill="black" d="M 0 0"#,
+        );
+        for index in 0..700 {
+            let x = (index % 90) + 5;
+            let y = if index % 2 == 0 { 7999 } else { 0 };
+            let _ = write!(tall_diag, " L {x} {y}");
+        }
+        tall_diag.push_str(r#" Z"/></svg>"#);
+        let Err(err) = DecodedImage::load_svg_bytes(tall_diag.as_bytes()) else {
+            panic!("tall high-segment SVG path must be rejected");
+        };
+        assert!(err.to_string().contains("safety limit"), "{err}");
+    }
+
+    #[test]
+    fn progressive_jpeg_inter_scan_metadata_flood_is_rejected() {
+        let mut jpeg = Vec::new();
+        jpeg.extend_from_slice(&[0xff, 0xd8]); // SOI
+        // Minimal SOF2 (progressive) 1x1 marker.
+        jpeg.extend_from_slice(&[0xff, 0xc2, 0x00, 0x0b, 8, 0, 1, 0, 1, 1, 1, 0x11, 0]);
+        // Minimal SOS header + 2 entropy bytes (including 0xFF 0x00 stuffed byte).
+        jpeg.extend_from_slice(&[0xff, 0xda, 0x00, 0x08, 1, 1, 0, 0, 63, 0]);
+        jpeg.extend_from_slice(&[0x12, 0xff, 0x00, 0x34]);
+        // Inter-scan APP2 ICC_PROFILE segments totaling > 10 MiB.
+        let chunk_payload = 60_000_usize;
+        let seg_len = u16::try_from(2 + 14 + chunk_payload).unwrap();
+        for seq in 1..=180_u8 {
+            jpeg.extend_from_slice(&[0xff, 0xe2]);
+            jpeg.extend_from_slice(&seg_len.to_be_bytes());
+            jpeg.extend_from_slice(b"ICC_PROFILE\0");
+            jpeg.extend_from_slice(&[seq, 180]);
+            jpeg.extend(std::iter::repeat_n(0_u8, chunk_payload));
+        }
+        jpeg.extend_from_slice(&[0xff, 0xd9]); // EOI
+
+        let err = super::enforce_jpeg_metadata_limit(&mut Cursor::new(jpeg)).unwrap_err();
+        assert!(err.to_string().contains("ICC profile"), "{err}");
     }
 }

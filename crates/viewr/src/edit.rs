@@ -259,6 +259,12 @@ impl SaveDestination {
             .file_name()
             .filter(|name| !name.is_empty())
             .ok_or_else(|| Error::Encode("Save As destination requires a filename".into()))?;
+        #[cfg(target_os = "windows")]
+        if crate::fs::is_windows_reserved_filename(file_name) {
+            return Err(Error::Encode(
+                "Save As destination cannot use a reserved Windows filename".into(),
+            ));
+        }
         let requested_parent = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -657,7 +663,7 @@ fn commit_temporary_with_hook(
             #[cfg(target_os = "windows")]
             {
                 let temporary = temporary.into_temp_path();
-                crate::fs::replace_file(&destination.path, &temporary, None).map_err(|_| {
+                crate::fs::replace_file_no_follow(&destination.path, &temporary).map_err(|_| {
                     Error::Encode(
                         "could not replace the destination with the completed output".into(),
                     )
@@ -856,13 +862,27 @@ fn webp_exif_chunk_payload(metadata: &Metadata) -> Result<Vec<u8>, Error> {
     Ok(payload.to_vec())
 }
 
+// JPEG APP1 length is u16 (max 65,535) minus 2 length bytes and 6-byte "Exif\0\0".
+const MAX_JPEG_APP1_EXIF_BYTES: usize = 65_527;
+
 fn write_metadata_to_open_file(
     metadata: &Metadata,
     file: &mut std::fs::File,
     format: ImageFormat,
 ) -> Result<(), Error> {
     let file_type = match format {
-        ImageFormat::Jpeg => FileExtension::JPEG,
+        ImageFormat::Jpeg => {
+            let encoded_exif = metadata
+                .encode()
+                .map_err(|_| Error::Encode("could not encode EXIF metadata for JPEG".into()))?;
+            if encoded_exif.len() > MAX_JPEG_APP1_EXIF_BYTES {
+                return Err(Error::Encode(
+                    "EXIF metadata exceeds the JPEG 64 KiB APP1 limit; save as PNG/WebP or turn retain EXIF off"
+                        .into(),
+                ));
+            }
+            FileExtension::JPEG
+        }
         ImageFormat::Png => FileExtension::PNG {
             as_zTXt_chunk: true,
         },
@@ -918,6 +938,8 @@ fn normalize_export_metadata(metadata: &mut Metadata, width: u32, height: u32) {
         ExifTag::ExifImageHeight(Vec::new()),
         ExifTag::ThumbnailOffset(Vec::new(), Vec::new()),
         ExifTag::ThumbnailLength(Vec::new()),
+        ExifTag::StripOffsets(Vec::new(), Vec::new()),
+        ExifTag::StripByteCounts(Vec::new()),
     ] {
         metadata.remove_tag(tag);
     }
@@ -1941,6 +1963,46 @@ mod tests {
         assert_eq!((round_tripped.width, round_tripped.height), (width, height));
         assert_eq!(round_tripped.rgba, rgba);
         assert!(file_has_description(&dst_webp, "webp-retain-exif-check"));
+    }
+
+    #[test]
+    fn normalize_export_metadata_strips_ifd1_strip_thumbnail_tags_and_jpeg_rejects_oversized_exif()
+    {
+        let mut meta = Metadata::new();
+        meta.set_tag(ExifTag::StripOffsets(vec![128], vec![vec![0xaa; 16]]));
+        meta.set_tag(ExifTag::StripByteCounts(vec![16]));
+        super::normalize_export_metadata(&mut meta, 16, 16);
+        assert!(!meta.into_iter().any(|tag| matches!(
+            tag,
+            ExifTag::StripOffsets(..) | ExifTag::StripByteCounts(..)
+        )));
+
+        let mut huge_meta = Metadata::new();
+        huge_meta.set_tag(ExifTag::ImageDescription("X".repeat(70_000)));
+        let mut temp = tempfile::NamedTempFile::new().unwrap();
+        let img = DecodedImage {
+            rgba: vec![128; 4 * 4 * 4],
+            width: 4,
+            height: 4,
+            color_profile: crate::decode::ColorProfileStatus::AssumedSrgb,
+            working_color: WorkingColorEncoding::SRGB_RGBA8,
+            decode_proof: None,
+        };
+        super::encode_pixels_only(
+            &img,
+            temp.as_file_mut(),
+            Path::new("out.jpg"),
+            image::ImageFormat::Jpeg,
+            img.rgba.len(),
+        )
+        .unwrap();
+        let err = super::write_metadata_to_open_file(
+            &huge_meta,
+            temp.as_file_mut(),
+            image::ImageFormat::Jpeg,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("64 KiB APP1"), "{err}");
     }
 
     fn encode_and_stamp_description(img: &DecodedImage, path: &Path, text: &str) {

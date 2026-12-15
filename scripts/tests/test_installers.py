@@ -753,6 +753,25 @@ class WindowsInstallerContractTests(unittest.TestCase):
         snippet = ps1[start : start + 420]
         self.assertIn("IsNullOrEmpty($userPath)", snippet)
 
+    def test_network_requests_set_timeouts_and_extraction_counts_real_bytes(
+        self,
+    ) -> None:
+        ps1 = (REPOSITORY_ROOT / "install.ps1").read_text(encoding="utf-8")
+        for line in ps1.splitlines():
+            stripped = line.strip()
+            if stripped.startswith(
+                (
+                    "Invoke-RestMethod ",
+                    "$release = Invoke-RestMethod ",
+                    "Invoke-WebRequest ",
+                )
+            ):
+                self.assertIn("-TimeoutSec 60", stripped)
+                self.assertIn("-MaximumRedirection 5", stripped)
+        self.assertNotIn("ExtractToDirectory(", ps1)
+        self.assertIn("$extractedBytes += [int64]$read", ps1)
+        self.assertIn("$extractedBytes -gt $maxUncompressedBytes", ps1)
+
 
 if __name__ == "__main__":
     unittest.main()

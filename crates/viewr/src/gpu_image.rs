@@ -38,6 +38,12 @@ pub(crate) struct ImagePreview {
 }
 
 impl ImagePreview {
+    /// Whether this prepared preview matches `image` and `spec` for upload.
+    #[must_use]
+    pub(crate) fn matches_image(&self, image: &DecodedImage, spec: PreviewSpec) -> bool {
+        self.spec == spec && self.working_color == image.working_color
+    }
+
     /// Retain a prepared display image as decoded pixels for a transient collage.
     pub(crate) fn into_decoded_image(self, color_profile: ColorProfileStatus) -> DecodedImage {
         DecodedImage {
@@ -792,5 +798,30 @@ mod tests {
         assert_eq!(mip_level_count((4_000, 3_000)), 12);
         assert_eq!(mip_level_count((8_192, 4_096)), 14);
         assert_eq!(mip_level_count((0, 0)), 1);
+    }
+
+    #[test]
+    fn image_preview_matches_image_checks_spec_and_working_color() {
+        let image = decoded_image(vec![128; 8 * 4 * 4], 8, 4, WorkingColorEncoding::SRGB_RGBA8);
+        let spec = PreviewSpec {
+            source_size: (8, 4),
+            width: 4,
+            height: 2,
+        };
+        let preview = prepare_image_preview(&image, spec, || false)
+            .unwrap()
+            .unwrap();
+        assert!(preview.matches_image(&image, spec));
+
+        let different_spec = PreviewSpec { width: 2, ..spec };
+        assert!(!preview.matches_image(&image, different_spec));
+
+        let p3_image = decoded_image(
+            vec![128; 8 * 4 * 4],
+            8,
+            4,
+            WorkingColorEncoding::DISPLAY_P3_RGBA8,
+        );
+        assert!(!preview.matches_image(&p3_image, spec));
     }
 }

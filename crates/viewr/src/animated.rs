@@ -343,6 +343,11 @@ impl AnimationPlayback {
         self.animation.frames.len()
     }
 
+    #[must_use]
+    pub(crate) fn all_frames_fit(&self, fits: impl Fn(&DecodedImage) -> bool) -> bool {
+        self.animation.frames.iter().all(|frame| fits(&frame.image))
+    }
+
     pub(crate) const fn is_playing(&self) -> bool {
         self.playing
     }
@@ -865,5 +870,13 @@ mod tests {
         assert!(!playback.advance(now + Duration::from_millis(120)));
         assert!(!playback.is_playing());
         assert!(playback.finished());
+    }
+
+    #[test]
+    fn all_frames_fit_reports_false_when_any_frame_fails_predicate() {
+        let now = Instant::now();
+        let playback = playback(AnimationRepeat::Infinite, now);
+        assert!(playback.all_frames_fit(|frame| frame.width <= 16 && frame.height <= 16));
+        assert!(!playback.all_frames_fit(|frame| frame.width == 0));
     }
 }

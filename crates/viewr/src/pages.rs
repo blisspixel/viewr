@@ -256,6 +256,11 @@ impl DecodedPages {
         self.frames.len()
     }
 
+    #[must_use]
+    pub(crate) fn all_frames_fit(&self, fits: impl Fn(&DecodedImage) -> bool) -> bool {
+        self.frames.iter().all(|frame| fits(&frame.image))
+    }
+
     fn frame_image(&self, index: usize) -> Arc<DecodedImage> {
         Arc::clone(&self.frames[index].image)
     }
@@ -1238,5 +1243,25 @@ mod tests {
             panic!("overlapping ICO directory entries must be rejected");
         };
         assert!(err.to_string().contains("overlapping"), "{err}");
+    }
+
+    #[test]
+    fn decoded_pages_all_frames_fit_evaluates_every_page() {
+        let make = |width: u32, height: u32| PageFrame {
+            image: Arc::new(DecodedImage {
+                rgba: vec![0; (width * height * 4) as usize],
+                width,
+                height,
+                color_profile: crate::decode::ColorProfileStatus::TaggedSrgb,
+                working_color: crate::color::WorkingColorEncoding::SRGB_RGBA8,
+                decode_proof: None,
+            }),
+        };
+        let pages = DecodedPages {
+            kind: PageKind::Tiff,
+            frames: vec![make(16, 16), make(64, 16)],
+        };
+        assert!(pages.all_frames_fit(|frame| frame.width <= 64));
+        assert!(!pages.all_frames_fit(|frame| frame.width <= 32));
     }
 }

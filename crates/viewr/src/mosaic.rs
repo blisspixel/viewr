@@ -105,17 +105,39 @@ pub(crate) fn display_pixel_budget(current_bytes: usize, remaining_slots: usize)
 }
 
 /// Preserve the complete frame at a bounded display resolution off the UI thread.
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "convenience wrapper used by unit tests; production uses prepare_display_image_for_limits"
+    )
+)]
 pub(crate) fn prepare_display_image(
     image: Arc<DecodedImage>,
+    max_pixels: u64,
+    is_cancelled: impl Fn() -> bool,
+) -> Result<Option<Arc<DecodedImage>>, Error> {
+    prepare_display_image_for_limits(image, MAX_DISPLAY_EDGE, max_pixels, is_cancelled)
+}
+
+/// Preserve the complete frame off the UI thread while honoring both the collage
+/// tile ceiling and the active GPU adapter's texture/pixel limits.
+pub(crate) fn prepare_display_image_for_limits(
+    image: Arc<DecodedImage>,
+    max_edge: u32,
     max_pixels: u64,
     is_cancelled: impl Fn() -> bool,
 ) -> Result<Option<Arc<DecodedImage>>, Error> {
     if is_cancelled() {
         return Ok(None);
     }
-    let Some(spec) =
-        crate::gpu_image::preview_spec((image.width, image.height), MAX_DISPLAY_EDGE, max_pixels)
-    else {
+    let effective_edge = MAX_DISPLAY_EDGE.min(max_edge.max(1));
+    let effective_pixels = max_pixels.clamp(1, MAX_DISPLAY_PIXELS);
+    let Some(spec) = crate::gpu_image::preview_spec(
+        (image.width, image.height),
+        effective_edge,
+        effective_pixels,
+    ) else {
         return Ok(Some(image));
     };
     Ok(
@@ -941,5 +963,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn prepare_display_image_for_limits_clamps_to_smaller_adapter_edge_and_pixels() {
+        let image = Arc::new(DecodedImage {
+            rgba: vec![0_u8; 2048 * 512 * 4],
+            width: 2048,
+            height: 512,
+            color_profile: ColorProfileStatus::TaggedSrgb,
+            working_color: WorkingColorEncoding::SRGB_RGBA8,
+            decode_proof: None,
+        });
+        let scaled = prepare_display_image_for_limits(Arc::clone(&image), 512, 4_000_000, || false)
+            .unwrap()
+            .unwrap();
+        assert!(scaled.width <= 512 && scaled.height <= 512);
+
+        let pixel_capped = prepare_display_image_for_limits(image, 4096, 16_384, || false)
+            .unwrap()
+            .unwrap();
+        assert!(u64::from(pixel_capped.width) * u64::from(pixel_capped.height) <= 16_384);
     }
 }

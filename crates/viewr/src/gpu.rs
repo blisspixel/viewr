@@ -718,9 +718,16 @@ impl Renderer {
         self.surface.configure(&self.device, &self.config);
     }
 
-    /// Reconfigure the surface after it is lost or outdated.
+    /// Return the adapter's texture edge and pixel upload ceilings.
+    #[must_use]
+    pub(crate) const fn upload_limits(&self) -> (u32, u64) {
+        (self.max_dim, self.max_base_pixels)
+    }
+
+    /// Reconfigure the surface after it is lost or outdated and schedule a redraw.
     pub fn reconfigure(&mut self) {
         self.surface.configure(&self.device, &self.config);
+        self.window.request_redraw();
     }
 
     /// Draw one frame: clear to the background and draw the image if present.

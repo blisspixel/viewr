@@ -869,10 +869,14 @@ impl ChromeViewModel {
     }
 
     /// The viewing strip shows rating state only when there is rating data or
-    /// an actionable JPEG rating state. Format scope belongs in the menu.
+    /// an actionable JPEG rating state. Loading and load-failure states already
+    /// appear in the top-strip open status, while format scope belongs in the
+    /// menu.
     #[must_use]
     pub(crate) fn rating_strip_label(self) -> Option<String> {
         if !self.input.dock.has_image
+            || self.input.is_opening
+            || self.input.load_failed
             || (self.input.rating_state == crate::ratings::RatingState::Unrated
                 && self.input.rating_capability
                     == crate::ratings::RatingWriteCapability::ReadOnlyFormat)
@@ -2295,6 +2299,7 @@ mod tests {
         input.rating_capability = crate::ratings::RatingWriteCapability::UnsafeSource;
         input.load_failed = true;
         let failed = ChromeViewModel::new(input);
+        assert!(failed.rating_strip_label().is_none());
         assert_eq!(failed.rating_menu_label(), "Rating: Image unavailable");
         assert_eq!(
             failed.rating_unavailable_text(),
@@ -2304,6 +2309,7 @@ mod tests {
         input.load_failed = false;
         input.is_opening = true;
         let opening = ChromeViewModel::new(input);
+        assert!(opening.rating_strip_label().is_none());
         assert_eq!(opening.rating_menu_label(), "Rating: Loading image");
         assert_eq!(
             opening.rating_unavailable_text(),

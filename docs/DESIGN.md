@@ -133,16 +133,18 @@ disappears. This spec is the converged result of two rounds of design critique
   and pan inside the existing 640 MiB transient cache budget with no new disk
   storage. Identical dimensions stay pixel-aligned at 100% and all zoom levels;
   different dimensions align by relative normalized position and state that in
-  the bottom status bar. `Tab` switches focus between left and right panes,
-  `Left`/`Right`/`Page Up`/`Page Down`/`Home`/`End` and mouse Back/Forward step
-  the focused side, `1`-`5`/`0` rate the focused side through the fail-closed
-  XMP write path, `Delete`/`Shift+Delete`/`U` trash, permanently delete, and
-  undo, `Space` or `Ctrl/Cmd+0` fits, `Ctrl/Cmd+1` shows 100%, double-click
-  toggles Fit/100%, `+`/`-`/wheel and drag zoom and pan both panes together,
-  `Enter` opens the focused photo, and `Escape` (or `Shift+C`) returns to the
-  previous view (single photo or collage). If removals leave fewer than two
-  matching photos, compare exits cleanly to the surviving photo (or back to
-  collage when entered from collage). Edit tools (Crop and Spot Heal) are
+  the bottom status bar. `Tab` and `Shift+Tab` switch focus between left and
+  right panes, `Left`/`Right`/`Page Up`/`Page Down`/`Home`/`End` and mouse
+  Back/Forward step the focused side, `1`-`5`/`0` rate the focused side through
+  the fail-closed XMP write path, `Delete`/`Shift+Delete`/`U` trash,
+  permanently delete, and undo, `Ctrl/Cmd+C` copies the focused photo, `Space`
+  or `Ctrl/Cmd+0` fits, `Ctrl/Cmd+1` shows 100%, double-click toggles Fit/100%,
+  `+`/`-`/wheel, trackpad pinch, and drag zoom and pan both panes together,
+  `Enter` or `Down` opens the focused photo, `Shift+G` switches to or returns
+  to full-image collage, and `Escape` (or `Shift+C`) returns to the previous
+  view (single photo or collage). If removals leave fewer than two matching
+  photos, compare exits cleanly to the surviving photo (or back to collage when
+  entered from collage). Edit tools (Crop, Spot Heal, rotate, and flip) are
   refused with a status notice while compare is active.
 - Image Information: an optional 304px panel contains file facts and the explicit
   export-privacy checkbox. Its Source Privacy section reports bounded EXIF tag and
@@ -180,8 +182,8 @@ disappears. This spec is the converged result of two rounds of design critique
   groups Free, Original, 1:1, landscape and portrait photo/video ratios, plus
   numeric custom width and height. A swap control reverses the active ratio.
   Esc cancels; Enter applies.
-- Zoom is focal-point anchored (pixel under cursor stays put). Trackpad pixel
-  deltas and wheel detents both supported.
+- Zoom is focal-point anchored (pixel under cursor stays put). Trackpad pinch
+  gestures, trackpad pixel deltas, and wheel detents are all supported.
 - Image view defaults to the hand tool: the resting cursor is Grab and left-drag
   pans directly, with Grabbing during the drag. Windows uses outlined open and
   closed hand silhouettes inside a 24 logical pixel cursor canvas, rasterized at

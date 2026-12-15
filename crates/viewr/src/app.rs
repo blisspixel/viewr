@@ -572,6 +572,17 @@ impl MosaicView {
     }
 }
 
+type ComparePreviewJob =
+    OneShotJob<(PathBuf, Arc<AtomicBool>), Result<Option<crate::gpu_image::ImagePreview>, String>>;
+
+struct WakeOnDrop(EventLoopProxy<UserEvent>);
+
+impl Drop for WakeOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.send_event(UserEvent::Wake);
+    }
+}
+
 #[derive(Default)]
 struct CompareView {
     pair: Option<crate::compare::ComparePair>,
@@ -580,6 +591,8 @@ struct CompareView {
     uploaded_paths: [Option<PathBuf>; 2],
     pane_observations: [Option<(PathBuf, crate::ratings::RatingObservation)>; 2],
     observe_jobs: [Option<OneShotJob<PathBuf, crate::ratings::RatingObservation>>; 2],
+    preview_jobs: [Option<ComparePreviewJob>; 2],
+    prepared_previews: [Option<(PathBuf, crate::gpu_image::ImagePreview)>; 2],
     pending_rating: Option<(PathBuf, RatingAssignment)>,
     coherence_job: Option<OneShotJob<(), Vec<PathBuf>>>,
     unavailable_paths: HashSet<PathBuf>,
@@ -589,6 +602,33 @@ struct CompareView {
 }
 
 impl CompareView {
+    fn cancel_preview_jobs(&mut self) {
+        for slot in &mut self.preview_jobs {
+            if let Some(job) = slot.take() {
+                job.context().1.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    fn clear_slot_preview(&mut self, slot: usize) {
+        if let Some(job) = self.preview_jobs[slot].take() {
+            job.context().1.store(true, Ordering::Release);
+        }
+        self.prepared_previews[slot] = None;
+    }
+
+    fn take_prepared_preview(&mut self, path: &Path) -> Option<crate::gpu_image::ImagePreview> {
+        for entry in &mut self.prepared_previews {
+            if entry
+                .as_ref()
+                .is_some_and(|(candidate, _)| candidate.as_path() == path)
+            {
+                return entry.take().map(|(_, preview)| preview);
+            }
+        }
+        None
+    }
+
     fn is_active(&self) -> bool {
         self.pair.is_some()
     }
@@ -1810,6 +1850,8 @@ impl App {
     }
 
     fn reset_prefetch_for_playlist_change(&mut self) {
+        self.clear_transient_pointer_state();
+        self.compare.cancel_preview_jobs();
         self.mosaic = MosaicView::default();
         self.compare = CompareView::default();
         if let Some(renderer) = self.renderer.as_mut() {
@@ -2362,7 +2404,74 @@ impl App {
                 }
             }
         }
+        self.poll_compare_previews();
         self.poll_compare_coherence_job();
+    }
+
+    fn poll_compare_previews(&mut self) {
+        let mut completed_any = false;
+        for slot in 0..2 {
+            let Some(polled) = self.compare.preview_jobs[slot]
+                .as_ref()
+                .map(OneShotJob::poll)
+            else {
+                continue;
+            };
+            match polled {
+                JobPoll::Pending => {}
+                JobPoll::Ready(Ok(Some(preview))) => {
+                    let (path, _) = self.compare.preview_jobs[slot]
+                        .take()
+                        .expect("compare preview job exists")
+                        .into_context();
+                    if self.compare.is_active()
+                        && self.compare.pane_paths[slot].as_deref() == Some(path.as_path())
+                    {
+                        self.compare.prepared_previews[slot] = Some((path, preview));
+                        completed_any = true;
+                    }
+                }
+                JobPoll::Ready(Ok(None)) => {
+                    let _ = self.compare.preview_jobs[slot].take();
+                }
+                JobPoll::Ready(Err(error)) => {
+                    let (path, _) = self.compare.preview_jobs[slot]
+                        .take()
+                        .expect("compare preview job exists")
+                        .into_context();
+                    log::warn!(
+                        "two-up compare preview omitted {}: {error}",
+                        prefetch::privacy_safe_file_name(&path)
+                    );
+                    if self.compare.is_active()
+                        && self.compare.pane_paths[slot].as_deref() == Some(path.as_path())
+                    {
+                        self.compare.display_limited = true;
+                        self.compare.unavailable_paths.insert(path.clone());
+                        self.remove_prefetched_image(&path);
+                        self.request_redraw();
+                    }
+                }
+                JobPoll::Disconnected => {
+                    let (path, _) = self.compare.preview_jobs[slot]
+                        .take()
+                        .expect("compare preview job exists")
+                        .into_context();
+                    if self.compare.is_active()
+                        && self.compare.pane_paths[slot].as_deref() == Some(path.as_path())
+                    {
+                        self.compare.display_limited = true;
+                        self.compare.unavailable_paths.insert(path.clone());
+                        self.remove_prefetched_image(&path);
+                        self.request_redraw();
+                    }
+                }
+            }
+        }
+        if completed_any {
+            self.sync_compare_gpu();
+            self.request_redraw();
+        }
     }
 
     fn poll_compare_coherence_job(&mut self) {
@@ -2384,6 +2493,7 @@ impl App {
                                 self.prefetch_schedule.allow(&stale_path);
                                 self.compare.uploaded_paths[slot] = None;
                                 self.compare.observe_jobs[slot] = None;
+                                self.compare.clear_slot_preview(slot);
                                 self.compare.clear_cached_observation(&stale_path);
                                 if self
                                     .compare
@@ -2996,6 +3106,12 @@ impl App {
             PresentationKind::Cropped => {
                 self.unsaved_crop = true;
                 self.heal.reset_for_image();
+                if self.auxiliary_job.is_none()
+                    && let Some(recovery) = crop_recovery
+                {
+                    self.auxiliary_job = recovery.into_restored_edit_state().auxiliary_job;
+                    self.poll_auxiliary_load();
+                }
                 self.show_toast(self.language.localize(tr!("Crop applied")));
             }
         }
@@ -3017,6 +3133,14 @@ impl App {
             let prefetch = &self.prefetch;
             self.prefetch_sources
                 .retain(|candidate, _| prefetch.contains(candidate));
+            for slot in 0..2 {
+                if self.compare.prepared_previews[slot]
+                    .as_ref()
+                    .is_some_and(|(candidate, _)| !self.prefetch.contains(candidate))
+                {
+                    self.compare.prepared_previews[slot] = None;
+                }
+            }
             self.compare.memory_limited = current_bytes >= crate::mosaic::MAX_CACHE_BYTES;
             self.compare.uploaded_paths = [None, None];
             self.sync_compare_gpu();
@@ -3320,10 +3444,28 @@ impl App {
         if let Some(playlist) = self.playlist.as_mut() {
             playlist.set_rating(&path, rating.state);
         }
+        if self.has_pixel_edits_blocking_sequence() {
+            self.request_redraw();
+            return;
+        }
+        self.install_auxiliary_sequence(result);
+        self.request_redraw();
+    }
+
+    fn install_auxiliary_sequence(&mut self, result: Result<AuxiliarySequence, String>) {
         match result {
             Ok(AuxiliarySequence::Animation(animation)) => {
                 let mut playback =
                     crate::animated::AnimationPlayback::new(animation, Instant::now());
+                if self.renderer.as_ref().is_some_and(|renderer| {
+                    !playback.all_frames_fit(|frame| renderer.required_preview(frame).is_none())
+                }) {
+                    self.show_toast(self.language.fill(
+                        tr!("Animation unavailable; showing first frame: {error}"),
+                        &[("error", "frames exceed the GPU preview limit")],
+                    ));
+                    return;
+                }
                 if self.sequence_presentation_suspended() {
                     playback.pause();
                 }
@@ -3338,6 +3480,15 @@ impl App {
                 self.animation = Some(playback);
             }
             Ok(AuxiliarySequence::Pages(pages)) => {
+                if self.renderer.as_ref().is_some_and(|renderer| {
+                    !pages.all_frames_fit(|frame| renderer.required_preview(frame).is_none())
+                }) {
+                    self.show_toast(self.language.fill(
+                        tr!("Pages unavailable; showing the first image: {error}"),
+                        &[("error", "frames exceed the GPU preview limit")],
+                    ));
+                    return;
+                }
                 let mut cursor = crate::pages::PageCursor::new(pages);
                 if let Some(image) = self.current_image.as_ref() {
                     cursor.select_matching(image.width, image.height);
@@ -3364,7 +3515,6 @@ impl App {
                 ));
             }
         }
-        self.request_redraw();
     }
 
     fn sequence_presentation_suspended(&self) -> bool {
@@ -3408,14 +3558,24 @@ impl App {
         Ok(())
     }
 
-    fn sequence_edit_blocked(&self) -> bool {
-        self.transform.is_cropping
-            || self.heal.active
-            || self.heal.is_busy()
+    fn has_pixel_edits_blocking_sequence(&self) -> bool {
+        self.unsaved_crop
             || self.heal.painting
+            || self.heal.is_busy()
             || self.heal.history.can_undo()
             || self.heal.history.can_redo()
-            || self.unsaved_crop
+    }
+
+    fn crop_in_progress(&self) -> bool {
+        self.crop_job.is_some()
+            || self
+                .preview_job
+                .as_ref()
+                .is_some_and(|job| job.context().kind == PresentationKind::Cropped)
+    }
+
+    fn sequence_edit_blocked(&self) -> bool {
+        self.transform.is_cropping || self.heal.active || self.has_pixel_edits_blocking_sequence()
     }
 
     fn sequence_controls_enabled(&self) -> bool {
@@ -3456,22 +3616,25 @@ impl App {
             .current_image
             .as_ref()
             .map(|image| (image.width, image.height));
-        let image = if let Some(playback) = self.animation.as_mut() {
+        let (stepped_animation, image) = if let Some(playback) = self.animation.as_mut() {
             if !playback.step(delta) {
                 return;
             }
-            playback.current_image()
+            (true, playback.current_image())
         } else if let Some(cursor) = self.pages.as_mut() {
             if !cursor.step(delta) {
                 return;
             }
-            cursor.current_image()
+            (false, cursor.current_image())
         } else {
             return;
         };
         if let Err(error) = self.upload_realtime_image(&image) {
-            self.animation = None;
-            self.pages = None;
+            if stepped_animation {
+                self.animation = None;
+            } else if let Some(cursor) = self.pages.as_mut() {
+                let _ = cursor.step(-delta);
+            }
             self.show_toast(self.language.fill(
                 tr!("Could not show that page: {error}"),
                 &[("error", &error.clone())],
@@ -3724,9 +3887,12 @@ impl App {
         let spawned = std::thread::Builder::new()
             .name("viewr-rating-write".into())
             .spawn(move || {
+                // Drop order: `_wake` drops after `sender`, waking the event loop
+                // even if the worker panics before completing.
+                let _wake = WakeOnDrop(event_proxy);
+                let sender = sender;
                 let result = crate::ratings::write_rating(&job_path, &source, assignment);
                 let _ = sender.send(result);
-                let _ = event_proxy.send_event(UserEvent::Wake);
             });
         if let Ok(join) = spawned {
             self.rating_write_worker = Some(RatingWriteWorker {
@@ -3942,6 +4108,8 @@ impl App {
         let spawned = std::thread::Builder::new()
             .name("viewr-rating-scan".into())
             .spawn(move || {
+                let _wake = WakeOnDrop(event_proxy);
+                let sender = sender;
                 let scan_started = Instant::now();
                 let result = if profile {
                     crate::ratings::scan_folder_ratings_with_stages_while(
@@ -3964,7 +4132,6 @@ impl App {
                         worker_duration: scan_started.elapsed(),
                         stages,
                     });
-                    let _ = event_proxy.send_event(UserEvent::Wake);
                 }
             });
         if spawned.is_ok() {
@@ -3990,7 +4157,7 @@ impl App {
         // is never torn down mid-action.
         if self.rating_write_worker.is_some()
             || self.transform.is_cropping
-            || self.crop_job.is_some()
+            || self.crop_in_progress()
             || self.heal.active
             || self.heal.is_busy()
             || self.heal.painting
@@ -4120,7 +4287,6 @@ impl App {
     fn discard_animation_for_pixel_edit(&mut self) {
         self.animation = None;
         self.pages = None;
-        self.auxiliary_job = None;
     }
 
     fn cancel_pending_image_load(&mut self) {
@@ -4542,14 +4708,72 @@ impl App {
     }
 
     fn reload_current_from_disk_quietly(&mut self) {
-        let Some(path) = self.current_loaded_path().map(Path::to_owned) else {
+        if let Some(path) = self.current_loaded_path().map(Path::to_owned) {
+            self.remove_prefetched_image(&path);
+            self.prefetch_schedule.reset();
+            self.thumb_textures.remove(&path);
+            self.current_image_reuse = ImageReuseEligibility::Ineligible;
+            self.spawn_refreshed_image_load(path);
             return;
-        };
-        self.remove_prefetched_image(&path);
-        self.prefetch_schedule.reset();
-        self.thumb_textures.remove(&path);
-        self.current_image_reuse = ImageReuseEligibility::Ineligible;
-        self.spawn_refreshed_image_load(path);
+        }
+        if (self.compare.is_active() || self.mosaic.is_active())
+            && let Some(presented) = self.session.presented_path.clone()
+        {
+            // Keep any rating disclosure or pending Compare rating belonging to
+            // a DIFFERENT focused photo when only the unfocused presented image
+            // changed on disk.
+            let preserved_pending_rating_write = self
+                .pending_rating_write
+                .take_if(|pending| pending.path != presented);
+            let preserved_compare_pending_rating = self
+                .compare
+                .pending_rating
+                .take_if(|(pending_path, _)| pending_path != &presented);
+            self.invalidate_displayed_image();
+            self.pending_rating_write = preserved_pending_rating_write;
+            self.compare.pending_rating = preserved_compare_pending_rating;
+            self.remove_prefetched_image(&presented);
+            self.prefetch_schedule.allow(&presented);
+            self.thumb_textures.remove(&presented);
+            if self.compare.is_active() {
+                self.prefetch
+                    .set_limits(2, crate::compare::compare_neighbor_budget(0));
+                self.compare.memory_limited = false;
+                for slot in 0..2 {
+                    if self.compare.pane_paths[slot].as_deref() == Some(presented.as_path()) {
+                        self.compare.uploaded_paths[slot] = None;
+                        self.compare.observe_jobs[slot] = None;
+                        self.compare.clear_slot_preview(slot);
+                        self.compare.clear_cached_observation(&presented);
+                        self.compare.unavailable_paths.remove(&presented);
+                        if let Some(renderer) = self.renderer.as_mut() {
+                            renderer.clear_mosaic_image(slot);
+                        }
+                    }
+                }
+                self.sync_compare_gpu();
+            } else if self.mosaic.is_active() {
+                if let Some(page) = self.mosaic.page.as_ref() {
+                    self.prefetch
+                        .set_limits(page.page_size, crate::mosaic::MAX_CACHE_BYTES);
+                }
+                self.mosaic.memory_limited = false;
+                for (slot, candidate) in self.mosaic.page_paths.iter().enumerate() {
+                    if candidate == &presented {
+                        if let Some(uploaded) = self.mosaic.uploaded_paths.get_mut(slot) {
+                            *uploaded = None;
+                        }
+                        if let Some(renderer) = self.renderer.as_mut() {
+                            renderer.clear_mosaic_image(slot);
+                        }
+                    }
+                }
+                self.mosaic.unavailable_paths.remove(&presented);
+                self.sync_mosaic_gpu();
+            }
+            self.kick_prefetch();
+            self.request_redraw();
+        }
     }
 
     fn settle_pending_gone_notice(&mut self, found_same_path: bool, found_rename: bool) {
@@ -4948,7 +5172,17 @@ impl App {
         self.install_mosaic_page(page);
     }
 
+    fn clear_transient_pointer_state(&mut self) {
+        self.mouse_left_down = false;
+        self.mouse_right_down = false;
+        self.right_click_start = None;
+        self.transform.is_panning = false;
+        self.transform.crop_start = None;
+        self.compare.dragging_side = None;
+    }
+
     fn install_mosaic_page(&mut self, page: crate::mosaic::MosaicPage) {
+        self.clear_transient_pointer_state();
         let Some(page_paths) = self.playlist.as_ref().map(|playlist| {
             page.indices
                 .iter()
@@ -4993,13 +5227,14 @@ impl App {
             .is_some_and(|path| self.session.presented_path.as_deref() != Some(path));
         self.clear_full_image_mosaic();
         if needs_load && let Some(path) = selected {
+            self.transform = Transform::default();
             self.spawn_image_load(path);
-        } else if let Some(path) = selected
-            && !self.unsaved_crop
-            && !self.heal.history.can_undo()
-            && !self.heal.history.can_redo()
-        {
-            self.start_auxiliary_load(&path);
+        } else if let Some(path) = selected {
+            self.session.clear_load_error();
+            if !self.unsaved_crop && !self.heal.history.can_undo() && !self.heal.history.can_redo()
+            {
+                self.start_auxiliary_load(&path);
+            }
         }
         self.kick_prefetch();
     }
@@ -5105,8 +5340,14 @@ impl App {
         if let Some(playlist) = self.playlist.as_mut() {
             playlist.select(pair.focused_index());
         }
+        self.clear_transient_pointer_state();
         self.context_menu_pos = None;
         self.cancel_rating_disclosure_for_source_change();
+        if self.session.is_loading()
+            && self.session.selected_path.as_deref() != Some(focused_path.as_path())
+        {
+            self.cancel_pending_image_load();
+        }
         self.session.selected_path = Some(focused_path);
 
         let current_bytes = self
@@ -5129,11 +5370,19 @@ impl App {
         } else {
             self.compare.camera
         };
+        self.compare.cancel_preview_jobs();
         let mut preserved_observations: [Option<(PathBuf, crate::ratings::RatingObservation)>; 2] =
+            [None, None];
+        let mut preserved_previews: [Option<(PathBuf, crate::gpu_image::ImagePreview)>; 2] =
             [None, None];
         for (slot, target_path) in [&left_path, &right_path].into_iter().enumerate() {
             if let Some(obs) = self.compare.cached_observation(target_path) {
                 preserved_observations[slot] = Some((target_path.clone(), obs));
+            }
+            if self.prefetch.contains(target_path)
+                && let Some(preview) = self.compare.take_prepared_preview(target_path)
+            {
+                preserved_previews[slot] = Some((target_path.clone(), preview));
             }
         }
         self.compare = CompareView {
@@ -5143,6 +5392,8 @@ impl App {
             uploaded_paths: [None, None],
             pane_observations: preserved_observations,
             observe_jobs: [None, None],
+            preview_jobs: [None, None],
+            prepared_previews: preserved_previews,
             pending_rating: None,
             coherence_job: None,
             unavailable_paths: HashSet::new(),
@@ -5210,6 +5461,8 @@ impl App {
     }
 
     fn clear_two_up_compare(&mut self) {
+        self.clear_transient_pointer_state();
+        self.compare.cancel_preview_jobs();
         self.prefetch_schedule.reset();
         self.prefetch.clear();
         self.prefetch_sources.clear();
@@ -5505,6 +5758,47 @@ impl App {
         }
     }
 
+    fn spawn_compare_preview_job(
+        compare: &mut CompareView,
+        event_proxy: &EventLoopProxy<UserEvent>,
+        slot: usize,
+        path: &Path,
+        image: &Arc<DecodedImage>,
+        spec: crate::gpu_image::PreviewSpec,
+    ) -> bool {
+        let already_preparing = compare.preview_jobs[slot]
+            .as_ref()
+            .is_some_and(|job| job.context().0 == path);
+        if already_preparing {
+            return true;
+        }
+        if let Some(old) = compare.preview_jobs[slot].take() {
+            old.context().1.store(true, Ordering::Release);
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
+        let worker_image = Arc::clone(image);
+        let wake_proxy = event_proxy.clone();
+        let (completion, job) = OneShotJob::new((path.to_path_buf(), cancel), move || {
+            let _ = wake_proxy.send_event(UserEvent::Wake);
+        });
+        let spawned = std::thread::Builder::new()
+            .name("viewr-compare-preview".into())
+            .spawn(move || {
+                let result = crate::gpu_image::prepare_image_preview(&worker_image, spec, || {
+                    worker_cancel.load(Ordering::Acquire)
+                })
+                .map_err(|error| error.to_string());
+                let _ = completion.complete(result);
+            });
+        if spawned.is_ok() {
+            compare.preview_jobs[slot] = Some(job);
+            true
+        } else {
+            false
+        }
+    }
+
     fn sync_compare_gpu(&mut self) {
         let Some(pair) = self.compare.pair.as_ref() else {
             return;
@@ -5544,6 +5838,7 @@ impl App {
                 continue;
             };
             if is_current {
+                self.compare.clear_slot_preview(slot);
                 match renderer.use_current_image_in_mosaic(slot) {
                     Ok(()) => self.compare.uploaded_paths[slot] = Some(path),
                     Err(error) => {
@@ -5553,7 +5848,35 @@ impl App {
                 }
                 continue;
             }
-            match renderer.set_mosaic_image(slot, &image, None) {
+            let prepared = if let Some(spec) = renderer.required_preview(&image) {
+                if self.compare.prepared_previews[slot].as_ref().is_some_and(
+                    |(candidate, preview)| {
+                        candidate == &path && preview.matches_image(&image, spec)
+                    },
+                ) {
+                    self.compare.prepared_previews[slot]
+                        .as_ref()
+                        .map(|(_, preview)| preview)
+                } else {
+                    self.compare.prepared_previews[slot] = None;
+                    if !Self::spawn_compare_preview_job(
+                        &mut self.compare,
+                        &self.event_proxy,
+                        slot,
+                        &path,
+                        &image,
+                        spec,
+                    ) {
+                        failed.push(path);
+                    }
+                    renderer.clear_mosaic_image(slot);
+                    self.compare.uploaded_paths[slot] = None;
+                    continue;
+                }
+            } else {
+                None
+            };
+            match renderer.set_mosaic_image(slot, &image, prepared) {
                 Ok(_) => {
                     self.compare.uploaded_paths[slot] = Some(path.clone());
                     newly_uploaded.push(path);
@@ -5773,13 +6096,17 @@ impl App {
                     })
             })
         });
-        let loading = self.prefetch_schedule.in_flight_len() > 0 || upload_ready;
+        let loading = self.prefetch_schedule.in_flight_len() > 0
+            || upload_ready
+            || self.compare.preview_jobs.iter().any(Option::is_some);
         let state = self.compare_load_state(ready, loading);
         let zoom_percent = self
             .compare
             .camera
             .zoom_percent(self.compare_reference_fit_scale());
-        let alignment = crate::compare::alignment_mode(left_size, right_size);
+        let left_display_size = left_size.map(|raw| self.compare_slot_display_size(0, raw));
+        let right_display_size = right_size.map(|raw| self.compare_slot_display_size(1, raw));
+        let alignment = crate::compare::alignment_mode(left_display_size, right_display_size);
         (
             draws,
             Some(crate::ui::CompareUiState {
@@ -5911,6 +6238,7 @@ impl App {
     }
 
     fn clear_full_image_mosaic(&mut self) {
+        self.clear_transient_pointer_state();
         self.prefetch_schedule.reset();
         self.prefetch.clear();
         self.prefetch_sources.clear();
@@ -6339,9 +6667,8 @@ impl App {
         catalog_index: usize,
     ) -> (u32, u32) {
         let is_current = self.playlist.as_ref().is_some_and(|playlist| {
-            playlist.index == catalog_index
-                && self.session.presented_path.as_deref()
-                    == playlist.files.get(catalog_index).map(PathBuf::as_path)
+            self.session.presented_path.as_deref()
+                == playlist.files.get(catalog_index).map(PathBuf::as_path)
         });
         if is_current && self.transform.rotation_steps.rem_euclid(2) != 0 {
             (image_size.1, image_size.0)
@@ -6377,9 +6704,8 @@ impl App {
         catalog_index: usize,
     ) -> crate::view::Placement {
         let is_current = self.playlist.as_ref().is_some_and(|playlist| {
-            playlist.index == catalog_index
-                && self.session.presented_path.as_deref()
-                    == playlist.files.get(catalog_index).map(PathBuf::as_path)
+            self.session.presented_path.as_deref()
+                == playlist.files.get(catalog_index).map(PathBuf::as_path)
         });
         let rotated90 = is_current && self.transform.rotation_steps.rem_euclid(2) != 0;
         let mut placement =
@@ -6650,6 +6976,21 @@ impl App {
         self.kick_prefetch();
     }
 
+    fn collage_prefetch_limits(&self, slots: usize) -> (u32, u64) {
+        let (adapter_max_dim, adapter_max_pixels) = self
+            .renderer
+            .as_ref()
+            .map_or((u32::MAX, u64::MAX), Renderer::upload_limits);
+        let pixels = crate::mosaic::display_pixel_budget(
+            self.current_image
+                .as_ref()
+                .map_or(0, |image| image.rgba.len()),
+            slots,
+        )
+        .min(adapter_max_pixels);
+        (adapter_max_dim, pixels)
+    }
+
     /// Decode nearby playlist entries into the in-memory cache (no disk writes).
     fn kick_prefetch(&mut self) {
         if !neighbor_decode_may_start(
@@ -6687,14 +7028,7 @@ impl App {
         };
         let collage_slots = self.mosaic.is_active().then_some(candidate_paths.len());
         let candidate_paths = exclude_blocked_neighbors(candidate_paths, &blocked);
-        let collage_pixels = collage_slots.map(|slots| {
-            crate::mosaic::display_pixel_budget(
-                self.current_image
-                    .as_ref()
-                    .map_or(0, |image| image.rgba.len()),
-                slots,
-            )
-        });
+        let collage_limits = collage_slots.map(|slots| self.collage_prefetch_limits(slots));
         let mut keep_paths: HashSet<&Path> = candidate_paths.iter().map(PathBuf::as_path).collect();
         if let Some(selected) = self.session.selected_path.as_deref() {
             keep_paths.insert(selected);
@@ -6722,20 +7056,26 @@ impl App {
             let notify = move || {
                 let _ = event_proxy.send_event(UserEvent::Wake);
             };
-            let _ = match (provenance, collage_pixels) {
-                (Some(provenance), Some(pixels)) => self.prefetch_schedule.request_collage_scanned(
-                    path,
-                    provenance,
-                    pixels,
-                    notify,
-                    crate::decode::schedule_background_decode,
-                ),
-                (None, Some(pixels)) => self.prefetch_schedule.request_collage(
-                    path,
-                    pixels,
-                    notify,
-                    crate::decode::schedule_background_decode,
-                ),
+            let _ = match (provenance, collage_limits) {
+                (Some(provenance), Some((max_edge, pixels))) => {
+                    self.prefetch_schedule.request_collage_scanned_with_limits(
+                        path,
+                        provenance,
+                        max_edge,
+                        pixels,
+                        notify,
+                        crate::decode::schedule_background_decode,
+                    )
+                }
+                (None, Some((max_edge, pixels))) => {
+                    self.prefetch_schedule.request_collage_with_limits(
+                        path,
+                        max_edge,
+                        pixels,
+                        notify,
+                        crate::decode::schedule_background_decode,
+                    )
+                }
                 (Some(provenance), None) => self.prefetch_schedule.request_scanned(
                     path,
                     provenance,
@@ -7087,7 +7427,7 @@ impl App {
             crop_work(
                 self.transform.is_cropping,
                 self.transform.crop_start.is_some(),
-                self.crop_job.is_some(),
+                self.crop_in_progress(),
                 allowance,
             ),
             self.save_transaction_active().then_some(CurrentWork::Save),
@@ -7285,6 +7625,7 @@ impl App {
         self.animation = restored.animation;
         self.pages = restored.pages;
         self.auxiliary_job = restored.auxiliary_job;
+        self.poll_auxiliary_load();
         self.request_redraw();
         true
     }
@@ -7588,6 +7929,8 @@ impl App {
         let spawn = std::thread::Builder::new()
             .name("viewr-spot-heal-refresh".into())
             .spawn(move || {
+                let _wake = WakeOnDrop(event_proxy);
+                let sender = sender;
                 let result = job
                     .run_ranked_cancellable(candidate_index, &worker_cancel)
                     .map_err(|error| error.to_string());
@@ -7595,7 +7938,6 @@ impl App {
                     result,
                     job: Some(job),
                 });
-                let _ = event_proxy.send_event(UserEvent::Wake);
             });
         match spawn {
             Ok(_) => {
@@ -7708,6 +8050,8 @@ impl App {
         let spawn = std::thread::Builder::new()
             .name("viewr-spot-heal".into())
             .spawn(move || {
+                let _wake = WakeOnDrop(event_proxy);
+                let sender = sender;
                 let output = if worker_cancel.load(Ordering::Relaxed) {
                     HealWorkerOutput {
                         result: Err(crate::heal::HealError::Cancelled.to_string()),
@@ -7739,7 +8083,6 @@ impl App {
                     }
                 };
                 let _ = sender.send(output);
-                let _ = event_proxy.send_event(UserEvent::Wake);
             });
         match spawn {
             Ok(_) => {
@@ -7788,6 +8131,7 @@ impl App {
                             .localize(tr!("Spot heal stopped unexpectedly")),
                     );
                 }
+                self.request_redraw();
                 return;
             }
             Some((Err(TryRecvError::Empty), _, _)) | None => (None, false, false),
@@ -8850,11 +9194,18 @@ impl App {
         );
         let restored_count = outcome.restored.len();
         if restored_count > 0 && restores_active_playlist {
-            self.reset_prefetch_for_playlist_change();
+            if self.compare.is_active() || self.mosaic.is_active() {
+                // Keep active overview state intact so `apply_restored_selection`
+                // updates Compare or Collage in place without kicking back to Single Photo.
+                self.prefetch_schedule.reset();
+            } else {
+                self.reset_prefetch_for_playlist_change();
+            }
         }
         let mut restored_selection = None;
         if restores_active_playlist && let Some(playlist) = &mut self.playlist {
             let previously_selected = playlist.index;
+            let previously_selected_path = playlist.files.get(playlist.index).cloned();
             let mut focused_index = None;
             let mut evidence = evidence.into_iter();
             for record in &outcome.restored {
@@ -8880,7 +9231,12 @@ impl App {
                     FilterSelection::Stay => FilterSelection::Select(playlist.index),
                     selection => selection,
                 });
-                playlist.index = previously_selected.min(playlist.files.len().saturating_sub(1));
+                playlist.index = previously_selected_path
+                    .as_deref()
+                    .and_then(|path| playlist.catalog_index_of(path))
+                    .unwrap_or_else(|| {
+                        previously_selected.min(playlist.files.len().saturating_sub(1))
+                    });
             }
         }
         let retry_now = outcome.failure_count(TrashRestoreDisposition::RetryNow);
@@ -8908,7 +9264,7 @@ impl App {
         }
 
         if let Some(selection) = restored_selection {
-            self.apply_filter_selection(selection);
+            self.apply_restored_selection(selection);
         }
 
         self.show_toast(Localized::from_translated_seam(restore_result_message(
@@ -8927,6 +9283,74 @@ impl App {
             CurationTerminalState::Succeeded
         } else {
             CurationTerminalState::NeedsAttention
+        }
+    }
+
+    fn apply_restored_selection(&mut self, selection: FilterSelection) {
+        if self.compare.is_active() {
+            match selection {
+                FilterSelection::Select(index) => {
+                    let return_to = self
+                        .compare
+                        .pair
+                        .as_ref()
+                        .map_or(crate::compare::CompareReturn::SinglePhoto, |pair| {
+                            pair.return_to.clone()
+                        });
+                    let updated_pair = self.playlist.as_ref().and_then(|playlist| {
+                        crate::compare::ComparePair::enter_from(
+                            playlist.visible_projection(),
+                            index,
+                            return_to,
+                        )
+                    });
+                    if let Some(pair) = updated_pair {
+                        self.install_compare_pair(pair, true);
+                    } else {
+                        self.sync_compare_after_catalog_change();
+                    }
+                }
+                FilterSelection::Stay => self.sync_compare_after_catalog_change(),
+                FilterSelection::Empty => self.apply_filter_selection(selection),
+            }
+        } else if self.mosaic.is_active() {
+            match selection {
+                FilterSelection::Select(index) => {
+                    let page_size = self
+                        .mosaic
+                        .page
+                        .as_ref()
+                        .map_or(crate::mosaic::ENTRY_PAGE_SIZE, |page| page.page_size);
+                    let updated = self.playlist.as_mut().and_then(|playlist| {
+                        let page = crate::mosaic::MosaicPage::around(
+                            playlist.visible_projection(),
+                            index,
+                            page_size,
+                        )?;
+                        let focused_index = page.indices.get(page.focused).copied()?;
+                        playlist.select(focused_index);
+                        let selected_path = playlist.files.get(focused_index).cloned();
+                        Some((page, selected_path))
+                    });
+                    if let Some((page, selected_path)) = updated {
+                        if let Some(path) = selected_path {
+                            if self.session.is_loading()
+                                && self.session.selected_path.as_deref() != Some(path.as_path())
+                            {
+                                self.cancel_pending_image_load();
+                            }
+                            self.session.selected_path = Some(path);
+                        }
+                        self.install_mosaic_page(page);
+                    } else {
+                        self.sync_collage_after_catalog_change();
+                    }
+                }
+                FilterSelection::Stay => self.sync_collage_after_catalog_change(),
+                FilterSelection::Empty => self.apply_filter_selection(selection),
+            }
+        } else {
+            self.apply_filter_selection(selection);
         }
     }
 
@@ -9216,6 +9640,10 @@ impl App {
         if self.block_action_while_curating(BlockedAction::SaveCopy) {
             return None;
         }
+        if self.open_with_job.is_some() {
+            self.refuse_blocked_action(BlockedAction::SaveCopy, CurrentWork::SourceVerification);
+            return None;
+        }
         if let Some(blocker) = save_start_blocker([
             self.save_recovery_unsettled
                 .then_some(SaveStartBlocker::Recovery),
@@ -9314,7 +9742,7 @@ impl App {
         };
         if self.heal.painting
             || self.heal.is_busy()
-            || self.crop_job.is_some()
+            || self.crop_in_progress()
             || self.crop_recovery_unsettled
         {
             self.show_status_toast(
@@ -11840,7 +12268,8 @@ impl ApplicationHandler<UserEvent> for App {
                 let save_busy = self.save_job.is_some();
                 let save_overwrite_pending = self.pending_save.is_some();
                 let save_recovery_unsettled = self.save_recovery_unsettled;
-                let crop_busy = self.crop_job.is_some();
+                let crop_busy =
+                    self.crop_job.is_some() || preview_kind == Some(PresentationKind::Cropped);
                 let crop_recovery_unsettled = self.crop_recovery_unsettled;
                 let preview_recovery_unsettled = self.preview_recovery_unsettled;
                 let preview_load_retry_blocked = self.preview_load_retry_blocked;
@@ -12590,7 +13019,19 @@ impl ApplicationHandler<UserEvent> for App {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         let _ = event_loop;
         match event {
-            UserEvent::OpenFile(path) => self.open_path_request(path),
+            UserEvent::OpenFile(path) => {
+                if self.show_about
+                    || self.show_keyboard_shortcuts
+                    || self.show_update
+                    || self.show_preferences
+                    || self.show_file_associations
+                    || self.pending_save.is_some()
+                    || self.pending_rating_write.is_some()
+                {
+                    return;
+                }
+                self.open_path_request(path);
+            }
             UserEvent::Wake => {}
             #[cfg(target_os = "linux")]
             UserEvent::NativeDrawableLost => {
@@ -12633,9 +13074,9 @@ impl ApplicationHandler<UserEvent> for App {
         self.poll_prefetch();
         self.poll_compare_jobs();
         self.poll_heal_result();
+        self.poll_crop_result();
         self.poll_preview_result();
         self.poll_auxiliary_load();
-        self.poll_crop_result();
         self.poll_save_result(event_loop);
         self.poll_copy_result();
         self.poll_foreground_image_load();

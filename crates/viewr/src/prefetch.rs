@@ -174,9 +174,32 @@ impl PrefetchSchedule {
     }
 
     /// Decode a collage slot and retain only its bounded display image.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "test helper wrapper; production callers pass adapter limits via request_collage_with_limits"
+        )
+    )]
     pub(crate) fn request_collage<N, S>(
         &mut self,
         path: PathBuf,
+        max_pixels: u64,
+        notify: N,
+        schedule: S,
+    ) -> bool
+    where
+        N: FnOnce() + Send + 'static,
+        S: FnOnce(Box<dyn FnOnce() + Send>) -> bool,
+    {
+        self.request_collage_with_limits(path, u32::MAX, max_pixels, notify, schedule)
+    }
+
+    /// Decode a collage slot while honoring adapter edge and pixel ceilings.
+    pub(crate) fn request_collage_with_limits<N, S>(
+        &mut self,
+        path: PathBuf,
+        max_edge: u32,
         max_pixels: u64,
         notify: N,
         schedule: S,
@@ -191,6 +214,7 @@ impl PrefetchSchedule {
         self.submit(path, notify, schedule, true, move |path, cancellation| {
             collage_decode(
                 DecodedImage::load_background_if_current(path, cancellation, 0),
+                max_edge,
                 max_pixels,
                 cancellation,
             )
@@ -198,10 +222,11 @@ impl PrefetchSchedule {
     }
 
     /// Decode a collage slot only from the file identity admitted by scanning.
-    pub(crate) fn request_collage_scanned<N, S>(
+    pub(crate) fn request_collage_scanned_with_limits<N, S>(
         &mut self,
         path: PathBuf,
         provenance: crate::fs::ScanProvenance,
+        max_edge: u32,
         max_pixels: u64,
         notify: N,
         schedule: S,
@@ -216,6 +241,7 @@ impl PrefetchSchedule {
         self.submit(path, notify, schedule, true, move |path, cancellation| {
             collage_decode(
                 DecodedImage::load_scanned_background_if_current(path, provenance, cancellation, 0),
+                max_edge,
                 max_pixels,
                 cancellation,
             )
@@ -396,16 +422,18 @@ impl PrefetchSchedule {
 
 fn collage_decode(
     result: Result<Option<LoadedImage>, crate::error::Error>,
+    max_edge: u32,
     max_pixels: u64,
     cancellation: &AtomicU64,
 ) -> PrefetchResult {
     let Some(mut loaded) = result.map_err(|_| PrefetchFailure::Decode)? else {
         return Ok(None);
     };
-    let image = crate::mosaic::prepare_display_image(loaded.image, max_pixels, || {
-        cancellation.load(Ordering::Acquire) != 0
-    })
-    .map_err(|_| PrefetchFailure::Decode)?;
+    let image =
+        crate::mosaic::prepare_display_image_for_limits(loaded.image, max_edge, max_pixels, || {
+            cancellation.load(Ordering::Acquire) != 0
+        })
+        .map_err(|_| PrefetchFailure::Decode)?;
     let Some(image) = image else {
         return Ok(None);
     };

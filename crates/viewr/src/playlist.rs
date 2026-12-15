@@ -482,19 +482,8 @@ impl Playlist {
 
         let inherited_catalog =
             inherit_reconciled_rows(&files, &provenance, &self.files, &by_path, &by_identity);
-
-        let mut rename_sources = HashSet::new();
-        let mut rename_targets = HashSet::new();
-        let mut rename_pairs = HashSet::new();
-        let mut ratings = Vec::with_capacity(inherited_catalog.rows.len());
-        for (path, (rating, renamed_from)) in files.iter().zip(inherited_catalog.rows) {
-            if let Some(old_path) = renamed_from {
-                rename_pairs.insert((old_path.clone(), path.clone()));
-                rename_sources.insert(old_path);
-                rename_targets.insert(path.clone());
-            }
-            ratings.push(rating);
-        }
+        let (ratings, rename_sources, rename_targets, rename_pairs) =
+            split_inherited_rows(&files, inherited_catalog.rows);
 
         let new_paths: HashSet<&Path> = files.iter().map(PathBuf::as_path).collect();
         let removed = self
@@ -532,9 +521,17 @@ impl Playlist {
             .as_ref()
             .zip(selected_path.as_ref())
             .is_some_and(|(old, new)| rename_pairs.contains(&(old.clone(), new.clone())));
-        let kept_previous = previous_selected
+        let followed_spelling = previous_selected
             .as_ref()
-            .is_some_and(|old| selected_path.as_ref() == Some(old) || followed_rename);
+            .zip(selected_path.as_ref())
+            .is_some_and(|(old, new)| {
+                inherited_catalog
+                    .spelled_pairs
+                    .contains(&(old.clone(), new.clone()))
+            });
+        let kept_previous = previous_selected.as_ref().is_some_and(|old| {
+            selected_path.as_ref() == Some(old) || followed_rename || followed_spelling
+        });
         self.outside_filter = (!self.visible_indices.is_empty()
             && !self.visible_indices.contains(&self.index))
             || (previous_outside_filter
@@ -691,6 +688,33 @@ struct InheritedCatalog {
     rows: Vec<(RatingState, Option<PathBuf>)>,
     spelled_from: HashSet<PathBuf>,
     spelled_to: HashSet<PathBuf>,
+    spelled_pairs: HashSet<(PathBuf, PathBuf)>,
+}
+
+type ReconciledRows = (
+    Vec<RatingState>,
+    HashSet<PathBuf>,
+    HashSet<PathBuf>,
+    HashSet<(PathBuf, PathBuf)>,
+);
+
+fn split_inherited_rows(
+    files: &[PathBuf],
+    rows: Vec<(RatingState, Option<PathBuf>)>,
+) -> ReconciledRows {
+    let mut rename_sources = HashSet::new();
+    let mut rename_targets = HashSet::new();
+    let mut rename_pairs = HashSet::new();
+    let mut ratings = Vec::with_capacity(rows.len());
+    for (path, (rating, renamed_from)) in files.iter().zip(rows) {
+        if let Some(old_path) = renamed_from {
+            rename_pairs.insert((old_path.clone(), path.clone()));
+            rename_sources.insert(old_path);
+            rename_targets.insert(path.clone());
+        }
+        ratings.push(rating);
+    }
+    (ratings, rename_sources, rename_targets, rename_pairs)
 }
 
 fn inherit_reconciled_rows<'a>(
@@ -703,6 +727,7 @@ fn inherit_reconciled_rows<'a>(
     let mut case_budget = crate::fs::MAX_FOLDER_IMAGES;
     let mut spelled_from = HashSet::new();
     let mut spelled_to = HashSet::new();
+    let mut spelled_pairs = HashSet::new();
     let mut rows = Vec::with_capacity(files.len());
     for (path, scanned) in files.iter().zip(provenance) {
         let partner = if by_path.contains_key(path.as_path()) {
@@ -713,6 +738,7 @@ fn inherit_reconciled_rows<'a>(
         if let Some(old) = partner {
             spelled_from.insert(old.to_path_buf());
             spelled_to.insert(path.clone());
+            spelled_pairs.insert((old.to_path_buf(), path.clone()));
         }
         rows.push(inherited_catalog_rating(
             path,
@@ -726,6 +752,7 @@ fn inherit_reconciled_rows<'a>(
         rows,
         spelled_from,
         spelled_to,
+        spelled_pairs,
     }
 }
 
@@ -1552,5 +1579,26 @@ mod tests {
         let matched = playlist_match.reconcile_from_scan(entries_after, None, 0);
         assert_eq!(matched.selected_path.as_deref(), Some(a_new.as_path()));
         assert!(matched.followed_rename);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_case_only_rename_preserves_outside_filter_when_visible_is_empty() {
+        let lower = PathBuf::from(r"C:\photos\photo.jpg");
+        let upper = PathBuf::from(r"C:\photos\PHOTO.JPG");
+        let mut playlist = Playlist::new(vec![lower.clone()], 0);
+        playlist.set_rating(&lower, RatingState::Rated(Rating::new(5).unwrap()));
+        assert_eq!(
+            playlist.set_filter(RatingFilter::AtLeast(Rating::new(5).unwrap())),
+            FilterSelection::Stay
+        );
+        playlist.set_rating(&lower, RatingState::Rated(Rating::new(3).unwrap()));
+        assert_eq!(playlist.visible_indices, [] as [usize; 0]);
+        assert!(playlist.outside_filter);
+
+        let reconcile = playlist.reconcile(vec![upper.clone()], vec![None], None, 0);
+        assert_eq!(reconcile.selected_path.as_deref(), Some(upper.as_path()));
+        assert!(playlist.outside_filter);
+        assert!(!playlist.empty_filter_can_show_all());
     }
 }

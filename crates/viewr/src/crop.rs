@@ -479,8 +479,8 @@ fn locked_corner_crop(
         1.0 - anchor.1
     };
     let (width, height) = fit_locked_extent(
-        (pointer.0 - anchor.0).abs(),
-        (pointer.1 - anchor.1).abs(),
+        ((pointer.0 - anchor.0) * direction.0).max(0.0),
+        ((pointer.1 - anchor.1) * direction.1).max(0.0),
         maximum_width,
         maximum_height,
         aspect,
@@ -517,7 +517,7 @@ fn locked_horizontal_edge_crop(
     };
     let maximum_height = 2.0 * center_y.min(1.0 - center_y);
     let (width, height) = fit_locked_extent(
-        (pointer_x - anchor_x).abs(),
+        ((pointer_x - anchor_x) * direction).max(0.0),
         0.0,
         maximum_width,
         maximum_height,
@@ -556,7 +556,7 @@ fn locked_vertical_edge_crop(
     };
     let (width, height) = fit_locked_extent(
         0.0,
-        (pointer_y - anchor_y).abs(),
+        ((pointer_y - anchor_y) * direction).max(0.0),
         maximum_width,
         maximum_height,
         aspect,
@@ -1082,5 +1082,46 @@ mod tests {
         let vh = (vert[3] - vert[1]) * 200.0;
         assert!((vw - 80.0).abs() < 1e-4);
         assert!((vh - 80.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn locked_aspect_resize_past_opposite_edge_clamps_to_minimum_without_expanding() {
+        let initial = [0.25, 0.25, 0.75, 0.75];
+
+        // Dragging Left edge past Right anchor (0.75 -> 0.95) must stay at minimum span.
+        let left_past = resize_crop_rect_from_pointer(
+            initial,
+            (400, 400),
+            CropRatio::SQUARE,
+            CropHandle::Left,
+            (0.95, 0.5),
+        );
+        assert!((left_past[2] - 0.75).abs() < 1e-6);
+        assert!((left_past[2] - left_past[0]) <= 0.05);
+
+        // Dragging Top edge past Bottom anchor (0.75 -> 0.95) must stay at minimum span.
+        let top_past = resize_crop_rect_from_pointer(
+            initial,
+            (400, 400),
+            CropRatio::SQUARE,
+            CropHandle::Top,
+            (0.5, 0.95),
+        );
+        assert!((top_past[3] - 0.75).abs() < 1e-6);
+        assert!((top_past[3] - top_past[1]) <= 0.05);
+
+        // Dragging TopLeft corner past BottomRight anchor ((0.75, 0.75) -> (0.95, 0.95))
+        // must clamp to minimum span instead of expanding leftward/upward.
+        let corner_past = resize_crop_rect_from_pointer(
+            initial,
+            (400, 400),
+            CropRatio::SQUARE,
+            CropHandle::TopLeft,
+            (0.95, 0.95),
+        );
+        assert!((corner_past[2] - 0.75).abs() < 1e-6);
+        assert!((corner_past[3] - 0.75).abs() < 1e-6);
+        assert!((corner_past[2] - corner_past[0]) <= 0.05);
+        assert!((corner_past[3] - corner_past[1]) <= 0.05);
     }
 }

@@ -80,9 +80,37 @@ need() {
     command -v "$1" >/dev/null 2>&1 || fail "required command not found: $1"
 }
 
+usage() {
+    cat <<'EOF'
+Usage: sh install.sh [uninstall|--help|-h]
+
+Install or remove an official GitHub release of viewr for Linux or macOS.
+
+Actions:
+  (none)      Download, verify, and install viewr
+  uninstall   Remove an installer-owned viewr installation
+  --help, -h  Show this help message and exit
+
+Environment:
+  VIEWR_VERSION         Release tag or version to install (default: latest)
+  VIEWR_INSTALL_ROOT    Absolute install directory (default: ${XDG_DATA_HOME:-$HOME/.local/share}/viewr)
+  VIEWR_BIN_DIR         Absolute command directory (default: $HOME/.local/bin)
+  VIEWR_LOCAL_RELEASE   Absolute local directory with a release archive and .sha256 sidecar
+
+Updates are explicit: run viewr update (or rerun this installer).
+viewr performs no background checks.
+EOF
+}
+
 action=install
 if [ $# -gt 0 ]; then
     case "$1" in
+        -h|--help)
+            shift
+            [ $# -eq 0 ] || fail "unsupported installer action: $1"
+            usage
+            exit 0
+            ;;
         uninstall) action=uninstall ;;
         *) fail "unsupported installer action: $1" ;;
     esac
@@ -91,6 +119,13 @@ fi
 [ $# -eq 0 ] || fail "unsupported installer action: $1"
 
 [ -n "${HOME:-}" ] || fail "HOME is not set"
+if [ -n "${XDG_DATA_HOME:-}" ]; then
+    case "$XDG_DATA_HOME" in
+        /*) ;;
+        *) fail "XDG_DATA_HOME must be an absolute path" ;;
+    esac
+    [ "$XDG_DATA_HOME" != "/" ] || fail "XDG_DATA_HOME must not be the filesystem root"
+fi
 case "$INSTALL_ROOT" in
     /*) ;;
     *) fail "VIEWR_INSTALL_ROOT must be an absolute path" ;;
@@ -234,7 +269,9 @@ fi
 need curl
 need awk
 need cmp
+need cp
 need grep
+need head
 need install
 need ln
 need mktemp
@@ -242,6 +279,7 @@ need mkdir
 need mv
 need readlink
 need rm
+need sed
 need sort
 need tr
 need uname
@@ -650,7 +688,8 @@ if [ -e "$release_dir" ] || [ -L "$release_dir" ]; then
     done
     set -f
     backup_dir="$releases_dir/.backup-$tag-$$"
-    [ ! -e "$backup_dir" ] || fail "installer backup path already exists"
+    [ ! -e "$backup_dir" ] && [ ! -L "$backup_dir" ] ||
+        fail "installer backup path already exists"
     mv "$release_dir" "$backup_dir" || fail "could not stage the previous installation"
     if ! mv "$stage_dir" "$release_dir"; then
         rm -f -- "$temporary_link"
@@ -690,7 +729,8 @@ if [ "$os" = "Linux" ] && [ -f "$source_root/assets/linux/viewr.desktop" ]; then
         "$applications_dir/$desktop_id.desktop"
     install -m 0644 "$source_root/assets/icon.svg" \
         "$icons_dir/$desktop_id.svg"
-    rm -f -- "$applications_dir/$previous_id.desktop" "$icons_dir/$previous_id.svg"
+    remove_regular_file "$applications_dir/$previous_id.desktop"
+    remove_regular_file "$icons_dir/$previous_id.svg"
     if command -v update-desktop-database >/dev/null 2>&1; then
         update-desktop-database "$applications_dir" >/dev/null 2>&1 || true
     fi
@@ -705,4 +745,4 @@ if ! command -v viewr >/dev/null 2>&1; then
 else
     printf '%s\n' "Run: viewr"
 fi
-printf '%s\n' "Updates are explicit: run this installer again. viewr performs no background checks."
+printf '%s\n' "Updates are explicit: run viewr update (or rerun this installer). viewr performs no background checks."

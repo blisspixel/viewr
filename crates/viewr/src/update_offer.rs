@@ -266,16 +266,19 @@ enum MarkerState {
 }
 
 fn marker_state(path: &Path, kind: MarkerKind) -> MarkerState {
-    let Ok(metadata) = path.symlink_metadata() else {
-        return MarkerState::Absent;
+    // Open without following links before reading metadata so a link swap
+    // between check and open cannot bypass the regular-file check.
+    let file = match crate::fs::open_regular_file_no_follow(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return MarkerState::Absent,
+        Err(_) => return MarkerState::Reject,
+    };
+    let Ok(metadata) = file.metadata() else {
+        return MarkerState::Reject;
     };
     if !metadata.is_file() || metadata.len() > u64::try_from(MARKER_LIMIT).unwrap_or(u64::MAX) {
         return MarkerState::Reject;
     }
-    // Reject links at open time as well as during the size preflight.
-    let Ok(file) = crate::fs::open_regular_file_no_follow(path) else {
-        return MarkerState::Reject;
-    };
     let mut bytes = Vec::new();
     if file
         .take(

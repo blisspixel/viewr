@@ -1508,8 +1508,10 @@ fn directional_pixel_estimate(
     y: u32,
 ) -> Option<[u8; CHANNELS]> {
     let adjacent = neighbors(width, height, x, y);
-    let mut weighted = [0_i64; CHANNELS];
+    let mut weighted_rgb = [0_i64; 3];
+    let mut weighted_alpha = 0_i64;
     let mut total_weight = 0_i64;
+    let mut total_rgb_weight = 0_i64;
     for &(neighbor_x, neighbor_y) in adjacent.iter() {
         let neighbor = (neighbor_y * width + neighbor_x) as usize;
         if !known[neighbor] {
@@ -1524,27 +1526,52 @@ fn directional_pixel_estimate(
         if weight == 0 {
             continue;
         }
-        for channel in 0..CHANNELS {
-            let value = i32::from(rgba[neighbor * CHANNELS + channel]);
-            let (gradient_x, gradient_y) =
-                known_channel_gradient(rgba, known, width, height, neighbor_x, neighbor_y, channel);
-            let estimate = value
-                .saturating_add(gradient_x.saturating_mul(dx))
-                .saturating_add(gradient_y.saturating_mul(dy))
-                .clamp(0, 255);
-            weighted[channel] = weighted[channel].saturating_add(i64::from(estimate) * weight);
-        }
+        let alpha_val = i32::from(rgba[neighbor * CHANNELS + 3]);
+        let (alpha_horiz, alpha_vert) =
+            known_channel_gradient(rgba, known, width, height, neighbor_x, neighbor_y, 3);
+        let alpha_estimate = alpha_val
+            .saturating_add(alpha_horiz.saturating_mul(dx))
+            .saturating_add(alpha_vert.saturating_mul(dy))
+            .clamp(0, 255);
+        weighted_alpha = weighted_alpha.saturating_add(i64::from(alpha_estimate) * weight);
         total_weight += weight;
+        // Weight RGB contribution by actual neighbor alpha so hidden RGB behind
+        // transparent pixels cannot tint semi-transparent repaired pixels.
+        let rgb_weight = i64::from(alpha_val) * weight;
+        if rgb_weight > 0 {
+            for (channel, slot) in weighted_rgb.iter_mut().enumerate() {
+                let value = i32::from(rgba[neighbor * CHANNELS + channel]);
+                let (gradient_x, gradient_y) = known_channel_gradient(
+                    rgba, known, width, height, neighbor_x, neighbor_y, channel,
+                );
+                let estimate = value
+                    .saturating_add(gradient_x.saturating_mul(dx))
+                    .saturating_add(gradient_y.saturating_mul(dy))
+                    .clamp(0, 255);
+                *slot = slot.saturating_add(i64::from(estimate) * rgb_weight);
+            }
+            total_rgb_weight = total_rgb_weight.saturating_add(rgb_weight);
+        }
     }
     if total_weight == 0 {
         return None;
     }
-    Some(weighted.map(|value| {
-        ((value + total_weight / 2) / total_weight)
+    let out_alpha = ((weighted_alpha + total_weight / 2) / total_weight)
+        .clamp(0, 255)
+        .try_into()
+        .unwrap_or(0);
+    if out_alpha == 0 || total_rgb_weight == 0 {
+        return Some([0, 0, 0, 0]);
+    }
+    let mut result = [0_u8; CHANNELS];
+    for (channel, value) in weighted_rgb.into_iter().enumerate() {
+        result[channel] = ((value + total_rgb_weight / 2) / total_rgb_weight)
             .clamp(0, 255)
             .try_into()
-            .unwrap_or(0)
-    }))
+            .unwrap_or(0);
+    }
+    result[3] = out_alpha;
+    Some(result)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1585,7 +1612,13 @@ fn sample_known_channel(
     channel: usize,
 ) -> Option<i32> {
     let pixel = (y * width + x) as usize;
-    known[pixel].then(|| i32::from(rgba[pixel * CHANNELS + channel]))
+    if !known[pixel] {
+        return None;
+    }
+    if channel < 3 && rgba[pixel * CHANNELS + 3] == 0 {
+        return None;
+    }
+    Some(i32::from(rgba[pixel * CHANNELS + channel]))
 }
 
 fn axis_gradient(before: Option<i32>, center: Option<i32>, after: Option<i32>) -> i32 {
@@ -1663,14 +1696,34 @@ fn composite_region(
 }
 
 fn append_blended_pixel(output: &mut Vec<u8>, original: &[u8], repaired: &[u8], alpha: u8) {
-    let alpha = u32::from(alpha);
-    let inverse = 255 - alpha;
-    for channel in 0..CHANNELS {
-        output.push(
-            ((u32::from(original[channel]) * inverse + u32::from(repaired[channel]) * alpha + 127)
-                / 255) as u8,
-        );
+    let weight = u32::from(alpha);
+    let inverse = 255 - weight;
+    let orig_a = u32::from(original[3]);
+    let rep_a = u32::from(repaired[3]);
+    let out_a = (orig_a * inverse + rep_a * weight + 127) / 255;
+    if out_a == 0 {
+        output.extend_from_slice(&[0, 0, 0, 0]);
+        return;
     }
+    if orig_a == 255 && rep_a == 255 {
+        for channel in 0..3 {
+            output.push(
+                ((u32::from(original[channel]) * inverse
+                    + u32::from(repaired[channel]) * weight
+                    + 127)
+                    / 255) as u8,
+            );
+        }
+        output.push(255);
+        return;
+    }
+    let denom = orig_a * inverse + rep_a * weight;
+    for channel in 0..3 {
+        let numer = u32::from(original[channel]) * orig_a * inverse
+            + u32::from(repaired[channel]) * rep_a * weight;
+        output.push(((numer + denom / 2) / denom).min(255) as u8);
+    }
+    output.push(out_a as u8);
 }
 
 #[cfg(test)]
@@ -2358,5 +2411,33 @@ mod tests {
         };
         assert!(!left.overlaps(touching));
         assert!(left.overlaps(overlapping));
+    }
+
+    #[test]
+    fn feather_blend_uses_premultiplied_alpha_without_leaking_transparent_rgb() {
+        let mut out = Vec::new();
+        super::append_blended_pixel(&mut out, &[255, 0, 0, 0], &[0, 0, 255, 255], 128);
+        assert_eq!(out, vec![0, 0, 255, 128]);
+
+        let mut zero = Vec::new();
+        super::append_blended_pixel(&mut zero, &[255, 0, 0, 0], &[0, 255, 0, 0], 128);
+        assert_eq!(zero, vec![0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn directional_inpaint_ignores_hidden_rgb_of_transparent_neighbors() {
+        // 3x1 strip: [transparent secret red, unknown target, opaque blue]
+        let rgba = vec![
+            255, 0, 0, 0, // x=0: transparent red
+            0, 0, 0, 0, // x=1: unknown
+            0, 0, 255, 255, // x=2: opaque blue
+        ];
+        let known = [true, false, true];
+        let distance = [0, 1, 0];
+        let est = super::directional_pixel_estimate(&rgba, &known, &distance, 3, 1, 1, 0).unwrap();
+        assert_eq!(est[0], 0, "hidden red leaked into directional estimate");
+        assert_eq!(est[1], 0);
+        assert_eq!(est[2], 255);
+        assert_eq!(est[3], 128);
     }
 }

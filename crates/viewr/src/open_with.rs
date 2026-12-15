@@ -93,12 +93,60 @@ fn show_linux_open_with_dialog(path: &Path) -> OpenWithOutcome {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn portal_request_path(unique_name: &str, handle_token: &str) -> Option<String> {
+    let sender = unique_name.strip_prefix(':')?;
+    if sender.is_empty()
+        || !sender
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'_')
+    {
+        return None;
+    }
+    if handle_token.is_empty()
+        || !handle_token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    {
+        return None;
+    }
+    let sanitized_sender = sender.replace('.', "_");
+    Some(format!(
+        "/org/freedesktop/portal/desktop/request/{sanitized_sender}/{handle_token}"
+    ))
+}
+
 #[cfg(target_os = "linux")]
 fn linux_open_uri(uri: &str) -> Option<OpenWithOutcome> {
     use std::collections::HashMap;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use zbus::blocking::Connection;
     use zbus::zvariant::{ObjectPath, OwnedObjectPath, Value};
+
+    static TOKEN_COUNTER: AtomicU64 = AtomicU64::new(1);
+
     let connection = Connection::session().ok()?;
+    let handle_token = format!(
+        "viewr_open_with_{}_{}",
+        std::process::id(),
+        TOKEN_COUNTER.fetch_add(1, Ordering::Relaxed)
+    );
+    // Subscribe to the deterministic request path before calling OpenURI so an
+    // immediate portal Response signal cannot be missed and hang the call.
+    let expected_path = connection
+        .unique_name()
+        .and_then(|name| portal_request_path(name.as_str(), &handle_token));
+    let expected_signal = expected_path.as_deref().and_then(|path| {
+        let request = zbus::blocking::Proxy::new(
+            &connection,
+            PORTAL_DESKTOP_DEST,
+            path,
+            "org.freedesktop.portal.Request",
+        )
+        .ok()?;
+        request.receive_signal("Response").ok()
+    });
+
     let proxy = zbus::blocking::Proxy::new(
         &connection,
         PORTAL_DESKTOP_DEST,
@@ -108,18 +156,25 @@ fn linux_open_uri(uri: &str) -> Option<OpenWithOutcome> {
     .ok()?;
     let mut options = HashMap::new();
     options.insert("ask", Value::from(true));
+    options.insert("handle_token", Value::from(handle_token.as_str()));
     let handle: OwnedObjectPath = proxy
         .call(PORTAL_OPEN_URI_METHOD, &("", uri, options))
         .ok()?;
-    let handle = ObjectPath::try_from(handle.as_str()).ok()?;
-    let request = zbus::blocking::Proxy::new(
-        &connection,
-        "org.freedesktop.portal.Desktop",
-        handle.as_str(),
-        "org.freedesktop.portal.Request",
-    )
-    .ok()?;
-    let signal = request.receive_signal("Response").ok()?;
+    let signal = if expected_path.as_deref() == Some(handle.as_str())
+        && let Some(signal) = expected_signal
+    {
+        signal
+    } else {
+        let handle = ObjectPath::try_from(handle.as_str()).ok()?;
+        let request = zbus::blocking::Proxy::new(
+            &connection,
+            PORTAL_DESKTOP_DEST,
+            handle.as_str(),
+            "org.freedesktop.portal.Request",
+        )
+        .ok()?;
+        request.receive_signal("Response").ok()?
+    };
     let message = signal.into_iter().next()?;
     let (code, _results): (u32, HashMap<String, Value<'_>>) = message.body().deserialize().ok()?;
     Some(match code {
@@ -197,5 +252,17 @@ mod tests {
         assert_ne!(OpenWithOutcome::Failed, OpenWithOutcome::Launched);
         assert_ne!(OpenWithOutcome::Cancelled, OpenWithOutcome::Launched);
         assert_ne!(OpenWithOutcome::InvalidPath, OpenWithOutcome::Launched);
+    }
+
+    #[test]
+    fn portal_request_path_formats_valid_dbus_sender_and_rejects_malformed_inputs() {
+        assert_eq!(
+            super::portal_request_path(":1.42", "viewr_open_with_1").as_deref(),
+            Some("/org/freedesktop/portal/desktop/request/1_42/viewr_open_with_1")
+        );
+        assert!(super::portal_request_path("1.42", "tok").is_none());
+        assert!(super::portal_request_path(":1.42", "").is_none());
+        assert!(super::portal_request_path(":1.42", "bad/token").is_none());
+        assert!(super::portal_request_path(":1/42", "tok").is_none());
     }
 }

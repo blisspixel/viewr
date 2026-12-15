@@ -217,6 +217,117 @@ pub(crate) fn fit_crop_rect_to_ratio(
     ]
 }
 
+/// Compute a normalized crop rectangle from a pointer drag between `start` and `end`.
+///
+/// Returns `None` for non-finite inputs, zero-sized images, or zero-area drags
+/// (such as dragging purely inside the letterbox margin outside `[0.0, 1.0]`).
+/// When a locked aspect ratio is active, pure horizontal or vertical drags
+/// derive the missing axis from the target ratio while staying inside `[0.0, 1.0]`.
+pub(crate) fn crop_drag_rect(
+    start: (f32, f32),
+    end: (f32, f32),
+    image_size: (u32, u32),
+    ratio: CropRatio,
+) -> Option<[f32; 4]> {
+    if !start.0.is_finite()
+        || !start.1.is_finite()
+        || !end.0.is_finite()
+        || !end.1.is_finite()
+        || image_size.0 == 0
+        || image_size.1 == 0
+    {
+        return None;
+    }
+    let sx = start.0.clamp(0.0, 1.0);
+    let sy = start.1.clamp(0.0, 1.0);
+    let ex = end.0.clamp(0.0, 1.0);
+    let ey = end.1.clamp(0.0, 1.0);
+
+    let mut u_min = sx.min(ex);
+    let mut v_min = sy.min(ey);
+    let mut u_max = sx.max(ex);
+    let mut v_max = sy.max(ey);
+
+    let img_w = image_size.0 as f32;
+    let img_h = image_size.1 as f32;
+
+    if let Some(target_ratio) = crop_pixel_aspect(image_size, ratio) {
+        let width = (u_max - u_min) * img_w;
+        let height = (v_max - v_min) * img_h;
+        if width <= 0.0 && height <= 0.0 {
+            return None;
+        }
+        if height <= 0.0 {
+            let v_diff = (width / target_ratio) / img_h;
+            if ey >= sy {
+                v_max = (v_min + v_diff).min(1.0);
+                if v_max - v_min < v_diff {
+                    v_min = (v_max - v_diff).max(0.0);
+                }
+            } else {
+                v_min = (v_max - v_diff).max(0.0);
+                if v_max - v_min < v_diff {
+                    v_max = (v_min + v_diff).min(1.0);
+                }
+            }
+            let actual_height = (v_max - v_min) * img_h;
+            let fitted_u = (actual_height * target_ratio) / img_w;
+            if ex >= sx {
+                u_max = (u_min + fitted_u).min(1.0);
+            } else {
+                u_min = (u_max - fitted_u).max(0.0);
+            }
+        } else if width <= 0.0 {
+            let u_diff = (height * target_ratio) / img_w;
+            if ex >= sx {
+                u_max = (u_min + u_diff).min(1.0);
+                if u_max - u_min < u_diff {
+                    u_min = (u_max - u_diff).max(0.0);
+                }
+            } else {
+                u_min = (u_max - u_diff).max(0.0);
+                if u_max - u_min < u_diff {
+                    u_max = (u_min + u_diff).min(1.0);
+                }
+            }
+            let actual_width = (u_max - u_min) * img_w;
+            let fitted_v = (actual_width / target_ratio) / img_h;
+            if ey >= sy {
+                v_max = (v_min + fitted_v).min(1.0);
+            } else {
+                v_min = (v_max - fitted_v).max(0.0);
+            }
+        } else {
+            let current_ratio = width / height;
+            if current_ratio > target_ratio {
+                let u_diff = (height * target_ratio) / img_w;
+                if ex >= sx {
+                    u_max = (u_min + u_diff).min(1.0);
+                } else {
+                    u_min = (u_max - u_diff).max(0.0);
+                }
+            } else {
+                let v_diff = (width / target_ratio) / img_h;
+                if ey >= sy {
+                    v_max = (v_min + v_diff).min(1.0);
+                } else {
+                    v_min = (v_max - v_diff).max(0.0);
+                }
+            }
+        }
+    } else if u_max - u_min <= 0.0 || v_max - v_min <= 0.0 {
+        return None;
+    }
+
+    let rect = [
+        u_min.clamp(0.0, 1.0),
+        v_min.clamp(0.0, 1.0),
+        u_max.clamp(0.0, 1.0),
+        v_max.clamp(0.0, 1.0),
+    ];
+    (rect[2] > rect[0] && rect[3] > rect[1]).then_some(rect)
+}
+
 pub(crate) fn crop_handle_from_uv(rect: [f32; 4], point: (f32, f32)) -> CropHandle {
     fn nearest_zone(value: f32, start: f32, end: f32) -> i8 {
         let center = f32::midpoint(start, end);
@@ -952,5 +1063,24 @@ mod tests {
         );
         assert!(resized.iter().all(|value| (0.0..=1.0).contains(value)));
         assert!(resized[0] <= resized[2] && resized[1] <= resized[3]);
+    }
+
+    #[test]
+    fn crop_drag_rect_rejects_zero_area_and_enforces_locked_ratio_on_axis_drags() {
+        assert!(crop_drag_rect((1.2, 0.2), (1.5, 0.8), (400, 200), CropRatio::Free).is_none());
+        assert!(crop_drag_rect((0.5, 0.5), (0.5, 0.5), (400, 200), CropRatio::SQUARE).is_none());
+        assert!(crop_drag_rect((f32::NAN, 0.2), (0.5, 0.5), (400, 200), CropRatio::Free).is_none());
+
+        let horiz = crop_drag_rect((0.2, 0.3), (0.4, 0.3), (400, 200), CropRatio::SQUARE).unwrap();
+        let w = (horiz[2] - horiz[0]) * 400.0;
+        let h = (horiz[3] - horiz[1]) * 200.0;
+        assert!((w - 80.0).abs() < 1e-4);
+        assert!((h - 80.0).abs() < 1e-4);
+
+        let vert = crop_drag_rect((0.2, 0.1), (0.2, 0.5), (400, 200), CropRatio::SQUARE).unwrap();
+        let vw = (vert[2] - vert[0]) * 400.0;
+        let vh = (vert[3] - vert[1]) * 200.0;
+        assert!((vw - 80.0).abs() < 1e-4);
+        assert!((vh - 80.0).abs() < 1e-4);
     }
 }

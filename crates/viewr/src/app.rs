@@ -13,7 +13,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::crop::{
-    CropRatio, adjust_crop_rect, crop_handle_from_uv, crop_keyboard_delta, crop_pixel_aspect,
+    CropRatio, adjust_crop_rect, crop_drag_rect, crop_handle_from_uv, crop_keyboard_delta,
     crop_ratio_for_source, default_crop_rect, fit_crop_rect_to_ratio, reduced_crop_ratio,
     resize_crop_rect_from_pointer,
 };
@@ -9806,54 +9806,17 @@ impl ApplicationHandler<UserEvent> for App {
                     && !self.space_held
                     && let Some(start) = self.transform.crop_start
                     && let Some(end) = self.screen_to_uv(position.x, position.y)
+                    && let Some(image_size) = self.renderer.as_ref().and_then(Renderer::image_size)
                 {
-                    let mut u_min = start.0.min(end.0).clamp(0.0, 1.0);
-                    let mut v_min = start.1.min(end.1).clamp(0.0, 1.0);
-                    let mut u_max = start.0.max(end.0).clamp(0.0, 1.0);
-                    let mut v_max = start.1.max(end.1).clamp(0.0, 1.0);
-
-                    if let Some(renderer) = self.renderer.as_ref()
-                        && let Some((img_w, img_h)) = renderer.image_size()
-                        && let Some(target_ratio) = crop_pixel_aspect(
-                            (img_w, img_h),
-                            crop_ratio_for_source(
-                                self.transform.crop_ratio,
-                                self.transform.rotation_steps,
-                            ),
-                        )
-                    {
-                        let width = (u_max - u_min) * (img_w as f32);
-                        let height = (v_max - v_min) * (img_h as f32);
-
-                        if height > 0.0 {
-                            let current_ratio = width / height;
-                            if current_ratio > target_ratio {
-                                let new_width = height * target_ratio;
-                                let u_diff = new_width / (img_w as f32);
-                                if end.0 > start.0 {
-                                    u_max = u_min + u_diff;
-                                } else {
-                                    u_min = u_max - u_diff;
-                                }
-                            } else {
-                                let new_height = width / target_ratio;
-                                let v_diff = new_height / (img_h as f32);
-                                if end.1 > start.1 {
-                                    v_max = v_min + v_diff;
-                                } else {
-                                    v_min = v_max - v_diff;
-                                }
-                            }
+                    let ratio = crop_ratio_for_source(
+                        self.transform.crop_ratio,
+                        self.transform.rotation_steps,
+                    );
+                    if let Some(rect) = crop_drag_rect(start, end, image_size, ratio) {
+                        self.transform.crop_rect = Some(rect);
+                        if let Some(renderer) = self.renderer.as_mut() {
+                            renderer.window().request_redraw();
                         }
-                    }
-                    self.transform.crop_rect = Some([
-                        u_min.clamp(0.0, 1.0),
-                        v_min.clamp(0.0, 1.0),
-                        u_max.clamp(0.0, 1.0),
-                        v_max.clamp(0.0, 1.0),
-                    ]);
-                    if let Some(renderer) = self.renderer.as_mut() {
-                        renderer.window().request_redraw();
                     }
                 } else if self.mouse_left_down
                     && self.transform.is_panning

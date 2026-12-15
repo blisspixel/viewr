@@ -38,6 +38,29 @@ struct SplineArc {
 }
 
 const MAX_SPLINE_SAMPLES: usize = 1 << 20;
+const MAX_SPLINES_PER_FRAME: usize = 1024;
+const MAX_SPLINE_PIXEL_WORK: u64 = 64_000_000;
+
+fn charge_spline_pixel_work(
+    pixel_work: &mut u64,
+    xbegin: i32,
+    xend: i32,
+    ybegin: i32,
+    yend: i32,
+    channel_count: u64,
+) -> crate::Result<()> {
+    let span_x = u64::try_from(xend.saturating_sub(xbegin)).unwrap_or(0);
+    let span_y = u64::try_from(yend.saturating_sub(ybegin)).unwrap_or(0);
+    let arc_work = span_x.saturating_mul(span_y).saturating_mul(channel_count);
+    *pixel_work = pixel_work.saturating_add(arc_work);
+    if *pixel_work > MAX_SPLINE_PIXEL_WORK {
+        return Err(jxl_bitstream::Error::ValidationFailed(
+            "spline render work exceeds safety limit",
+        )
+        .into());
+    }
+    Ok(())
+}
 
 impl Spline {
     fn dequant(
@@ -227,19 +250,49 @@ pub fn render_spline(
     splines: &Splines,
     base_correlations_xb: Option<(f32, f32)>,
 ) -> crate::Result<()> {
+    if splines.quant_splines.len() > MAX_SPLINES_PER_FRAME {
+        return Err(
+            jxl_bitstream::Error::ValidationFailed("spline count exceeds safety limit").into(),
+        );
+    }
+
     let region = base_grid.regions_and_shifts()[0].0;
+    let frame_width = i32::try_from(frame_header.width).unwrap_or(i32::MAX);
+    let frame_height = i32::try_from(frame_header.height).unwrap_or(i32::MAX);
+    let channel_count = u64::try_from(base_grid.as_color_floats_mut().len())
+        .unwrap_or(3)
+        .max(1);
+    let mut total_samples = 0_usize;
+    let mut pixel_work = 0_u64;
 
     for quant_spline in &splines.quant_splines {
+        let remaining_samples = MAX_SPLINE_SAMPLES.saturating_sub(total_samples);
+        if remaining_samples == 0 {
+            return Err(jxl_bitstream::Error::ValidationFailed(
+                "spline sample count exceeds safety limit",
+            )
+            .into());
+        }
         let spline = Spline::dequant(quant_spline, splines.quant_adjust, base_correlations_xb);
         tracing::trace!("{}", spline);
 
-        let all_samples = spline.get_samples(MAX_SPLINE_SAMPLES)?;
+        let all_samples = spline.get_samples(remaining_samples)?;
+        total_samples = total_samples.saturating_add(all_samples.len());
         let arclength = all_samples.len() as f32 - 2.0 + all_samples.last().unwrap().length;
         for (i, arc) in all_samples.iter().enumerate() {
-            let arclength_from_start = f32::min(1.0, (i as f32) / arclength);
+            let arclength_from_start = if arclength > 0.0 && arclength.is_finite() {
+                f32::min(1.0, (i as f32) / arclength)
+            } else {
+                0.0
+            };
 
             let t = 31.0 * arclength_from_start;
             let sigma = continuous_idct(&spline.sigma_dct, t);
+            if !sigma.is_finite() {
+                return Err(
+                    jxl_bitstream::Error::ValidationFailed("non-finite spline sigma").into(),
+                );
+            }
             let inv_sigma = 1.0 / sigma;
             let values = [
                 continuous_idct(&spline.xyb_dct[0], t) * arc.length,
@@ -249,17 +302,24 @@ pub fn render_spline(
 
             let max_color = f32::max(0.01, values.into_iter().reduce(f32::max).unwrap());
             let max_distance = f32::sqrt(2.0 * (f32::ln(10.0) * 3.0 + max_color)) * sigma.abs();
+            if !max_distance.is_finite() || max_distance < 0.0 {
+                return Err(
+                    jxl_bitstream::Error::ValidationFailed("non-finite spline distance").into(),
+                );
+            }
 
             let xbegin = i32::max(0, (arc.point.x - max_distance + 0.5).floor() as i32);
             let xend = i32::min(
-                (frame_header.width) as i32,
+                frame_width,
                 (arc.point.x + max_distance + 1.5).floor() as i32,
             );
             let ybegin = i32::max(0, (arc.point.y - max_distance + 0.5).floor() as i32);
             let yend = i32::min(
-                (frame_header.height) as i32,
+                frame_height,
                 (arc.point.y + max_distance + 1.5).floor() as i32,
             );
+
+            charge_spline_pixel_work(&mut pixel_work, xbegin, xend, ybegin, yend, channel_count)?;
 
             for (channel, buffer) in base_grid.as_color_floats_mut().iter_mut().enumerate() {
                 for y in ybegin..yend {
@@ -407,5 +467,13 @@ mod tests {
         let spline = spline_with_points(vec![Point::new(0.0, 0.0), Point::new(10.0, 0.0)]);
         let samples = spline.get_samples(MAX_SPLINE_SAMPLES).unwrap();
         assert!(samples.len() >= 10 && samples.len() <= 16);
+    }
+
+    #[test]
+    fn charge_spline_pixel_work_rejects_excessive_area() {
+        let mut work = 0_u64;
+        assert!(charge_spline_pixel_work(&mut work, 0, 100, 0, 100, 3).is_ok());
+        assert_eq!(work, 30_000);
+        assert!(charge_spline_pixel_work(&mut work, 0, 8_000, 0, 8_000, 3).is_err());
     }
 }

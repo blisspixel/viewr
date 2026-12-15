@@ -702,6 +702,44 @@ exec /bin/mv "$@"
         self.assertTrue((self.bin_dir / "viewr").is_symlink())
         self.assertFalse(self.install_root.exists())
 
+    def test_help_prints_usage_and_names_viewr_update(self) -> None:
+        for flag in ("--help", "-h"):
+            with self.subTest(flag=flag):
+                result = self.run_installer(args=[flag], extra_env={"HOME": ""})
+                self.assertEqual(result.returncode, 0)
+                self.assertIn("Usage: sh install.sh", result.stdout)
+                self.assertIn("viewr update", result.stdout)
+                self.assertIn("uninstall", result.stdout)
+
+        extra_arg = self.run_installer(args=["--help", "extra"], check=False)
+        self.assertNotEqual(extra_arg.returncode, 0)
+
+    def test_install_closing_line_names_viewr_update_and_validates_xdg_data_home(
+        self,
+    ) -> None:
+        bad_xdg = self.run_installer(
+            check=False, extra_env={"XDG_DATA_HOME": "relative/data"}
+        )
+        self.assertNotEqual(bad_xdg.returncode, 0)
+        self.assertIn("XDG_DATA_HOME must be an absolute path", bad_xdg.stderr)
+
+        installed = self.run_installer()
+        self.assertIn("run viewr update", installed.stdout)
+
+    def test_install_preserves_symlink_at_previous_desktop_id(self) -> None:
+        data = self.home / "custom-data"
+        applications = data / "applications"
+        applications.mkdir(parents=True)
+        outside = self.root / "keep.txt"
+        outside.write_text("keep", encoding="utf-8")
+        legacy_link = applications / "com.github.blisspixel.viewr.desktop"
+        legacy_link.symlink_to(outside)
+
+        self.run_installer()
+
+        self.assertTrue(legacy_link.is_symlink())
+        self.assertEqual(outside.read_text(encoding="utf-8"), "keep")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -38,6 +38,9 @@ The local deviations are deliberately narrow:
   coordinates, non-advancing `f32` steps at large `start_point` values (where
   `prev + 1.0 == prev` loops forever until OOM), and excessive sample counts
   (`MAX_SPLINE_SAMPLES = 1 << 20`) that bypass zero-width `estimate_area`.
+  `render_spline` also bounds total splines per frame (`MAX_SPLINES_PER_FRAME`),
+  cumulative samples across splines, non-finite `sigma`/`max_distance`, and
+  cumulative pixel-channel evaluations (`MAX_SPLINE_PIXEL_WORK`).
 
 The hosted fuzz inputs that exposed these issues are retained as
 `fuzz/corpus/decode_memory/regression-jxl-unused-lf-level`,

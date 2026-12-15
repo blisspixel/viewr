@@ -2566,6 +2566,10 @@ pub(crate) fn windows_shell_path(path: &Path) -> PathBuf {
             }
             _ => out.push(prefix.as_os_str()),
         },
+        Some(Component::RootDir) => {
+            out.push(r"\");
+            needs_separator = false;
+        }
         Some(component) => {
             out.push(component.as_os_str());
             needs_separator = true;
@@ -3694,6 +3698,23 @@ mod tests {
         let third = super::directory_stamp(workspace.path()).expect("stamp after remove");
         assert!(first.identity == third.identity);
         assert!(second != third);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_shell_path_preserves_drive_relative_rooted_paths() {
+        assert_eq!(
+            super::windows_shell_path(Path::new(r"\dir\file.jpg")),
+            PathBuf::from(r"\dir\file.jpg")
+        );
+        assert_eq!(
+            super::windows_shell_path(Path::new(r"\\?\C:\dir\file.jpg")),
+            PathBuf::from(r"C:\dir\file.jpg")
+        );
+        assert_eq!(
+            super::windows_shell_path(Path::new(r"\\?\UNC\server\share\file.jpg")),
+            PathBuf::from(r"\\server\share\file.jpg")
+        );
     }
 
     #[cfg(target_os = "windows")]

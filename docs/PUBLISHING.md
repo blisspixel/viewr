@@ -140,8 +140,10 @@ Four version states must not be conflated:
    currently v0.8.1.
 2. **Workspace version:** the semantic version compiled into `viewr`, used in
    archive names, and recorded in `Cargo.toml` and `Cargo.lock`. It is currently
-   `0.8.1`, the published security, two-up compare, and quality patch. The
-   changelog records that work under 0.8.1.
+   `0.8.2`, prepared for the security, concurrency, compare-accessibility, and
+   quality patch candidate while `README.md` and `docs/INSTALL.md` stay on the
+   published v0.8.1 installers. The changelog records candidate work under
+   Unreleased until the tag-ready change.
 3. **Candidate identity:** the full commit SHA plus one non-publishing
    `Release artifacts` workflow run. A candidate is not a public release, even
    when its workspace version matches the public version. Never identify it by
@@ -273,6 +275,18 @@ published v0.8.0 installers until the tag-ready change. Open representative-
 hardware, native assistive-technology, original-M1, and native catalog rows
 remain open and are disclosed in `docs/releases/v0.8.1.md`.
 
+The v0.8.2 preparation advances the workspace version for the security,
+concurrency, compare-accessibility, and quality patch over v0.8.1. It includes
+the reserved foreground file-decode slot and cooperative filmstrip thumbnail
+cancellation (#365), Two-Up Compare culling/accessibility and failed-load rating
+fixes (#364, #202), WebP Retain-EXIF/ANMF, JPEG XL frame/spline (#371),
+EXIF/TIFF, OpenEXR, HDR/PNM, installer, `viewr update`, and Windows rating
+backup hardening, dependency and GitHub Actions updates, and full documentation
+synchronization. README and INSTALL stay on the published v0.8.1 installers
+until the tag-ready change. Open representative-hardware, native assistive-
+technology, original-M1, and native catalog rows remain open and are disclosed
+in `docs/releases/v0.8.2.md`.
+
 Application source, dependencies, workflows, packaging, or user-facing behavior
 instructions changed after a candidate run invalidate that candidate and all
 evidence affected by it. Evidence records, actual release dates, public
@@ -310,7 +324,7 @@ production environment.
    validator when the required platform records are available:
 
    ```text
-   python -B scripts/product_quality_evidence.py gate docs/release-evidence/product-quality/v0.8.1
+   python -B scripts/product_quality_evidence.py gate docs/release-evidence/product-quality/v0.8.2
    ```
 
 2. On a feature branch, make the single version transition described in

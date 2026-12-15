@@ -376,6 +376,9 @@ impl AnimationPlayback {
         let Some(next) = stepped_index(self.frame_index, delta, self.animation.frames.len()) else {
             return false;
         };
+        if self.finished() && next + 1 < self.animation.frames.len() {
+            self.completed_cycles = self.completed_cycles.saturating_sub(1);
+        }
         self.frame_index = next;
         true
     }
@@ -838,5 +841,29 @@ mod tests {
                 .next_deadline()
                 .is_some_and(|deadline| deadline > now)
         );
+    }
+
+    #[test]
+    fn stepping_back_from_finished_finite_loop_resumes_from_stepped_frame() {
+        let now = Instant::now();
+        let mut playback = playback(AnimationRepeat::Finite(NonZeroU32::new(1).unwrap()), now);
+        assert!(playback.advance(now + Duration::from_millis(20)));
+        assert_eq!(playback.frame_index(), 1);
+        assert!(!playback.advance(now + Duration::from_millis(50)));
+        assert!(!playback.is_playing());
+        assert!(playback.finished());
+
+        assert!(playback.step(-1));
+        assert_eq!(playback.frame_index(), 0);
+        assert!(!playback.finished());
+
+        playback.toggle(now + Duration::from_millis(60));
+        assert!(playback.is_playing());
+        assert_eq!(playback.frame_index(), 0);
+        assert!(playback.advance(now + Duration::from_millis(80)));
+        assert_eq!(playback.frame_index(), 1);
+        assert!(!playback.advance(now + Duration::from_millis(120)));
+        assert!(!playback.is_playing());
+        assert!(playback.finished());
     }
 }

@@ -196,6 +196,13 @@ impl Playlist {
         self.ratings.contains(&RatingState::Loading)
     }
 
+    /// Folder-wide rating discovery runs only while a threshold rating filter
+    /// is active and at least one entry still needs its rating read.
+    #[must_use]
+    pub(crate) fn needs_rating_discovery(&self) -> bool {
+        !matches!(self.filter, RatingFilter::All) && self.has_loading_ratings()
+    }
+
     pub(crate) fn visible_position(&self) -> Option<usize> {
         self.visible_position_for_catalog_index(self.index)
     }
@@ -478,9 +485,11 @@ impl Playlist {
 
         let mut rename_sources = HashSet::new();
         let mut rename_targets = HashSet::new();
+        let mut rename_pairs = HashSet::new();
         let mut ratings = Vec::with_capacity(inherited_catalog.rows.len());
         for (path, (rating, renamed_from)) in files.iter().zip(inherited_catalog.rows) {
             if let Some(old_path) = renamed_from {
+                rename_pairs.insert((old_path.clone(), path.clone()));
                 rename_sources.insert(old_path);
                 rename_targets.insert(path.clone());
             }
@@ -521,10 +530,8 @@ impl Playlist {
         let selected_path = self.files.get(self.index).cloned();
         let followed_rename = previous_selected
             .as_ref()
-            .is_some_and(|old| rename_sources.contains(old))
-            && selected_path
-                .as_ref()
-                .is_some_and(|path| rename_targets.contains(path));
+            .zip(selected_path.as_ref())
+            .is_some_and(|(old, new)| rename_pairs.contains(&(old.clone(), new.clone())));
         let kept_previous = previous_selected
             .as_ref()
             .is_some_and(|old| selected_path.as_ref() == Some(old) || followed_rename);
@@ -1498,5 +1505,52 @@ mod tests {
         assert_eq!(reconcile.selected_path, Some(path(0)));
         assert!(playlist.outside_filter);
         assert!(!playlist.empty_filter_can_show_all());
+    }
+
+    #[test]
+    fn needs_rating_discovery_stays_false_when_filter_is_all() {
+        let mut playlist = Playlist::new(vec![path(0), path(1)], 0);
+        assert!(playlist.has_loading_ratings());
+        assert!(!playlist.needs_rating_discovery());
+
+        playlist.set_filter(RatingFilter::AtLeast(Rating::new(1).unwrap()));
+        assert!(playlist.needs_rating_discovery());
+
+        playlist.set_rating(&path(0), RatingState::Unrated);
+        playlist.set_rating(&path(1), RatingState::Unrated);
+        assert!(!playlist.needs_rating_discovery());
+    }
+
+    #[test]
+    fn reconcile_followed_rename_requires_exact_source_target_pair() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let a_old = root.join("a_old.jpg");
+        let b_old = root.join("b_old.jpg");
+        std::fs::write(&a_old, b"photo-a").unwrap();
+        std::fs::write(&b_old, b"photo-b").unwrap();
+
+        let entries_before = crate::fs::scan_image_entries_while(&root, || true).unwrap();
+        let mut playlist = Playlist::from_scan(entries_before.clone(), 0);
+        let mut playlist_match = Playlist::from_scan(entries_before, 0);
+        assert_eq!(playlist.files[playlist.index], a_old);
+
+        let a_new = root.join("a_new.jpg");
+        let b_new = root.join("b_new.jpg");
+        std::fs::rename(&a_old, &a_new).unwrap();
+        std::fs::rename(&b_old, &b_new).unwrap();
+        let entries_after = crate::fs::scan_image_entries_while(&root, || true).unwrap();
+
+        // Preferred explicitly picks b_new even though a_old was selected before:
+        // a_old -> a_new and b_old -> b_new are distinct rename pairs, so
+        // selecting b_new must NOT report followed_rename for a_old.
+        let mismatch = playlist.reconcile_from_scan(entries_after.clone(), Some(&b_new), 0);
+        assert_eq!(mismatch.selected_path.as_deref(), Some(b_new.as_path()));
+        assert!(!mismatch.followed_rename);
+
+        // When a_old follows its own renamed target a_new, followed_rename is true.
+        let matched = playlist_match.reconcile_from_scan(entries_after, None, 0);
+        assert_eq!(matched.selected_path.as_deref(), Some(a_new.as_path()));
+        assert!(matched.followed_rename);
     }
 }

@@ -14,6 +14,7 @@ use crate::playlist::ScanPurpose;
 const WAIT_FOLDER_OPEN: &str =
     "Wait for the selected folder to finish opening before saving a copy";
 const WAIT_RATING_WRITE: &str = "Wait for the rating update to finish before saving a copy";
+const WAIT_IMAGE_LOAD: &str = "Wait for the image to finish opening before saving a copy";
 const WAIT_PREVIEW: &str = "Wait for the image preview to finish before saving";
 const WAIT_SPOT_HEAL: &str = "Wait for spot heal to finish before saving";
 const WAIT_CROP: &str = "Wait for the crop to finish before saving";
@@ -45,6 +46,7 @@ pub(crate) fn suggested_save_path(source: &Path) -> Option<PathBuf> {
 const ALL_COPY: &[&str] = &[
     WAIT_FOLDER_OPEN,
     WAIT_RATING_WRITE,
+    WAIT_IMAGE_LOAD,
     WAIT_PREVIEW,
     WAIT_SPOT_HEAL,
     WAIT_CROP,
@@ -137,6 +139,7 @@ pub(crate) enum SaveStartBlocker {
     Recovery,
     FolderOpen,
     RatingWrite,
+    ImageLoad,
     Preview,
     SpotHeal,
     Crop,
@@ -160,6 +163,7 @@ pub(crate) fn save_start_blocker_message(
         SaveStartBlocker::Recovery => SAVE_RECOVERY_STATUS,
         SaveStartBlocker::FolderOpen => WAIT_FOLDER_OPEN,
         SaveStartBlocker::RatingWrite => WAIT_RATING_WRITE,
+        SaveStartBlocker::ImageLoad => WAIT_IMAGE_LOAD,
         SaveStartBlocker::Preview => WAIT_PREVIEW,
         SaveStartBlocker::SpotHeal => WAIT_SPOT_HEAL,
         SaveStartBlocker::Crop => WAIT_CROP,
@@ -447,6 +451,10 @@ mod tests {
         assert_eq!(
             save_start_blocker_message(en, RatingWrite),
             "Wait for the rating update to finish before saving a copy"
+        );
+        assert_eq!(
+            save_start_blocker_message(en, SaveStartBlocker::ImageLoad),
+            "Wait for the image to finish opening before saving a copy"
         );
         assert_eq!(
             save_start_blocker_message(en, Preview),

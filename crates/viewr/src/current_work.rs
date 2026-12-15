@@ -27,6 +27,7 @@ pub(crate) enum BlockedAction {
     ApplyCrop,
     Browse,
     ChangeCrop,
+    ChangeFolderSort,
     ChangeRating,
     ChangeRatingFilter,
     ChangeSpotHeal,
@@ -54,6 +55,7 @@ impl BlockedAction {
             Self::ApplyCrop => "before applying the crop",
             Self::Browse => "before browsing to another image",
             Self::ChangeCrop => "before changing Crop",
+            Self::ChangeFolderSort => "before changing the folder sort",
             Self::ChangeRating => "before changing the rating",
             Self::ChangeRatingFilter => "before changing the rating filter",
             Self::ChangeSpotHeal => "before changing Spot Heal",
@@ -210,6 +212,25 @@ pub(crate) fn browse_work_blocker<const N: usize>(
     current_work_blocker(work.map(|entry| entry.filter(|active| blocks_browse(*active, target))))
 }
 
+/// Opening a new file or folder may supersede an in-flight decode, folder scan,
+/// or Open With preflight check, while exclusive curation, rating writes, saves,
+/// and active edit modes remain protected.
+#[must_use]
+pub(crate) const fn blocks_open_source(work: CurrentWork) -> bool {
+    !matches!(
+        work,
+        CurrentWork::ImagePreparation | CurrentWork::FolderScan | CurrentWork::SourceVerification
+    )
+}
+
+/// Select the first blocker that prevents replacing the current source or folder.
+#[must_use]
+pub(crate) fn open_source_work_blocker<const N: usize>(
+    work: [Option<CurrentWork>; N],
+) -> Option<CurrentWork> {
+    current_work_blocker(work.map(|entry| entry.filter(|active| blocks_open_source(*active))))
+}
+
 /// A running move to Trash may accept another fully presented source. The
 /// platform operations remain serialized by the application-owned queue; all
 /// other work retains its normal exclusivity.
@@ -308,10 +329,11 @@ mod tests {
     /// Assertions state the English sentence, so the seam is called with it.
     const EN: Language = Language::English;
     const TRANSLATED: [Language; 3] = [Language::Spanish, Language::French, Language::German];
-    const ACTIONS: [BlockedAction; 21] = [
+    const ACTIONS: [BlockedAction; 22] = [
         BlockedAction::ApplyCrop,
         BlockedAction::Browse,
         BlockedAction::ChangeCrop,
+        BlockedAction::ChangeFolderSort,
         BlockedAction::ChangeRating,
         BlockedAction::ChangeRatingFilter,
         BlockedAction::ChangeSpotHeal,
@@ -715,5 +737,28 @@ mod tests {
             curation_work(CurationKind::Restore),
             CurrentWork::TrashRestore
         );
+    }
+
+    #[test]
+    fn open_source_blocker_protects_exclusive_work_while_superseding_loads() {
+        assert_eq!(
+            open_source_work_blocker([
+                Some(CurrentWork::ImagePreparation),
+                Some(CurrentWork::FolderScan),
+                Some(CurrentWork::SourceVerification),
+            ]),
+            None
+        );
+        for blocked in [
+            CurrentWork::TrashMove,
+            CurrentWork::PermanentDelete,
+            CurrentWork::TrashRestore,
+            CurrentWork::Crop,
+            CurrentWork::Save,
+            CurrentWork::SpotHeal,
+            CurrentWork::RatingWrite,
+        ] {
+            assert_eq!(open_source_work_blocker([Some(blocked)]), Some(blocked));
+        }
     }
 }

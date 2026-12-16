@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -57,7 +58,6 @@ ARCHIVE_DOCUMENTATION_PATHS = (
     "assets/linux/viewr.desktop",
     "docs/ACCESSIBILITY.md",
     "docs/ARCHITECTURE.md",
-    "docs/CONTROLS.md",
     "docs/DESIGN.md",
     "docs/FORMATS.md",
     "docs/INSTALL.md",
@@ -285,6 +285,13 @@ def _load_identity(repository_root: Path) -> tuple[str, str]:
     return version, channel
 
 
+# Docs that are not part of the published v0.7.4 archive floor. An archive
+# includes one only when that archive's own README links to it. Published
+# v0.7.4 through v0.8.4 do not, so verifying those assets must not require
+# the later file. The current tree's README does, so a newly built archive
+# ships it.
+README_LINKED_DOCUMENTATION = frozenset({"docs/CONTROLS.md"})
+
 # Notes published after the static floor. The update job still verifies the
 # published v0.7.4 archive, which does not contain later notes. A listed
 # archive version includes every notes file through its own version. Any
@@ -397,6 +404,37 @@ _RELEASE_NOTES_THROUGH = {
 def _archive_documentation_paths(version: str) -> tuple[str, ...]:
     extra = _RELEASE_NOTES_THROUGH.get(version, (f"docs/releases/v{version}.md",))
     return tuple(dict.fromkeys((*ARCHIVE_DOCUMENTATION_PATHS, *extra)))
+
+
+def _readme_linked_documentation(readme: str) -> tuple[str, ...]:
+    """Return allowlisted docs this README links to, in link order."""
+    found: list[str] = []
+    for raw_target in README_LINK_PATTERN.findall(readme):
+        target = raw_target.strip()
+        if not target or target.startswith("#"):
+            continue
+        if target.lower().startswith(("http://", "https://", "mailto:")):
+            continue
+        relative = target.partition("#")[0]
+        if not relative:
+            continue
+        normalized = PurePosixPath(relative).as_posix()
+        if normalized in README_LINKED_DOCUMENTATION and normalized not in found:
+            found.append(normalized)
+    return tuple(found)
+
+
+def _documentation_paths_for_readme(
+    version: str,
+    readme: str,
+    present: Callable[[str], bool],
+) -> tuple[str, ...]:
+    """Floor paths plus allowlisted docs this README links to and `present` accepts."""
+    paths = list(_archive_documentation_paths(version))
+    for relative_path in _readme_linked_documentation(readme):
+        if relative_path not in paths and present(relative_path):
+            paths.append(relative_path)
+    return tuple(paths)
 
 
 def _canonical_text(path: Path, description: str) -> bytes:
@@ -907,7 +945,24 @@ def _validated_manifest(
         f"bin/{main_binary}",
         f"bin/{worker_binary}",
     }
-    expected_paths.update(_archive_documentation_paths(version))
+    readme_member = f"{prefix}/README.md"
+    archived_names = set(names)
+    readme_text = ""
+    if readme_member in archived_names:
+        readme_info = archive.getinfo(readme_member)
+        if readme_info.file_size > MAX_README_BYTES:
+            raise ReleaseError("release README exceeds its safety limit")
+        try:
+            readme_text = archive.read(readme_info).decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise ReleaseError("release README is not valid UTF-8") from error
+    expected_paths.update(
+        _documentation_paths_for_readme(
+            version,
+            readme_text,
+            lambda relative_path: f"{prefix}/{relative_path}" in archived_names,
+        )
+    )
     expected_members = {f"{prefix}/{path}" for path in expected_paths}
     expected_members.add(f"{prefix}/{MANIFEST_NAME}")
     if set(names) != expected_members:
@@ -1022,6 +1077,14 @@ def build_release_artifact(
     _require_binary_target(main_path, target)
     _require_binary_target(worker_path, target)
 
+    readme_text = _canonical_text(repository_root / "README.md", "README").decode(
+        "utf-8"
+    )
+    documentation_paths = _documentation_paths_for_readme(
+        version,
+        readme_text,
+        lambda relative_path: (repository_root / relative_path).is_file(),
+    )
     entries = [
         ArchiveEntry(
             "LICENSE",
@@ -1034,7 +1097,7 @@ def build_release_artifact(
                 0o644,
                 _documentation_bytes(repository_root, relative_path),
             )
-            for relative_path in _archive_documentation_paths(version)
+            for relative_path in documentation_paths
         ),
         ArchiveEntry(f"bin/{main_binary}", 0o755, main_path),
         ArchiveEntry(f"bin/{worker_binary}", 0o755, worker_path),

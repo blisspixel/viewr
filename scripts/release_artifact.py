@@ -99,8 +99,9 @@ ARCHIVE_DOCUMENTATION_PATHS = (
 )
 ZIP_END_RECORD = struct.Struct("<4s4H2LH")
 VERSION_PATTERN = re.compile(
-    r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:[-+][0-9A-Za-z.-]+)?"
+    r"^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:[-+][0-9A-Za-z.-]+)?$"
 )
+MAX_RELEASE_TAG_LEN = 64
 SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
 TOOLCHAIN_PATTERN = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 README_LINK_PATTERN = re.compile(r"(?<!!)\[[^\]]+\]\(([^)]+)\)")
@@ -1156,7 +1157,8 @@ def verify_release_artifact(archive_path: Path) -> dict[str, object]:
 
 def _validate_release_tag(expected_tag: str) -> str:
     if (
-        not expected_tag.startswith("v")
+        len(expected_tag) > MAX_RELEASE_TAG_LEN
+        or not expected_tag.startswith("v")
         or VERSION_PATTERN.fullmatch(expected_tag[1:]) is None
     ):
         raise ReleaseError(
@@ -1184,10 +1186,11 @@ def verify_release_set(
             f"viewr-{version}-{target}.zip.sha256",
         )
     }
-    actual_names: set[str] = set()
+    entries_by_name: dict[str, Path] = {}
     for entry in directory.iterdir():
         _require_regular_file(entry, "release set member")
-        actual_names.add(entry.name)
+        entries_by_name[entry.name] = entry
+    actual_names = set(entries_by_name)
     if actual_names != expected_names:
         missing = sorted(expected_names - actual_names)
         unexpected = sorted(actual_names - expected_names)
@@ -1196,12 +1199,21 @@ def verify_release_set(
         )
 
     manifests: dict[str, dict[str, object]] = {}
-    for target in sorted(SUPPORTED_TARGETS):
-        archive = directory / f"viewr-{version}-{target}.zip"
+    for name, archive in sorted(entries_by_name.items()):
+        if not name.endswith(".zip"):
+            continue
         manifest = verify_release_artifact(archive)
-        if manifest.get("version") != version or manifest.get("target") != target:
+        target = manifest.get("target")
+        if (
+            manifest.get("version") != version
+            or not isinstance(target, str)
+            or target not in SUPPORTED_TARGETS
+            or name != f"viewr-{version}-{target}.zip"
+        ):
             raise ReleaseError("release set manifest identity mismatch")
         manifests[target] = manifest
+    if set(manifests) != SUPPORTED_TARGETS:
+        raise ReleaseError("release set manifest identity mismatch")
     return manifests
 
 

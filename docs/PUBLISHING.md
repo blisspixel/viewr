@@ -274,7 +274,7 @@ lifecycle and rollback probes, the repeatable `scripts/release_artifact.py
 verify-published` 12-asset provenance check, failed-open filename readability in
 German, French, and Spanish, `egui 0.38` on `wgpu 30`, the pinned Rust 1.100.1
 toolchain, and the repeated Windows 50,000-file rating probe runs. It requires
-the complete automated gate and one exact candidate. README and INSTALL stay on
+the complete automated gate and one exact candidate. README and INSTALL stayed on
 the published v0.7.11 installers until the tag-ready change. Representative
 hardware, native assistive technology, native catalog review, macOS
 application-bundle installation, Windows and macOS interactive file-association
@@ -286,7 +286,7 @@ compare, and quality patch over v0.8.0. It includes Two-Up Compare at linked
 zoom (#232), JPEG XL/OpenEXR/ICO/TIFF/HEIC/spline/DNG/ICC parser hardening,
 installer Zip Slip and TLS 1.2+ hardening, preference and Linux x32 seccomp
 hardening, SVG straight-alpha rendering, collage/compare/crop/prefetch/UI fixes,
-and ES/FR/DE catalog grammar corrections. README and INSTALL stay on the
+and ES/FR/DE catalog grammar corrections. README and INSTALL stayed on the
 published v0.8.0 installers until the tag-ready change. Open representative-
 hardware, native assistive-technology, original-M1, and native catalog rows
 remain open and are disclosed in `docs/releases/v0.8.1.md`.
@@ -298,7 +298,7 @@ cancellation (#365), Two-Up Compare culling/accessibility and failed-load rating
 fixes (#364, #202), WebP Retain-EXIF/ANMF, JPEG XL frame/spline (#371),
 EXIF/TIFF, OpenEXR, HDR/PNM, installer, `viewr update`, and Windows rating
 backup hardening, dependency and GitHub Actions updates, and full documentation
-synchronization. README and INSTALL stay on the published v0.8.1 installers
+synchronization. README and INSTALL stayed on the published v0.8.1 installers
 until the tag-ready change. Open representative-hardware, native assistive-
 technology, original-M1, and native catalog rows remain open and are disclosed
 in `docs/releases/v0.8.2.md`.
@@ -310,7 +310,7 @@ worker `env_clear()`/seccomp, `TempWorkspace`, and `install.ps1` hardening
 (#376), state-machine, concurrency, rename/Trash/Compare/GPU fixes (#377), and
 AccessKit list/shortcut metadata, 640x480 five-language layout, localization,
 trackpad pinch-to-zoom, Compare shortcut/copy, native dialog parenting, and
-benchmark QoL fixes (#378). README and INSTALL stay on the published v0.8.2
+benchmark QoL fixes (#378). README and INSTALL stayed on the published v0.8.2
 installers until the tag-ready change. Open representative-hardware, native
 assistive-technology, original-M1, and native catalog rows remain open and are
 disclosed in `docs/releases/v0.8.3.md`.
@@ -326,7 +326,7 @@ pre-validation, RAII wake, and Windows case-rename fixes (#384), and modal
 disabling, 640x480 layout, Compare read-only ratings, Tools High Contrast and
 shortcuts, macOS Option crop fine-tune and AppleDouble filtering, ES/FR/DE
 grammar/calque/typography polish, DNG/ARW format detection, CLI help/`--`
-parsing, and sandbox manifest synchronization (#385). README and INSTALL stay
+parsing, and sandbox manifest synchronization (#385). README and INSTALL stayed
 on the published v0.8.3 installers until the tag-ready change. Open
 representative-hardware, native assistive-technology, original-M1, and native
 catalog rows remain open and are disclosed in `docs/releases/v0.8.4.md`.

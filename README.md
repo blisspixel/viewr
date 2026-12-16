@@ -101,69 +101,35 @@ uninstall, Linux identity migration, or source builds, see
 | Action | Control |
 | --- | --- |
 | Open file | `O`, `Ctrl/Cmd+O`, or drop a file |
-| Open folder | `Ctrl/Cmd+Shift+O`, or drop a folder |
-| Open typed path | Empty-card path field, or File > Open Path; Enter opens |
-| Paste path | `Ctrl/Cmd+V` |
-| Copy image | Right-click, Edit > Copy, or `Ctrl/Cmd+C` |
-| Previous or next image | Left/Right, Home/End, Page Up/Page Down |
-| Folder order | File > Preferences or View > Folder Sort (Latest First by default) |
-| Interface language | File > Preferences (System by default) |
+| Previous or next image | Left/Right, Page Up/Page Down |
+| First or last image | Home/End |
 | Previous or next page or frame | `[` / `]` |
-| Pan | Drag the image; hold Space for temporary pan in Crop or Spot Heal |
 | Fit or actual size | Space tap fits; double-click toggles Fit/100%; `Ctrl/Cmd+0` / `Ctrl/Cmd+1` |
-| Fullscreen | `F` or `F11`; Escape leaves after crop, Spot Heal, compare, and collage |
-| Full-image collage | Up or `Shift+G` (4, 9, 12 photos); Down steps back or opens; Enter opens; Escape leaves |
-| Two-up compare | `Shift+C` or View > Two-Up Compare (linked zoom and pan; `Tab` switches side; `1`-`5`/`0` rates; Escape returns) |
-| Zoom | `+`, `-`, wheel or trackpad (anchored under the pointer) |
-| Browse with the mouse | Back/Forward side buttons |
-| Tools, folder previews, image information | `T`, `G`, `I` |
-| Rate or clear rating | `1` through `5`, `0` |
-| Show unrated photos | View > Rating Filter > Unrated |
-| Crop or Spot Heal | `C`, `J` (`Ctrl/Cmd+Z` / `Ctrl/Cmd+Shift+Z` undo/redo Spot Heal; `/` refreshes source) |
-| Rotate and flip | `R`, `L`, `H`, `V` |
-| Reload after an external edit | `F5` |
+| Fullscreen | `F` or `F11` |
 | Save As | `Ctrl/Cmd+Shift+S`, or File > Save Path |
-| Exit | File > Exit or Quit viewr; `Ctrl/Cmd+Q` |
-| Move current image to Trash | Delete (`Shift+Delete` permanently deletes after confirmation) |
-| Undo the latest recoverable Trash action | `U` |
 | Keyboard shortcuts | `?` or `F1`, or Help > Keyboard Shortcuts |
 
-Every action is also reachable from the top menus, with no bare-letter delete
-shortcut or hidden catalog. See [Design](docs/DESIGN.md) for full behavior.
+The full table, including ratings, Trash, collage, and Two-Up Compare, is in
+[Controls](docs/CONTROLS.md). Behavior is in [Design](docs/DESIGN.md).
 
 ## Verify privacy yourself
 
-Normal browsing opens no Internet sockets. You can verify the `viewr` process
-directly (separate installer scripts and explicit `viewr update` contact GitHub
-only when you run them):
-
-- **Linux (verified 2026-11-16):** `strace -f -e trace=network viewr <folder>`
-  showed only local Unix-domain sockets; Internet sockets returned `EPERM`.
-- **macOS:** Monitor `viewr` in `nettop` or a firewall while browsing a folder.
-- **Windows:** Filter Resource Monitor's Network tab to `viewr.exe` while
-  browsing a folder.
+Normal browsing opens no Internet sockets. Installer scripts and an explicit
+`viewr update` contact GitHub only when you run them. Steps for checking a
+running viewer on Linux, macOS, and Windows are in
+[Privacy](docs/PRIVACY.md#check-a-running-viewer).
 
 ## Project status and development
 
 v0.8.4 is the current security, reliability, accessibility, localization, and
-quality patch on the v0.8 line in [Roadmap](docs/ROADMAP.md#order-of-operations-to-10):
-v0.8 release readiness, v0.9 publisher authentication (Authenticode and Apple
-notarization), then v1.0. Open acceptance gaps (representative hardware, screen
-readers, original-M1 receipt, and native catalog review) are tracked in
-[Roadmap](docs/ROADMAP.md), [Product quality](docs/PRODUCT-QUALITY.md), and
+quality patch. Publisher authentication is the next milestone. Open acceptance
+gaps (representative hardware, screen readers, original-M1 receipt, and native
+catalog review) stay in [Roadmap](docs/ROADMAP.md),
+[Product quality](docs/PRODUCT-QUALITY.md), and
 [Publishing](docs/PUBLISHING.md).
 
-Local verification gate (pinned toolchain in `rust-toolchain.toml`):
-
-```text
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --all-targets --locked
-cargo test --workspace --doc --locked
-```
-
-Read [Contributing](CONTRIBUTING.md), [Verification](docs/VERIFY.md),
-[Architecture](docs/ARCHITECTURE.md), the
+The local verification gate is in [Verification](docs/VERIFY.md). Also read
+[Contributing](CONTRIBUTING.md), [Architecture](docs/ARCHITECTURE.md), the
 [documentation index](docs/README.md), and [CHANGELOG.md](CHANGELOG.md).
 
 ## License

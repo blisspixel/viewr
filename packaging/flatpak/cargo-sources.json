@@ -4682,14 +4682,14 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/rustc-hash/rustc-hash-2.1.4.crate",
-    "sha256": "ca420ddf5554e546a707e0ecb8bd311d505ee00b40982a7064b8bdc48aa59336",
-    "dest": "cargo/vendor/rustc-hash-2.1.4"
+    "url": "https://static.crates.io/crates/rustc-hash/rustc-hash-2.1.5.crate",
+    "sha256": "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf",
+    "dest": "cargo/vendor/rustc-hash-2.1.5"
   },
   {
     "type": "inline",
-    "contents": "{\"package\": \"ca420ddf5554e546a707e0ecb8bd311d505ee00b40982a7064b8bdc48aa59336\", \"files\": {}}",
-    "dest": "cargo/vendor/rustc-hash-2.1.4",
+    "contents": "{\"package\": \"2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf\", \"files\": {}}",
+    "dest": "cargo/vendor/rustc-hash-2.1.5",
     "dest-filename": ".cargo-checksum.json"
   },
   {
@@ -6983,53 +6983,53 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/zlib-rs/zlib-rs-0.6.9.crate",
-    "sha256": "aa76918995d776d9dd34d371030be228d021137449771493d56e29f77e4148ac",
-    "dest": "cargo/vendor/zlib-rs-0.6.9"
+    "url": "https://static.crates.io/crates/zlib-rs/zlib-rs-0.6.10.crate",
+    "sha256": "7e4ed0bf7436019eef56a2c8f4a7a7b420b63852ef94040b93a82877682feb14",
+    "dest": "cargo/vendor/zlib-rs-0.6.10"
   },
   {
     "type": "inline",
-    "contents": "{\"package\": \"aa76918995d776d9dd34d371030be228d021137449771493d56e29f77e4148ac\", \"files\": {}}",
-    "dest": "cargo/vendor/zlib-rs-0.6.9",
+    "contents": "{\"package\": \"7e4ed0bf7436019eef56a2c8f4a7a7b420b63852ef94040b93a82877682feb14\", \"files\": {}}",
+    "dest": "cargo/vendor/zlib-rs-0.6.10",
     "dest-filename": ".cargo-checksum.json"
   },
   {
     "type": "archive",
     "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/zune-core/zune-core-0.5.4.crate",
-    "sha256": "c1a65ee146f41cb456b005bc898af3ab1495ded4ee61ac3637103f40ccacac18",
-    "dest": "cargo/vendor/zune-core-0.5.4"
+    "url": "https://static.crates.io/crates/zune-core/zune-core-0.5.5.crate",
+    "sha256": "3514e5fd6f1c692bc739bae3db0800e91556c305919b06c4d757f69be1da4453",
+    "dest": "cargo/vendor/zune-core-0.5.5"
   },
   {
     "type": "inline",
-    "contents": "{\"package\": \"c1a65ee146f41cb456b005bc898af3ab1495ded4ee61ac3637103f40ccacac18\", \"files\": {}}",
-    "dest": "cargo/vendor/zune-core-0.5.4",
+    "contents": "{\"package\": \"3514e5fd6f1c692bc739bae3db0800e91556c305919b06c4d757f69be1da4453\", \"files\": {}}",
+    "dest": "cargo/vendor/zune-core-0.5.5",
     "dest-filename": ".cargo-checksum.json"
   },
   {
     "type": "archive",
     "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/zune-inflate/zune-inflate-0.2.54.crate",
-    "sha256": "73ab332fe2f6680068f3582b16a24f90ad7096d5d39b974d1c0aff0125116f02",
-    "dest": "cargo/vendor/zune-inflate-0.2.54"
+    "url": "https://static.crates.io/crates/zune-inflate/zune-inflate-0.2.55.crate",
+    "sha256": "486bacec05a987e052652dcf937e695b83e3920e19c02e01836b2d2dc561eac9",
+    "dest": "cargo/vendor/zune-inflate-0.2.55"
   },
   {
     "type": "inline",
-    "contents": "{\"package\": \"73ab332fe2f6680068f3582b16a24f90ad7096d5d39b974d1c0aff0125116f02\", \"files\": {}}",
-    "dest": "cargo/vendor/zune-inflate-0.2.54",
+    "contents": "{\"package\": \"486bacec05a987e052652dcf937e695b83e3920e19c02e01836b2d2dc561eac9\", \"files\": {}}",
+    "dest": "cargo/vendor/zune-inflate-0.2.55",
     "dest-filename": ".cargo-checksum.json"
   },
   {
     "type": "archive",
     "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/zune-jpeg/zune-jpeg-0.5.15.crate",
-    "sha256": "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296",
-    "dest": "cargo/vendor/zune-jpeg-0.5.15"
+    "url": "https://static.crates.io/crates/zune-jpeg/zune-jpeg-0.5.17.crate",
+    "sha256": "6eb1cee40a2340f6da285a47e41ff72a40a3a62b23ded56a1612683014489165",
+    "dest": "cargo/vendor/zune-jpeg-0.5.17"
   },
   {
     "type": "inline",
-    "contents": "{\"package\": \"27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296\", \"files\": {}}",
-    "dest": "cargo/vendor/zune-jpeg-0.5.15",
+    "contents": "{\"package\": \"6eb1cee40a2340f6da285a47e41ff72a40a3a62b23ded56a1612683014489165\", \"files\": {}}",
+    "dest": "cargo/vendor/zune-jpeg-0.5.17",
     "dest-filename": ".cargo-checksum.json"
   },
   {

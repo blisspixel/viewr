@@ -395,6 +395,24 @@ path-private `F5` reminder stays owned by the last-good frame. viewr does not
 infer edit completion from another process lifetime, write handoff history, or
 launch a default application without the chooser.
 
+## Check a running viewer
+
+Normal browsing opens no Internet sockets. Installer scripts and an explicit
+`viewr update` contact GitHub only when you run them. You can watch the
+`viewr` process while it shows a local folder:
+
+- **Linux:** `strace -f -e trace=network viewr <folder>` should show only
+  local Unix-domain sockets. An Internet socket returns `EPERM` when the
+  packaged sandbox is active. A 2026-11-16 observation of that result was
+  made on an earlier preview. It is not a measurement of the v0.8.4
+  binaries.
+- **macOS:** Monitor `viewr` in `nettop` or a firewall while browsing a folder.
+- **Windows:** Filter Resource Monitor's Network tab to `viewr.exe` while
+  browsing a folder.
+
+These checks describe what to look for. They are not a fresh measurement of
+the published v0.8.4 archives.
+
 ## Updates
 
 viewr does **not** check for updates in the background or contact any server on

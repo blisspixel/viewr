@@ -57,6 +57,7 @@ ARCHIVE_DOCUMENTATION_PATHS = (
     "assets/linux/viewr.desktop",
     "docs/ACCESSIBILITY.md",
     "docs/ARCHITECTURE.md",
+    "docs/CONTROLS.md",
     "docs/DESIGN.md",
     "docs/FORMATS.md",
     "docs/INSTALL.md",

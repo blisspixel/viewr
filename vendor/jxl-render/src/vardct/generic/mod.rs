@@ -26,8 +26,8 @@ pub fn adaptive_lf_smoothing_impl(
 
     // A malformed or chroma-subsampled stream can hand this routine three
     // channel buffers that do not share one grid. The kernel indexes them
-    // together. Upstream 0.12.4 asserts, and a release build aborts the
-    // process. Reject the frame instead.
+    // together. Upstream 0.12.4 asserts when the channel lengths differ.
+    // Reject the frame before that assert.
     let expected = width.checked_mul(height);
     if expected != Some(in_x.len()) || in_y.len() != in_x.len() || in_b.len() != in_x.len() {
         return Err(crate::Error::NotSupported(

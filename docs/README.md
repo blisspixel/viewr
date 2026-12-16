@@ -7,8 +7,9 @@ Start with the document that matches the task.
 - [Install and update](INSTALL.md): source builds, immutable v0.8.4
   installer scripts, manual downloads, default-app setup, platform
   integration, and uninstall.
-- [Design](DESIGN.md): controls, folder order, full-image collage, editing,
-  Trash and Undo, and other interaction rules.
+- [Controls](CONTROLS.md): the full keyboard, mouse, and menu shortcut table.
+- [Design](DESIGN.md): folder order, full-image collage, editing, Trash and
+  Undo, and other interaction rules.
 - [Privacy](PRIVACY.md): the local-only product boundary and metadata behavior.
 - [Ratings](RATINGS.md): embedded ratings, filters, interoperability, and recovery.
 - [Formats](FORMATS.md): supported formats and current format-specific limits.

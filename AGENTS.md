@@ -134,7 +134,8 @@ These gates narrow the working agreements for this repository.
 
 | Task | Read |
 | --- | --- |
-| Controls, collage, Trash, Undo | `docs/DESIGN.md` |
+| Shortcut table | `docs/CONTROLS.md` |
+| Collage, Trash, Undo, interaction rules | `docs/DESIGN.md` |
 | Jobs, playlist, decode, GPU, ownership | `docs/ARCHITECTURE.md` |
 | Why this stack, rejected alternatives | `docs/STACK.md` |
 | Format support and decoder limits | `docs/FORMATS.md` |

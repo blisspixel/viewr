@@ -257,12 +257,21 @@ impl ComparePair {
                 self.left = left;
                 let pos = projection_position(projection, left);
                 self.right = distinct_neighbor(projection, pos);
+                // The right photo did not remain a distinct survivor. Rating,
+                // Trash, and Copy follow focus, so keep them on the photo that
+                // was already on screen.
+                if self.focused == CompareSide::Right {
+                    self.focused = CompareSide::Left;
+                }
                 true
             }
             (None, Some(right)) => {
                 self.right = right;
                 let pos = projection_position(projection, right);
                 self.left = distinct_neighbor(projection, pos);
+                if self.focused == CompareSide::Left {
+                    self.focused = CompareSide::Right;
+                }
                 true
             }
             (None, None) => {
@@ -776,6 +785,40 @@ mod tests {
             std::slice::from_ref(&a),
             &[0],
         ));
+    }
+
+    #[test]
+    fn reconcile_paths_keeps_focus_on_the_surviving_photo() {
+        let a = PathBuf::from("a.jpg");
+        let b = PathBuf::from("b.jpg");
+        let c = PathBuf::from("c.jpg");
+        let projection = [0, 1, 2];
+
+        let mut focused_left =
+            ComparePair::enter_from(&projection, 0, CompareReturn::SinglePhoto).expect("pair");
+        assert_eq!(focused_left.focused, CompareSide::Left);
+        let without_left = [b.clone(), c.clone()];
+        assert!(focused_left.reconcile_paths(
+            [Some(a.as_path()), Some(b.as_path())],
+            &without_left,
+            &[0, 1],
+        ));
+        assert_eq!(focused_left.focused, CompareSide::Right);
+        assert_eq!(focused_left.focused_index(), 0);
+        assert_eq!(without_left[focused_left.focused_index()], b);
+
+        let mut focused_right =
+            ComparePair::enter_from(&projection, 1, CompareReturn::SinglePhoto).expect("pair");
+        assert!(focused_right.set_focus(CompareSide::Right));
+        let without_right = [a.clone(), b.clone()];
+        assert!(focused_right.reconcile_paths(
+            [Some(b.as_path()), Some(c.as_path())],
+            &without_right,
+            &[0, 1],
+        ));
+        assert_eq!(focused_right.focused, CompareSide::Left);
+        assert_eq!(focused_right.focused_index(), 1);
+        assert_eq!(without_right[focused_right.focused_index()], b);
     }
 
     #[test]

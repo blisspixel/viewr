@@ -76,9 +76,8 @@ fn empty_jxl_blend_region_regression_decodes_without_panicking() {
 
     // This stream clips one channel's frame region to zero area during frame
     // composition. Upstream borrowed a subgrid of the zero-width source grid
-    // and panicked, which the release profile turns into an aborted process.
-    // Whatever this decodes to, it must not panic and must keep the shape
-    // contract every accepted decode carries.
+    // and panicked. Whatever this decodes to, it must not panic and must keep
+    // the shape contract every accepted decode carries.
     for image in [
         DecodedImage::load_from_memory_with_extension(payload, extension),
         DecodedImage::load_from_memory(payload),
@@ -103,7 +102,8 @@ fn mismatched_jxl_lf_channel_lengths_are_rejected_without_panicking() {
     assert_eq!(extension, "jxl");
 
     // Adaptive LF smoothing indexes three channel buffers as one grid.
-    // Upstream asserts when their lengths differ, and a release build aborts.
+    // Upstream 0.12.4 asserts when their lengths differ. The frame is
+    // rejected before that assert.
     for result in [
         DecodedImage::load_from_memory_with_extension(payload, extension),
         DecodedImage::load_from_memory(payload),

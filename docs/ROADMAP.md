@@ -20,7 +20,7 @@ Two rules hold across every phase:
 | --- | --- |
 | Published install target | Immutable [v0.8.4](https://github.com/blisspixel/viewr/releases/tag/v0.8.4), the security, reliability, accessibility, localization, and quality patch, with its uncollected acceptance rows disclosed |
 | Workspace version | `0.8.4`, the published security, reliability, accessibility, localization, and quality patch |
-| Source after that tag | Status-only publication record for `v0.8.4` |
+| Source after that tag | `main` includes post-tag decoder, worker, and release-workflow hardening from #389 that is not in the v0.8.4 archives |
 | Active milestone | **v0.9.0** publisher authentication (Windows Authenticode, macOS Developer ID signing and notarization, verified Linux package) plus remaining representative-hardware and assistive-technology acceptance rows |
 | Next version update | Advance to v0.9.0 only in a reviewed release-preparation change after signing credentials and acceptance gates are ready |
 | Next tag allowed | **v0.9.0** after publisher authentication and remaining acceptance gates close (narrow patch tags or post-v0.8 feature work stay on `main` first) |

@@ -5,6 +5,11 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+- Harden decoders, the vendored JPEG XL renderer, worker environment handling, and the release workflow on main after the v0.8.4 tag (#389). These changes are not in the published v0.8.4 archives: JPEG-compressed TIFF is rejected, JPEG XL splines are rejected, WebP and DNG/ARW embedded-JPEG bounds are tighter, `viewr doctor` and the decode worker agree on a scrubbed `VIEWR_DECODE_BIN`, and the release profile keeps unwind so isolation boundaries still run in shipped binaries.
+- Update `zune-jpeg` to 0.5.17, `zune-core` to 0.5.5, `zune-inflate` to 0.2.55, `zlib-rs` to 0.6.10, and `rustc-hash` to 2.1.5. A JPEG without an end marker is still rejected before decode.
+- Disable Play and Pause while a copy already blocks frame stepping, and show both Spot Heal redo shortcuts. Two-Up Compare keeps focus on the decision slot when a rating drops that photo from the filter, so the next rating key hits the replacement candidate.
+- Move the full control table to `docs/CONTROLS.md`. The README keeps a short summary and points privacy checks and the verification gate at their guides. New release archives include that guide when the README links to it. Published v0.7.4 through v0.8.4 archives do not, and verifying them does not require the file.
+
 ## 0.8.4 - 2026-12-15
 
 - Update `egui` 0.38.1 workspace dependencies and pinned `taiki-e/install-action` v2.91.2, refresh `THIRD_PARTY_LICENSES.txt` and `packaging/flatpak/cargo-sources.json`, allow `dependabot-records.yml` to commit one or two generated dependency records, and wrap software-GL `apt-get` installs in `scripts/ci-install-packages.sh` (#382).

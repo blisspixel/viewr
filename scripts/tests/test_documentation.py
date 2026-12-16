@@ -627,7 +627,6 @@ class DocumentationTests(unittest.TestCase):
             "cargo test --workspace --all-targets --locked",
         )
         contract_surfaces = (
-            "README.md",
             "CONTRIBUTING.md",
             "AGENTS.md",
             "docs/STANDARDS.md",

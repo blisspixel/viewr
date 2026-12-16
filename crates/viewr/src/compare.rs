@@ -257,6 +257,10 @@ impl ComparePair {
                 self.left = left;
                 let pos = projection_position(projection, left);
                 self.right = distinct_neighbor(projection, pos);
+                // Focus stays on the same slot. A rating that drops the
+                // focused photo from the filter refills that slot with the
+                // next candidate, and the next rating key must hit that
+                // candidate rather than the anchor that remained.
                 true
             }
             (None, Some(right)) => {
@@ -776,6 +780,44 @@ mod tests {
             std::slice::from_ref(&a),
             &[0],
         ));
+    }
+
+    #[test]
+    fn reconcile_paths_keeps_the_decision_slot_focused_when_its_photo_leaves() {
+        let a = PathBuf::from("a.jpg");
+        let b = PathBuf::from("b.jpg");
+        let c = PathBuf::from("c.jpg");
+        let projection = [0, 1, 2];
+
+        // The focused left photo leaves the filter. The left slot is refilled
+        // with the next candidate and stays focused.
+        let mut focused_left =
+            ComparePair::enter_from(&projection, 0, CompareReturn::SinglePhoto).expect("pair");
+        assert_eq!(focused_left.focused, CompareSide::Left);
+        let without_left = [b.clone(), c.clone()];
+        assert!(focused_left.reconcile_paths(
+            [Some(a.as_path()), Some(b.as_path())],
+            &without_left,
+            &[0, 1],
+        ));
+        assert_eq!(focused_left.focused, CompareSide::Left);
+        assert_eq!(without_left[focused_left.focused_index()], c);
+        assert_eq!(without_left[focused_left.right], b);
+
+        // The focused right photo leaves. The right slot is refilled and stays
+        // focused. The left anchor remains unfocused.
+        let mut focused_right =
+            ComparePair::enter_from(&projection, 2, CompareReturn::SinglePhoto).expect("pair");
+        assert_eq!(focused_right.focused, CompareSide::Right);
+        let without_right = [a.clone(), b.clone()];
+        assert!(focused_right.reconcile_paths(
+            [Some(b.as_path()), Some(c.as_path())],
+            &without_right,
+            &[0, 1],
+        ));
+        assert_eq!(focused_right.focused, CompareSide::Right);
+        assert_eq!(without_right[focused_right.focused_index()], a);
+        assert_eq!(without_right[focused_right.left], b);
     }
 
     #[test]

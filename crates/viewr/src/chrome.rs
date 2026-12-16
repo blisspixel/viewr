@@ -536,6 +536,8 @@ pub(crate) struct ChromeInput {
     pub is_opening: bool,
     pub load_failed: bool,
     pub save_busy: bool,
+    /// A clipboard copy is running, so animation playback stays with frame step.
+    pub copy_busy: bool,
     pub crop_busy: bool,
     pub heal_busy: bool,
     pub heal_painting: bool,
@@ -828,11 +830,14 @@ impl ChromeViewModel {
         self.exclusive_work_clear()
     }
 
-    /// Sequence stepping and animation playback require no active edit session,
-    /// edit history, or exclusive background work.
+    /// Animation playback requires no active edit session, edit history,
+    /// clipboard copy, or exclusive background work.
     #[must_use]
     pub fn can_control_sequence(self) -> bool {
-        self.exclusive_work_clear() && !self.input.has_undo_edit && !self.input.has_redo_edit
+        self.exclusive_work_clear()
+            && !self.input.has_undo_edit
+            && !self.input.has_redo_edit
+            && !self.input.copy_busy
     }
 
     #[must_use]
@@ -1693,6 +1698,7 @@ mod tests {
             is_opening: false,
             load_failed: false,
             save_busy: false,
+            copy_busy: false,
             crop_busy: false,
             heal_busy: false,
             heal_painting: false,
@@ -2814,6 +2820,9 @@ mod tests {
         clean_sequence.has_undo_edit = false;
         clean_sequence.has_redo_edit = false;
         assert!(ChromeViewModel::new(clean_sequence).can_control_sequence());
+        let mut copying = clean_sequence;
+        copying.copy_busy = true;
+        assert!(!ChromeViewModel::new(copying).can_control_sequence());
 
         let mut redo_only = clean_sequence;
         redo_only.has_redo_edit = true;

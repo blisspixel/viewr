@@ -1172,6 +1172,8 @@ class ReleaseArtifactTests(unittest.TestCase):
         self.assertIn("docs/releases/v0.8.2.md", candidate)
         self.assertIn("docs/releases/v0.8.3.md", candidate)
         self.assertIn("docs/releases/v0.8.4.md", candidate)
+        self.assertNotIn("docs/CONTROLS.md", published)
+        self.assertNotIn("docs/CONTROLS.md", candidate)
         self.assertTrue((PROJECT_ROOT / "docs" / "releases" / "v0.7.5.md").is_file())
         self.assertTrue((PROJECT_ROOT / "docs" / "releases" / "v0.7.6.md").is_file())
         self.assertTrue((PROJECT_ROOT / "docs" / "releases" / "v0.7.7.md").is_file())
@@ -1184,6 +1186,27 @@ class ReleaseArtifactTests(unittest.TestCase):
         self.assertTrue((PROJECT_ROOT / "docs" / "releases" / "v0.8.2.md").is_file())
         self.assertTrue((PROJECT_ROOT / "docs" / "releases" / "v0.8.3.md").is_file())
         self.assertTrue((PROJECT_ROOT / "docs" / "releases" / "v0.8.4.md").is_file())
+
+    def test_readme_linked_controls_join_a_new_archive_only(self) -> None:
+        controls = self.repository / "docs" / "CONTROLS.md"
+        controls.parent.mkdir(parents=True, exist_ok=True)
+        controls.write_text("# Controls\n", encoding="utf-8")
+        prefix = f"viewr-{TEST_WORKSPACE_VERSION}-x86_64-pc-windows-msvc"
+        member = f"{prefix}/docs/CONTROLS.md"
+
+        unlinked = self.build()
+        with zipfile.ZipFile(unlinked) as archive_file:
+            self.assertNotIn(member, archive_file.namelist())
+
+        readme = self.repository / "README.md"
+        readme.write_text(
+            readme.read_text(encoding="utf-8") + "\n[Controls](docs/CONTROLS.md)\n",
+            encoding="utf-8",
+        )
+        linked = self.build()
+        with zipfile.ZipFile(linked) as archive_file:
+            self.assertIn(member, archive_file.namelist())
+        release_artifact.verify_release_artifact(linked)
 
     def test_supply_chain_audit_denies_unreviewed_warnings(self) -> None:
         workflow = (PROJECT_ROOT / ".github" / "workflows" / "ci.yml").read_text(

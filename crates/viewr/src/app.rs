@@ -12291,6 +12291,7 @@ impl ApplicationHandler<UserEvent> for App {
                 let decoder_detail = self.session.decoder_detail.clone();
                 let load_retry_allowed = self.session.load_retry_allowed;
                 let save_busy = self.save_job.is_some();
+                let copy_busy = self.copy_job.is_some();
                 let save_overwrite_pending = self.pending_save.is_some();
                 let save_recovery_unsettled = self.save_recovery_unsettled;
                 let crop_busy =
@@ -12548,6 +12549,7 @@ impl ApplicationHandler<UserEvent> for App {
                     decoder_detail,
                     load_retry_allowed,
                     save_busy,
+                    copy_busy,
                     save_overwrite_pending,
                     save_recovery_unsettled,
                     crop_busy,

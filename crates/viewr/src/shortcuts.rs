@@ -623,10 +623,18 @@ mod tests {
 
     #[test]
     fn readme_shortcut_rows_appear_in_the_catalog() {
-        let readme = include_str!("../../../README.md");
-        let table = readme
+        for (name, markdown) in [
+            ("README", include_str!("../../../README.md")),
+            ("controls", include_str!("../../../docs/CONTROLS.md")),
+        ] {
+            assert_shortcut_table(name, markdown);
+        }
+    }
+
+    fn assert_shortcut_table(name: &str, markdown: &str) {
+        let table = markdown
             .split_once("| Action | Control |\n| --- | --- |\n")
-            .expect("README shortcut table")
+            .unwrap_or_else(|| panic!("{name} shortcut table"))
             .1;
         let catalog: Vec<String> = ABOUT_SHORTCUT_GROUPS
             .iter()
@@ -666,10 +674,11 @@ mod tests {
             let slash = needle.replace(" or ", " / ");
             assert!(
                 joined.contains(needle) || joined.contains(&slash),
-                "README row {action:?} is missing from the shortcut catalog as {needle:?}"
+                "{name} row {action:?} is missing from the shortcut catalog as {needle:?}"
             );
         }
-        assert!(rows >= 20, "README shortcut table parsed {rows} rows");
+        let minimum = if name == "README" { 6 } else { 20 };
+        assert!(rows >= minimum, "{name} shortcut table parsed {rows} rows");
     }
 
     #[test]

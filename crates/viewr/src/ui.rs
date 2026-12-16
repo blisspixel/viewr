@@ -439,6 +439,8 @@ pub(crate) struct UiFrameOwned {
     pub load_retry_allowed: bool,
     /// An explicit Save As encode is running.
     pub save_busy: bool,
+    /// A clipboard copy of the on-screen image is running.
+    pub copy_busy: bool,
     /// An existing captured destination awaits app-owned overwrite consent.
     pub save_overwrite_pending: bool,
     /// A lost Save As completion requires restart before another export.
@@ -644,6 +646,7 @@ impl UiFrameOwned {
             is_opening: self.is_opening,
             load_failed: self.load_error.is_some(),
             save_busy: self.save_busy,
+            copy_busy: self.copy_busy,
             crop_busy: self.crop_busy,
             heal_busy: self.heal_busy,
             heal_painting: self.heal_painting,
@@ -837,6 +840,10 @@ fn sync_overlay_focus(ctx: &egui::Context, frame: &UiFrameOwned) {
             data.remove::<bool>(id);
         });
     }
+}
+
+fn redo_spot_heal_shortcut() -> String {
+    format!("{PRIMARY_MODIFIER}+Shift+Z / {PRIMARY_MODIFIER}+Y")
 }
 
 fn add_shortcut_button(
@@ -3147,7 +3154,7 @@ fn spot_heal_menu_items(
         ui,
         chrome.is_enabled(ChromeControl::RedoEdit),
         frame.text(tr!("Redo Spot Heal")),
-        &format!("{PRIMARY_MODIFIER}+Shift+Z"),
+        &redo_spot_heal_shortcut(),
     )
     .clicked()
     {
@@ -6577,7 +6584,7 @@ fn render_heal_controls(
             ui,
             chrome.is_enabled(ChromeControl::RedoEdit),
             frame.text(tr!("Redo")),
-            &format!("{PRIMARY_MODIFIER}+Shift+Z"),
+            &redo_spot_heal_shortcut(),
         )
         .clicked()
         {
@@ -7750,6 +7757,7 @@ mod tests {
             decoder_detail: None,
             load_retry_allowed: true,
             save_busy: false,
+            copy_busy: false,
             save_overwrite_pending: false,
             save_recovery_unsettled: false,
             crop_busy: false,
@@ -10748,6 +10756,44 @@ mod tests {
                 "missing identifiable animation position"
             );
         }
+    }
+
+    #[test]
+    fn animation_playback_stays_disabled_while_a_copy_is_running() {
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        let mut frame = accessibility_test_frame();
+        frame.copy_busy = true;
+        frame.animation = Some(super::AnimationUiInfo {
+            frame_index: 1,
+            frame_count: 3,
+            is_playing: false,
+            can_previous: true,
+            can_next: true,
+        });
+        let output = run_frame(&context, accessibility_input(), |ui| {
+            let _ = render(ui, &frame);
+        });
+        let update = output
+            .platform_output
+            .accesskit_update
+            .expect("AccessKit update should be generated");
+        let play = update
+            .nodes
+            .iter()
+            .map(|(_, node)| node)
+            .find(|node| {
+                node.role() == egui::accesskit::Role::Button && node.label() == Some("Play")
+            })
+            .expect("Play");
+        assert!(play.is_disabled());
+        let previous = update
+            .nodes
+            .iter()
+            .map(|(_, node)| node)
+            .find(|node| node.label() == Some("Previous frame"))
+            .expect("Previous frame");
+        assert!(!previous.is_disabled());
     }
 
     #[test]

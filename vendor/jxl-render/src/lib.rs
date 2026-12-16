@@ -37,6 +37,7 @@ pub struct RenderContext {
     pool: JxlThreadPool,
     tracker: Option<AllocTracker>,
     pub(crate) frames: Vec<Arc<IndexedFrame>>,
+    loaded_toc_entries: usize,
     pub(crate) renders_wide: Vec<Arc<FrameRenderHandle<i32>>>,
     pub(crate) renders_narrow: Vec<Arc<FrameRenderHandle<i16>>>,
     pub(crate) keyframes: Vec<usize>,
@@ -166,6 +167,7 @@ impl RenderContextBuilder {
             tracker: self.tracker,
             pool: self.pool.unwrap_or_else(JxlThreadPool::none),
             frames: Vec::new(),
+            loaded_toc_entries: 0,
             renders_wide: Vec::new(),
             renders_narrow: Vec::new(),
             keyframes: Vec::new(),
@@ -206,7 +208,7 @@ impl RenderContext {
         let tf = match &self.image_header.metadata.colour_encoding {
             ColourEncoding::Enum(e) => e.tf,
             ColourEncoding::IccProfile(_) => {
-                let icc = self.embedded_icc().unwrap();
+                let icc = self.embedded_icc()?;
                 jxl_color::icc::icc_tf(icc)?
             }
         };
@@ -406,6 +408,7 @@ impl RenderContext {
 }
 
 const MAX_LOADED_FRAMES: usize = 1024;
+const MAX_LOADED_TOC_ENTRIES: usize = 65_536;
 
 impl RenderContext {
     pub fn load_frame_header(&mut self, bitstream: &mut Bitstream) -> Result<&mut IndexedFrame> {
@@ -436,12 +439,22 @@ impl RenderContext {
             }
         };
 
+        let toc_entries = frame.toc().iter_bitstream_order().count();
+        let next_toc_entries = self.loaded_toc_entries.saturating_add(toc_entries);
+        if next_toc_entries > MAX_LOADED_TOC_ENTRIES {
+            return Err(jxl_bitstream::Error::ValidationFailed(
+                "cumulative frame TOC entries exceed safety limit",
+            )
+            .into());
+        }
+
         let header = frame.header();
         // Check if LF frame exists
         if header.flags.use_lf_frame() && self.lf_frame[header.lf_level as usize] == usize::MAX {
             return Err(Error::UninitializedLfFrame(header.lf_level));
         }
 
+        self.loaded_toc_entries = next_toc_entries;
         self.loading_frame = Some(IndexedFrame::new(frame, self.frames.len()));
         Ok(self.loading_frame.as_mut().unwrap())
     }

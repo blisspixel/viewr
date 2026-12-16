@@ -253,7 +253,12 @@ pub(crate) fn blend<S: Sample>(
 
             let base_grid_render = Arc::clone(&grid.image).run_with_image()?;
             let base_grid = base_grid_render.blend(Some(output_image_region), pool)?;
-            assert_eq!(base_grid.color_channels(), color_channels);
+            if base_grid.color_channels() != color_channels {
+                return Err(jxl_bitstream::Error::ValidationFailed(
+                    "blended base frame color channel count mismatch",
+                )
+                .into());
+            }
 
             if base_grid.regions_and_shifts()[idx].0.is_empty() {
                 clone_empty = true;
@@ -286,18 +291,13 @@ pub(crate) fn blend<S: Sample>(
                 let target_grid = target_grid.convert_to_float_modular(bit_depth)?;
                 target_subgrid = {
                     let grid_region = base_grid.regions_and_shifts()[idx].0;
-                    let region = base_frame_region.translate(-grid_region.left, -grid_region.top);
-                    let Region {
-                        left,
-                        top,
-                        width,
-                        height,
-                    } = region;
-                    let right = left.wrapping_add_unsigned(width);
-                    let bottom = top.wrapping_add_unsigned(height);
-                    target_grid
-                        .as_subgrid_mut()
-                        .subgrid(left as usize..right as usize, top as usize..bottom as usize)
+                    let (x_range, y_range) = checked_subgrid_bounds(
+                        base_frame_region,
+                        grid_region,
+                        target_grid.width(),
+                        target_grid.height(),
+                    )?;
+                    target_grid.as_subgrid_mut().subgrid(x_range, y_range)
                 };
 
                 if let Some(alpha_idx) = alpha_idx
@@ -310,19 +310,13 @@ pub(crate) fn blend<S: Sample>(
                     base_alpha = Some({
                         let grid_region =
                             base_grid.regions_and_shifts()[alpha_idx + color_channels].0;
-                        let region =
-                            base_frame_region.translate(-grid_region.left, -grid_region.top);
-                        let Region {
-                            left,
-                            top,
-                            width,
-                            height,
-                        } = region;
-                        let right = left.wrapping_add_unsigned(width);
-                        let bottom = top.wrapping_add_unsigned(height);
-                        base_alpha_grid
-                            .as_subgrid()
-                            .subgrid(left as usize..right as usize, top as usize..bottom as usize)
+                        let (x_range, y_range) = checked_subgrid_bounds(
+                            base_frame_region,
+                            grid_region,
+                            base_alpha_grid.width(),
+                            base_alpha_grid.height(),
+                        )?;
+                        base_alpha_grid.as_subgrid().subgrid(x_range, y_range)
                     });
                 }
             }
@@ -733,5 +727,102 @@ fn blend_single(
             }
         }
         BlendMode::Skip => {}
+    }
+}
+
+fn checked_subgrid_bounds(
+    base_frame_region: Region,
+    grid_region: Region,
+    grid_width: usize,
+    grid_height: usize,
+) -> Result<(std::ops::Range<usize>, std::ops::Range<usize>)> {
+    let left_offset = i64::from(base_frame_region.left) - i64::from(grid_region.left);
+    let top_offset = i64::from(base_frame_region.top) - i64::from(grid_region.top);
+    let left = usize::try_from(left_offset).map_err(|_| {
+        jxl_bitstream::Error::ValidationFailed("blended base frame left offset out of bounds")
+    })?;
+    let top = usize::try_from(top_offset).map_err(|_| {
+        jxl_bitstream::Error::ValidationFailed("blended base frame top offset out of bounds")
+    })?;
+    let width = usize::try_from(base_frame_region.width).map_err(|_| {
+        jxl_bitstream::Error::ValidationFailed("blended base frame width out of bounds")
+    })?;
+    let height = usize::try_from(base_frame_region.height).map_err(|_| {
+        jxl_bitstream::Error::ValidationFailed("blended base frame height out of bounds")
+    })?;
+    let right = left
+        .checked_add(width)
+        .ok_or(jxl_bitstream::Error::ValidationFailed(
+            "blended base frame right offset overflowed",
+        ))?;
+    let bottom = top
+        .checked_add(height)
+        .ok_or(jxl_bitstream::Error::ValidationFailed(
+            "blended base frame bottom offset overflowed",
+        ))?;
+    if right > grid_width || bottom > grid_height {
+        return Err(jxl_bitstream::Error::ValidationFailed(
+            "blended base frame region exceeds reference grid bounds",
+        )
+        .into());
+    }
+    Ok((left..right, top..bottom))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::checked_subgrid_bounds;
+    use crate::Region;
+
+    #[test]
+    fn checked_subgrid_bounds_rejects_oversized_or_negative_regions() {
+        let base_region = Region {
+            left: 0,
+            top: 0,
+            width: 16,
+            height: 16,
+        };
+        let grid_region = Region {
+            left: 0,
+            top: 0,
+            width: 4,
+            height: 4,
+        };
+        assert!(checked_subgrid_bounds(base_region, grid_region, 4, 4).is_err());
+
+        let shifted = Region {
+            left: 8,
+            top: 0,
+            width: 4,
+            height: 4,
+        };
+        assert!(checked_subgrid_bounds(base_region, shifted, 16, 16).is_err());
+
+        // Extreme i32::MIN / i32::MAX offsets must never overflow or wrap in-bounds.
+        let extreme_base = Region {
+            left: i32::MIN,
+            top: i32::MAX,
+            width: 4,
+            height: 4,
+        };
+        let extreme_grid = Region {
+            left: i32::MAX,
+            top: i32::MIN,
+            width: 4,
+            height: 4,
+        };
+        assert!(checked_subgrid_bounds(extreme_base, extreme_grid, 16, 16).is_err());
+        assert!(checked_subgrid_bounds(extreme_grid, extreme_base, 16, 16).is_err());
+
+        let valid = Region {
+            left: 0,
+            top: 0,
+            width: 4,
+            height: 4,
+        };
+        assert_eq!(
+            checked_subgrid_bounds(valid, grid_region, 4, 4).unwrap(),
+            (0..4, 0..4)
+        );
     }
 }

@@ -122,6 +122,23 @@ impl DecodedAnimation {
         }
     }
 
+    pub(crate) fn decode_from_memory(bytes: &[u8]) -> Result<Option<Self>, Error> {
+        let format = image::guess_format(bytes).ok();
+        let is_current = || true;
+        match format {
+            Some(image::ImageFormat::Gif) => {
+                Self::decode_gif(std::io::Cursor::new(bytes), &is_current)
+            }
+            Some(image::ImageFormat::WebP) => {
+                Self::decode_webp(std::io::Cursor::new(bytes), &is_current)
+            }
+            Some(image::ImageFormat::Png) => {
+                Self::decode_apng(std::io::Cursor::new(bytes), &is_current)
+            }
+            _ => Ok(None),
+        }
+    }
+
     fn decode_gif(
         file: impl Read + Seek,
         is_current: &impl Fn() -> bool,

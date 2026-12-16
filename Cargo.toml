@@ -54,4 +54,7 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = true
-panic = "abort"
+# Keep unwind so catch_unwind and Drop isolation boundaries in EXIF parsing,
+# background prefetch, filmstrip thumbnails, decode queue supervision, and
+# curation threads operate in shipped release binaries rather than aborting.
+panic = "unwind"

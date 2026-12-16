@@ -587,6 +587,7 @@ const SCRUBBED_INSTALLER_ENV_VARS: &[&str] = &[
     "BASH_ENV",
     "ENV",
     "CURL_HOME",
+    "VIEWR_DECODE_BIN",
     "VIEWR_LOCAL_RELEASE",
     "VIEWR_VERSION",
     "VIEWR_INSTALL_ROOT",
@@ -1028,5 +1029,10 @@ mod tests {
         );
         assert!(!unmanaged.offer_install);
         assert!(unmanaged.text.contains("will not replace it"));
+    }
+
+    #[test]
+    fn installer_env_scrub_includes_worker_override() {
+        assert!(super::SCRUBBED_INSTALLER_ENV_VARS.contains(&"VIEWR_DECODE_BIN"));
     }
 }

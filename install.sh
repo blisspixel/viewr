@@ -4,6 +4,7 @@ set -efu
 umask 077
 LC_ALL=C
 export LC_ALL
+unset VIEWR_DECODE_BIN
 IFS=$(printf ' \t\nx')
 IFS=${IFS%x}
 
@@ -637,13 +638,13 @@ install -m 0644 "$source_root/THIRD_PARTY_LICENSES.txt" "$stage_dir/THIRD_PARTY_
 install -m 0644 "$source_root/release-manifest.json" "$stage_dir/release-manifest.json"
 printf 'repository=%s\nversion=%s\ntarget=%s\n' "$REPOSITORY" "$version" "$target" > "$stage_dir/.viewr-install"
 staged_err="$temporary/staged-version.err"
-staged_version=$("$stage_dir/viewr" --version 2>"$staged_err") ||
+staged_version=$(unset VIEWR_DECODE_BIN; "$stage_dir/viewr" --version 2>"$staged_err") ||
     explain_staged_version_failure "$version" "$staged_err"
 [ "$staged_version" = "viewr $version" ] ||
     fail "staged binary version does not match the selected release"
 # Keep the report: doctor names the missing desktop library when a session
 # cannot open a window, and a hidden reason leaves the user guessing.
-doctor_report=$("$stage_dir/viewr" doctor 2>&1) || {
+doctor_report=$(unset VIEWR_DECODE_BIN; "$stage_dir/viewr" doctor 2>&1) || {
     printf '%s\n' "$doctor_report" >&2
     fail "staged binaries did not pass viewr doctor"
 }
@@ -739,7 +740,7 @@ if [ "$os" = "Linux" ] && [ -f "$source_root/assets/linux/viewr.desktop" ]; then
     fi
 fi
 
-installed_version=$("$release_dir/viewr" --version) || fail "installed binary did not report its version"
+installed_version=$(unset VIEWR_DECODE_BIN; "$release_dir/viewr" --version) || fail "installed binary did not report its version"
 [ "$installed_version" = "viewr $version" ] ||
     fail "installed binary version does not match the selected release"
 printf '%s\n' "Installed $installed_version in $release_dir"

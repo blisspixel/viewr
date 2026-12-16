@@ -99,8 +99,9 @@ ARCHIVE_DOCUMENTATION_PATHS = (
 )
 ZIP_END_RECORD = struct.Struct("<4s4H2LH")
 VERSION_PATTERN = re.compile(
-    r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:[-+][0-9A-Za-z.-]+)?"
+    r"^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:[-+][0-9A-Za-z.-]+)?$"
 )
+MAX_RELEASE_TAG_LEN = 64
 SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
 TOOLCHAIN_PATTERN = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 README_LINK_PATTERN = re.compile(r"(?<!!)\[[^\]]+\]\(([^)]+)\)")
@@ -1156,7 +1157,8 @@ def verify_release_artifact(archive_path: Path) -> dict[str, object]:
 
 def _validate_release_tag(expected_tag: str) -> str:
     if (
-        not expected_tag.startswith("v")
+        len(expected_tag) > MAX_RELEASE_TAG_LEN
+        or not expected_tag.startswith("v")
         or VERSION_PATTERN.fullmatch(expected_tag[1:]) is None
     ):
         raise ReleaseError(
@@ -1184,10 +1186,11 @@ def verify_release_set(
             f"viewr-{version}-{target}.zip.sha256",
         )
     }
-    actual_names: set[str] = set()
+    entries_by_name: dict[str, Path] = {}
     for entry in directory.iterdir():
         _require_regular_file(entry, "release set member")
-        actual_names.add(entry.name)
+        entries_by_name[entry.name] = entry
+    actual_names = set(entries_by_name)
     if actual_names != expected_names:
         missing = sorted(expected_names - actual_names)
         unexpected = sorted(actual_names - expected_names)
@@ -1196,12 +1199,21 @@ def verify_release_set(
         )
 
     manifests: dict[str, dict[str, object]] = {}
-    for target in sorted(SUPPORTED_TARGETS):
-        archive = directory / f"viewr-{version}-{target}.zip"
+    for name, archive in sorted(entries_by_name.items()):
+        if not name.endswith(".zip"):
+            continue
         manifest = verify_release_artifact(archive)
-        if manifest.get("version") != version or manifest.get("target") != target:
+        target = manifest.get("target")
+        if (
+            manifest.get("version") != version
+            or not isinstance(target, str)
+            or target not in SUPPORTED_TARGETS
+            or name != f"viewr-{version}-{target}.zip"
+        ):
             raise ReleaseError("release set manifest identity mismatch")
         manifests[target] = manifest
+    if set(manifests) != SUPPORTED_TARGETS:
+        raise ReleaseError("release set manifest identity mismatch")
     return manifests
 
 
@@ -1406,7 +1418,9 @@ def _argument_parser() -> argparse.ArgumentParser:
         "verify-set", help="verify the exact four-target release asset set"
     )
     verify_set.add_argument("directory", type=Path)
-    verify_set.add_argument("--expected-tag", required=True)
+    verify_set_tag_source = verify_set.add_mutually_exclusive_group(required=True)
+    verify_set_tag_source.add_argument("--expected-tag", default=None)
+    verify_set_tag_source.add_argument("--expected-tag-from-env", action="store_true")
     verify_published = subparsers.add_parser(
         "verify-published",
         help="verify a published 12-asset release, checksums, manifests, and provenance",
@@ -1447,8 +1461,15 @@ def main(arguments: list[str] | None = None) -> int:
             verify_release_artifact(args.archive)
             print(f"verified {args.archive}")
         elif args.command == "verify-set":
-            verify_release_set(args.directory, args.expected_tag)
-            print(f"verified release set {args.directory} for {args.expected_tag}")
+            expected_tag = args.expected_tag
+            if args.expected_tag_from_env:
+                expected_tag = os.environ.get("VIEWR_RELEASE_TAG")
+                if expected_tag is None:
+                    raise ReleaseError(
+                        "VIEWR_RELEASE_TAG is required with --expected-tag-from-env"
+                    )
+            verify_release_set(args.directory, expected_tag)
+            print(f"verified release set {args.directory} for {expected_tag}")
         else:
             verify_published_release(args.tag, args.repo, args.dir)
             if args.dir is not None:

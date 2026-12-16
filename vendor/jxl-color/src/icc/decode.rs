@@ -56,6 +56,9 @@ pub fn read_icc(bitstream: &mut Bitstream) -> Result<Vec<u8>> {
         return Err(Error::InvalidIccStream("invalid commands_size"));
     }
 
+    if output_size == 0 {
+        return Err(Error::InvalidIccStream("empty ICC output_size"));
+    }
     if output_size > MAX_EMBEDDED_ICC_BYTES {
         return Err(jxl_bitstream::Error::ProfileConformance("ICC output_size too large").into());
     }
@@ -248,6 +251,9 @@ pub fn decode_icc(stream: &[u8]) -> Result<Vec<u8>> {
         return Err(Error::InvalidIccStream("invalid commands_size"));
     }
 
+    if output_size == 0 {
+        return Err(Error::InvalidIccStream("empty ICC output_size"));
+    }
     if output_size > MAX_EMBEDDED_ICC_BYTES {
         return Err(jxl_bitstream::Error::ProfileConformance("ICC output_size too large").into());
     }
@@ -486,4 +492,16 @@ pub fn decode_icc(stream: &[u8]) -> Result<Vec<u8>> {
         return Err(Error::InvalidIccStream("decoded ICC profile size mismatch"));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_icc;
+
+    #[test]
+    fn empty_icc_output_size_is_rejected() {
+        // varint output_size = 0, varint commands_size = 0
+        let err = decode_icc(&[0, 0]).unwrap_err();
+        assert!(err.to_string().contains("empty ICC output_size"), "{err}");
+    }
 }

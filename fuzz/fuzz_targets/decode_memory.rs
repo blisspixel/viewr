@@ -22,6 +22,7 @@ fuzz_target!(|data: &[u8]| {
         payload, extension,
     ));
     validate_decode(DecodedImage::load_from_memory(payload));
+    viewr::decode::fuzz_auxiliary_decoders(selector, payload);
 });
 
 fn validate_decode(result: Result<DecodedImage, viewr::Error>) {

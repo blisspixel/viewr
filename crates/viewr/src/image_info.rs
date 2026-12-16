@@ -355,7 +355,7 @@ fn load_bounded_metadata_from_source_while(
         .flatten()
 }
 
-fn load_bounded_metadata_from_file(file: impl Read + Seek) -> Option<Metadata> {
+pub(crate) fn load_bounded_metadata_from_file(file: impl Read + Seek) -> Option<Metadata> {
     let tiff = read_bounded_exif_file(file)?;
     if !validate_tiff_payload(&tiff) {
         return None;

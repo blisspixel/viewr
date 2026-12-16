@@ -200,6 +200,7 @@ function Invoke-ViewrProbe(
     $startInfo.CreateNoWindow = $true
     $startInfo.RedirectStandardOutput = $true
     $startInfo.RedirectStandardError = $true
+    $startInfo.EnvironmentVariables.Remove("VIEWR_DECODE_BIN")
 
     $process = [Diagnostics.Process]::new()
     $process.StartInfo = $startInfo

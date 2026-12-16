@@ -1047,21 +1047,16 @@ fn report_binary_layout<W: Write>(
             return Ok((false, false));
         }
     };
+    report_binary_layout_for_exe(report, &exe, explicit_worker)
+}
+
+fn report_binary_layout_for_exe<W: Write>(
+    report: &mut DoctorReport<'_, W>,
+    exe: &Path,
+    explicit_worker: Option<&OsStr>,
+) -> io::Result<(bool, bool)> {
     report.row(&format!("{DOCTOR_OK}executable: {}", exe.display()))?;
 
-    let mut worker = exe;
-    worker.set_file_name(if cfg!(windows) {
-        "viewr-decode.exe"
-    } else {
-        "viewr-decode"
-    });
-    if worker.is_file() {
-        report.row(&format!(
-            "{DOCTOR_OK}worker beside exe: {}",
-            worker.display()
-        ))?;
-        return Ok((true, true));
-    }
     if let Some(explicit) = explicit_worker {
         let explicit = Path::new(explicit);
         if explicit.is_file() {
@@ -1076,6 +1071,19 @@ fn report_binary_layout<W: Write>(
             explicit.display()
         ))?;
         return Ok((false, false));
+    }
+    let mut worker = exe.to_path_buf();
+    worker.set_file_name(if cfg!(windows) {
+        "viewr-decode.exe"
+    } else {
+        "viewr-decode"
+    });
+    if worker.is_file() {
+        report.row(&format!(
+            "{DOCTOR_OK}worker beside exe: {}",
+            worker.display()
+        ))?;
+        return Ok((true, true));
     }
     // Not a hard failure: core pure-Rust formats still work.
     report.row(&format!("{DOCTOR_WARN}viewr-decode not found beside exe"))?;
@@ -2217,6 +2225,71 @@ mod tests {
         for line in output.lines() {
             assert!(line.chars().count() <= 60, "{line}");
         }
+    }
+
+    #[test]
+    fn explicit_worker_takes_precedence_over_colocated_worker_in_doctor() {
+        let dir = crate::ephemeral::TempWorkspace::new("doctor-worker-precedence").unwrap();
+        let exe = dir
+            .path()
+            .join(if cfg!(windows) { "viewr.exe" } else { "viewr" });
+        let colocated = dir.path().join(if cfg!(windows) {
+            "viewr-decode.exe"
+        } else {
+            "viewr-decode"
+        });
+        let custom = dir.path().join("custom-worker");
+        std::fs::write(&exe, b"exe").unwrap();
+        std::fs::write(&colocated, b"colocated").unwrap();
+        std::fs::write(&custom, b"custom").unwrap();
+
+        // Missing VIEWR_DECODE_BIN fails even when colocated worker exists.
+        let mut out_missing = Vec::new();
+        let mut report = super::DoctorReport {
+            out: &mut out_missing,
+            style: ReportStyle::plain(120),
+            critical: 0,
+            warnings: 0,
+        };
+        let (ok, avail) = super::report_binary_layout_for_exe(
+            &mut report,
+            &exe,
+            Some(OsStr::new("definitely_missing_custom_worker")),
+        )
+        .unwrap();
+        assert!(!ok && !avail);
+        let text = String::from_utf8(out_missing).unwrap();
+        assert!(text.contains("VIEWR_DECODE_BIN set but missing"), "{text}");
+        assert!(!text.contains("worker beside exe"), "{text}");
+
+        // Valid VIEWR_DECODE_BIN is reported instead of colocated worker.
+        let mut out_custom = Vec::new();
+        let mut report = super::DoctorReport {
+            out: &mut out_custom,
+            style: ReportStyle::plain(120),
+            critical: 0,
+            warnings: 0,
+        };
+        let (ok, avail) =
+            super::report_binary_layout_for_exe(&mut report, &exe, Some(custom.as_os_str()))
+                .unwrap();
+        assert!(ok && avail);
+        let text = String::from_utf8(out_custom).unwrap();
+        assert!(text.contains("worker via VIEWR_DECODE_BIN:"), "{text}");
+        assert!(!text.contains("worker beside exe"), "{text}");
+
+        // Without VIEWR_DECODE_BIN, colocated worker is reported.
+        let mut out_colocated = Vec::new();
+        let mut report = super::DoctorReport {
+            out: &mut out_colocated,
+            style: ReportStyle::plain(120),
+            critical: 0,
+            warnings: 0,
+        };
+        let (ok, avail) = super::report_binary_layout_for_exe(&mut report, &exe, None).unwrap();
+        assert!(ok && avail);
+        let text = String::from_utf8(out_colocated).unwrap();
+        assert!(text.contains("worker beside exe:"), "{text}");
     }
 
     #[test]

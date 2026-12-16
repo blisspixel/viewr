@@ -1896,32 +1896,35 @@ fn validate_tiff_ifd_entry(
     max_icc: u64,
 ) -> Result<(), Error> {
     let inline_limit = if info.is_bigtiff { 8_u64 } else { 4_u64 };
-    let (tag, field_type, count, value_or_offset) = if info.is_bigtiff {
+    let (tag, field_type, count, value_or_offset, inline_bytes) = if info.is_bigtiff {
         let mut entry = [0_u8; 20];
         reader
             .read_exact(&mut entry)
             .map_err(|_| Error::Decode("BigTIFF IFD entry is truncated".into()))?;
+        let raw_val = [
+            entry[12], entry[13], entry[14], entry[15], entry[16], entry[17], entry[18], entry[19],
+        ];
         (
             info.read_u16([entry[0], entry[1]]),
             info.read_u16([entry[2], entry[3]]),
             info.read_u64([
                 entry[4], entry[5], entry[6], entry[7], entry[8], entry[9], entry[10], entry[11],
             ]),
-            info.read_u64([
-                entry[12], entry[13], entry[14], entry[15], entry[16], entry[17], entry[18],
-                entry[19],
-            ]),
+            info.read_u64(raw_val),
+            raw_val,
         )
     } else {
         let mut entry = [0_u8; 12];
         reader
             .read_exact(&mut entry)
             .map_err(|_| Error::Decode("TIFF IFD entry is truncated".into()))?;
+        let raw_val = [entry[8], entry[9], entry[10], entry[11], 0, 0, 0, 0];
         (
             info.read_u16([entry[0], entry[1]]),
             info.read_u16([entry[2], entry[3]]),
             u64::from(info.read_u32([entry[4], entry[5], entry[6], entry[7]])),
             u64::from(info.read_u32([entry[8], entry[9], entry[10], entry[11]])),
+            raw_val,
         )
     };
 
@@ -1938,6 +1941,38 @@ fn validate_tiff_ifd_entry(
     let byte_len = count
         .checked_mul(elem_size)
         .ok_or_else(|| Error::Decode("TIFF tag byte length overflowed".into()))?;
+    // Tag 259 (`Compression`): `tiff` 0.11 decodes ModernJPEG (7) by reading
+    // full strips into an unbounded Vec and invoking `zune-jpeg` with default
+    // limits, bypassing `tiff::Limits`, `image::Limits`, and JPEG metadata
+    // preflight. Reject OldJPEG (6) and ModernJPEG (7) before decoding.
+    if tag == 259 {
+        if count != 1 || byte_len > inline_limit {
+            return Err(Error::Decode(
+                "TIFF compression tag must be a single scalar value".into(),
+            ));
+        }
+        let compression = match field_type {
+            1 => u64::from(inline_bytes[0]),
+            3 => u64::from(info.read_u16([inline_bytes[0], inline_bytes[1]])),
+            4 => u64::from(info.read_u32([
+                inline_bytes[0],
+                inline_bytes[1],
+                inline_bytes[2],
+                inline_bytes[3],
+            ])),
+            16 => info.read_u64(inline_bytes),
+            _ => {
+                return Err(Error::Decode(
+                    "TIFF compression tag has invalid type".into(),
+                ));
+            }
+        };
+        if matches!(compression, 6 | 7) {
+            return Err(Error::Decode(
+                "JPEG-compressed TIFF images are not supported for safety".into(),
+            ));
+        }
+    }
     if matches!(tag, 258 | 274 | 277 | 338 | 339) && byte_len > MAX_TIFF_SCALAR_TAG_BYTES {
         return Err(Error::Decode(
             "TIFF channel or orientation tag exceeds safety limit".into(),
@@ -2422,7 +2457,8 @@ fn enforce_webp_icc_limit(reader: &mut (impl Read + Seek)) -> Result<(), Error> 
 
     let mut saw_icc = false;
     let mut saw_exif = false;
-    for _ in 0..MAX_CONTAINER_CHUNKS {
+    let mut vp8x_header: Option<WebpVp8xHeader> = None;
+    for chunk_index in 0..MAX_CONTAINER_CHUNKS {
         let mut header = [0_u8; 8];
         if reader.read_exact(&mut header).is_err() {
             return Ok(());
@@ -2431,32 +2467,7 @@ fn enforce_webp_icc_limit(reader: &mut (impl Read + Seek)) -> Result<(), Error> 
         let length = u64::from(u32::from_le_bytes([
             header[4], header[5], header[6], header[7],
         ]));
-        if kind == b"ICCP" {
-            if saw_icc {
-                return Err(Error::Decode(
-                    "WebP contains multiple embedded ICC profiles".into(),
-                ));
-            }
-            saw_icc = true;
-            if length > u64::try_from(MAX_ICC_PROFILE_BYTES).unwrap_or(u64::MAX) {
-                return Err(Error::Decode(
-                    "WebP ICC profile exceeds safety limit".into(),
-                ));
-            }
-        }
-        if kind == b"EXIF" {
-            if saw_exif {
-                return Err(Error::Decode(
-                    "WebP contains multiple embedded EXIF payloads".into(),
-                ));
-            }
-            saw_exif = true;
-            if length > crate::image_info::MAX_EXIF_BYTES {
-                return Err(Error::Decode(
-                    "WebP EXIF payload exceeds safety limit".into(),
-                ));
-            }
-        }
+        validate_webp_metadata_chunk(kind, length, &mut saw_icc, &mut saw_exif)?;
 
         let padded = length
             .checked_add(length % 2)
@@ -2470,31 +2481,19 @@ fn enforce_webp_icc_limit(reader: &mut (impl Read + Seek)) -> Result<(), Error> 
         let Some(next) = position.checked_add(padded) else {
             return Err(Error::Decode("WebP chunk length overflowed".into()));
         };
-        if kind == b"VP8L" {
-            if end > file_len {
-                return Err(Error::Decode("WebP VP8L frame is truncated".into()));
-            }
-            validate_webp_vp8l_chunk(reader, length, None)?;
-            if next > file_len {
-                return Ok(());
-            }
-        } else if kind == b"ANMF" {
-            if end > file_len {
-                return Err(Error::Decode("WebP animation frame is truncated".into()));
-            }
-            validate_webp_anmf_chunk(reader, length)?;
-            if next > file_len {
-                return Ok(());
-            }
-            // `image-webp` advances `next_frame_start` by `anmf_size + 8` without
-            // rounding odd lengths to even, so an odd-length non-final ANMF chunk
-            // would desynchronize later frames from this preflight.
-            if length % 2 != 0 && next < file_len {
-                return Err(Error::Decode(
-                    "WebP animation frame length must be even before following chunks".into(),
-                ));
-            }
-        } else if next > file_len {
+        let keep_going = validate_webp_payload_chunk(
+            reader,
+            kind,
+            WebpChunkSpan {
+                index: chunk_index,
+                length,
+                end,
+                next,
+                file_len,
+            },
+            &mut vp8x_header,
+        )?;
+        if !keep_going {
             return Ok(());
         }
         reader
@@ -2504,12 +2503,160 @@ fn enforce_webp_icc_limit(reader: &mut (impl Read + Seek)) -> Result<(), Error> 
     Err(Error::Decode("WebP contains too many chunks".into()))
 }
 
+#[derive(Clone, Copy)]
+struct WebpVp8xHeader {
+    canvas_width: u32,
+    canvas_height: u32,
+    has_animation: bool,
+}
+
+#[derive(Clone, Copy)]
+struct WebpChunkSpan {
+    index: usize,
+    length: u64,
+    end: u64,
+    next: u64,
+    file_len: u64,
+}
+
+fn validate_webp_payload_chunk(
+    reader: &mut (impl Read + Seek),
+    kind: &[u8],
+    span: WebpChunkSpan,
+    vp8x_header: &mut Option<WebpVp8xHeader>,
+) -> Result<bool, Error> {
+    if kind == b"VP8X" {
+        if span.index != 0 || vp8x_header.is_some() {
+            return Err(Error::Decode(
+                "WebP VP8X header must appear once as the first chunk".into(),
+            ));
+        }
+        *vp8x_header = Some(read_webp_vp8x_header(
+            reader,
+            span.length,
+            span.end,
+            span.file_len,
+        )?);
+        return Ok(span.next <= span.file_len);
+    }
+    if kind == b"ALPH" {
+        if span.end > span.file_len {
+            return Err(Error::Decode("WebP alpha chunk is truncated".into()));
+        }
+        let Some(vp8x) = *vp8x_header else {
+            return Err(Error::Decode(
+                "WebP alpha chunk requires a valid VP8X header".into(),
+            ));
+        };
+        validate_webp_alph_chunk(reader, span.length, vp8x.canvas_width, vp8x.canvas_height)?;
+        return Ok(span.next <= span.file_len);
+    }
+    if kind == b"VP8L" {
+        if span.end > span.file_len {
+            return Err(Error::Decode("WebP VP8L frame is truncated".into()));
+        }
+        validate_webp_vp8l_chunk(reader, span.length, None)?;
+        return Ok(span.next <= span.file_len);
+    }
+    if kind == b"ANMF" {
+        if span.end > span.file_len {
+            return Err(Error::Decode("WebP animation frame is truncated".into()));
+        }
+        let Some(vp8x) = *vp8x_header else {
+            return Err(Error::Decode(
+                "WebP animation frame requires an animated VP8X header".into(),
+            ));
+        };
+        if !vp8x.has_animation {
+            return Err(Error::Decode(
+                "WebP animation frame requires an animated VP8X header".into(),
+            ));
+        }
+        validate_webp_anmf_chunk(reader, span.length, vp8x.canvas_width, vp8x.canvas_height)?;
+        if span.next > span.file_len {
+            return Ok(false);
+        }
+        // `image-webp` advances `next_frame_start` by `anmf_size + 8` without
+        // rounding odd lengths to even, so an odd-length non-final ANMF chunk
+        // would desynchronize later frames from this preflight.
+        if !span.length.is_multiple_of(2) && span.next < span.file_len {
+            return Err(Error::Decode(
+                "WebP animation frame length must be even before following chunks".into(),
+            ));
+        }
+        return Ok(true);
+    }
+    Ok(span.next <= span.file_len)
+}
+
+fn validate_webp_metadata_chunk(
+    kind: &[u8],
+    length: u64,
+    saw_icc: &mut bool,
+    saw_exif: &mut bool,
+) -> Result<(), Error> {
+    if kind == b"ICCP" {
+        if *saw_icc {
+            return Err(Error::Decode(
+                "WebP contains multiple embedded ICC profiles".into(),
+            ));
+        }
+        *saw_icc = true;
+        if length > u64::try_from(MAX_ICC_PROFILE_BYTES).unwrap_or(u64::MAX) {
+            return Err(Error::Decode(
+                "WebP ICC profile exceeds safety limit".into(),
+            ));
+        }
+    } else if kind == b"EXIF" {
+        if *saw_exif {
+            return Err(Error::Decode(
+                "WebP contains multiple embedded EXIF payloads".into(),
+            ));
+        }
+        *saw_exif = true;
+        if length > crate::image_info::MAX_EXIF_BYTES {
+            return Err(Error::Decode(
+                "WebP EXIF payload exceeds safety limit".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn read_webp_vp8x_header(
+    reader: &mut impl Read,
+    length: u64,
+    end: u64,
+    file_len: u64,
+) -> Result<WebpVp8xHeader, Error> {
+    if length < 10 || end > file_len {
+        return Err(Error::Decode("WebP VP8X header is truncated".into()));
+    }
+    let mut vp8x = [0_u8; 10];
+    reader
+        .read_exact(&mut vp8x)
+        .map_err(|_| Error::Decode("WebP VP8X header is truncated".into()))?;
+    let canvas_width = u32::from_le_bytes([vp8x[4], vp8x[5], vp8x[6], 0]) + 1;
+    let canvas_height = u32::from_le_bytes([vp8x[7], vp8x[8], vp8x[9], 0]) + 1;
+    validate_dimensions(canvas_width, canvas_height)?;
+    Ok(WebpVp8xHeader {
+        canvas_width,
+        canvas_height,
+        has_animation: (vp8x[0] & 0x02) != 0,
+    })
+}
+
 /// Validate animated WebP `ANMF` sub-chunks before handing them to `image-webp`.
 ///
 /// In particular, `image-webp`'s `ALPH + VP8 ` path does not verify that the
 /// sub-chunk following `ALPH` is `VP8 ` or that the decoded VP8 frame matches
 /// the `ANMF` header dimensions, which can panic on out-of-bounds indexing.
-fn validate_webp_anmf_chunk(reader: &mut (impl Read + Seek), anmf_len: u64) -> Result<(), Error> {
+fn validate_webp_anmf_chunk(
+    reader: &mut (impl Read + Seek),
+    anmf_len: u64,
+    canvas_width: u32,
+    canvas_height: u32,
+) -> Result<(), Error> {
     if anmf_len < 24 {
         return Err(Error::Decode("WebP animation frame is truncated".into()));
     }
@@ -2517,11 +2664,32 @@ fn validate_webp_anmf_chunk(reader: &mut (impl Read + Seek), anmf_len: u64) -> R
     reader
         .read_exact(&mut frame_header)
         .map_err(|_| Error::Decode("WebP animation frame header is truncated".into()))?;
+    let frame_x = u64::from(u32::from_le_bytes([
+        frame_header[0],
+        frame_header[1],
+        frame_header[2],
+        0,
+    ]))
+    .saturating_mul(2);
+    let frame_y = u64::from(u32::from_le_bytes([
+        frame_header[3],
+        frame_header[4],
+        frame_header[5],
+        0,
+    ]))
+    .saturating_mul(2);
     let frame_width =
         u32::from_le_bytes([frame_header[6], frame_header[7], frame_header[8], 0]) + 1;
     let frame_height =
         u32::from_le_bytes([frame_header[9], frame_header[10], frame_header[11], 0]) + 1;
     validate_dimensions(frame_width, frame_height)?;
+    if frame_x.saturating_add(u64::from(frame_width)) > u64::from(canvas_width)
+        || frame_y.saturating_add(u64::from(frame_height)) > u64::from(canvas_height)
+    {
+        return Err(Error::Decode(
+            "WebP animation frame exceeds VP8X canvas bounds".into(),
+        ));
+    }
 
     let remaining = anmf_len - 16;
     let mut sub_header = [0_u8; 8];
@@ -2549,50 +2717,70 @@ fn validate_webp_anmf_chunk(reader: &mut (impl Read + Seek), anmf_len: u64) -> R
     match &sub_kind {
         b"VP8 " => validate_webp_vp8_dimensions(reader, sub_len, frame_width, frame_height),
         b"VP8L" => validate_webp_vp8l_chunk(reader, sub_len, Some((frame_width, frame_height))),
-        b"ALPH" => {
-            if sub_padded.saturating_add(16) > remaining {
-                return Err(Error::Decode(
-                    "WebP animation alpha chunk is missing its VP8 frame".into(),
-                ));
-            }
-            let Ok(skip) = i64::try_from(sub_padded) else {
-                return Err(Error::Decode("WebP alpha chunk length overflowed".into()));
-            };
-            reader
-                .seek(SeekFrom::Current(skip))
-                .map_err(|_| Error::Decode("WebP animation alpha chunk is truncated".into()))?;
-            let mut next_header = [0_u8; 8];
-            reader
-                .read_exact(&mut next_header)
-                .map_err(|_| Error::Decode("WebP animation VP8 header is truncated".into()))?;
-            let next_kind = [
-                next_header[0],
-                next_header[1],
-                next_header[2],
-                next_header[3],
-            ];
-            let next_len = u64::from(u32::from_le_bytes([
-                next_header[4],
-                next_header[5],
-                next_header[6],
-                next_header[7],
-            ]));
-            if &next_kind != b"VP8 " {
-                return Err(Error::Decode(
-                    "WebP animation alpha chunk must be followed by a VP8 frame".into(),
-                ));
-            }
-            if sub_padded.saturating_add(16).saturating_add(next_len) > remaining {
-                return Err(Error::Decode(
-                    "WebP animation VP8 frame exceeds ANMF length".into(),
-                ));
-            }
-            validate_webp_vp8_dimensions(reader, next_len, frame_width, frame_height)
-        }
+        b"ALPH" => validate_webp_anmf_alph_then_vp8(
+            reader,
+            sub_len,
+            sub_padded,
+            remaining,
+            frame_width,
+            frame_height,
+        ),
         _ => Err(Error::Decode(
             "WebP animation frame payload chunk is invalid".into(),
         )),
     }
+}
+
+fn validate_webp_anmf_alph_then_vp8(
+    reader: &mut (impl Read + Seek),
+    sub_len: u64,
+    sub_padded: u64,
+    remaining: u64,
+    frame_width: u32,
+    frame_height: u32,
+) -> Result<(), Error> {
+    if sub_padded.saturating_add(16) > remaining {
+        return Err(Error::Decode(
+            "WebP animation alpha chunk is missing its VP8 frame".into(),
+        ));
+    }
+    let alph_start = reader
+        .stream_position()
+        .map_err(|_| Error::Decode("WebP animation alpha chunk is truncated".into()))?;
+    validate_webp_alph_chunk(reader, sub_len, frame_width, frame_height)?;
+    let Some(after_alph) = alph_start.checked_add(sub_padded) else {
+        return Err(Error::Decode("WebP alpha chunk length overflowed".into()));
+    };
+    reader
+        .seek(SeekFrom::Start(after_alph))
+        .map_err(|_| Error::Decode("WebP animation alpha chunk is truncated".into()))?;
+    let mut next_header = [0_u8; 8];
+    reader
+        .read_exact(&mut next_header)
+        .map_err(|_| Error::Decode("WebP animation VP8 header is truncated".into()))?;
+    let next_kind = [
+        next_header[0],
+        next_header[1],
+        next_header[2],
+        next_header[3],
+    ];
+    let next_len = u64::from(u32::from_le_bytes([
+        next_header[4],
+        next_header[5],
+        next_header[6],
+        next_header[7],
+    ]));
+    if &next_kind != b"VP8 " {
+        return Err(Error::Decode(
+            "WebP animation alpha chunk must be followed by a VP8 frame".into(),
+        ));
+    }
+    if sub_padded.saturating_add(16).saturating_add(next_len) > remaining {
+        return Err(Error::Decode(
+            "WebP animation VP8 frame exceeds ANMF length".into(),
+        ));
+    }
+    validate_webp_vp8_dimensions(reader, next_len, frame_width, frame_height)
 }
 
 fn validate_webp_vp8_dimensions(
@@ -2661,13 +2849,62 @@ fn validate_webp_vp8l_chunk(
             "WebP animation frame dimensions do not match VP8L bitstream".into(),
         ));
     }
-    let max_chunk_bytes = 262_144_u64.max(
+    let max_chunk_bytes = 8_192_u64.max(
         u64::from(width)
             .saturating_mul(u64::from(height))
             .saturating_mul(8),
     );
     if chunk_len > max_chunk_bytes {
         return Err(Error::Decode("WebP VP8L chunk exceeds safety limit".into()));
+    }
+    Ok(())
+}
+
+/// Bound a WebP `ALPH` chunk (top-level or inside `ANMF`) before handing it to
+/// `image-webp`. Lossless alpha (`compression == 1`) runs the VP8L Huffman
+/// decoder without consulting `memory_limit`, so small-frame lossless alpha
+/// payloads must be area-bounded just like `VP8L`.
+fn validate_webp_alph_chunk(
+    reader: &mut impl Read,
+    chunk_len: u64,
+    expected_width: u32,
+    expected_height: u32,
+) -> Result<(), Error> {
+    if chunk_len < 1 {
+        return Err(Error::Decode("WebP alpha chunk is truncated".into()));
+    }
+    let mut flags = [0_u8; 1];
+    reader
+        .read_exact(&mut flags)
+        .map_err(|_| Error::Decode("WebP alpha chunk is truncated".into()))?;
+    // Per RFC 9649 section 3.3, readers ignore the two reserved MSBs and check
+    // compression method in bits 0..2.
+    let compression = flags[0] & 0x3;
+    let pixels = u64::from(expected_width).saturating_mul(u64::from(expected_height));
+    match compression {
+        0 => {
+            let expected_len = pixels
+                .checked_add(1)
+                .ok_or_else(|| Error::Decode("WebP alpha dimensions overflowed".into()))?;
+            if chunk_len != expected_len {
+                return Err(Error::Decode(
+                    "WebP uncompressed alpha chunk length does not match frame size".into(),
+                ));
+            }
+        }
+        1 => {
+            let max_chunk_bytes = 4_096_u64.max(pixels.saturating_mul(2));
+            if chunk_len > max_chunk_bytes {
+                return Err(Error::Decode(
+                    "WebP lossless alpha chunk exceeds safety limit".into(),
+                ));
+            }
+        }
+        _ => {
+            return Err(Error::Decode(
+                "WebP alpha chunk compression method is unsupported".into(),
+            ));
+        }
     }
     Ok(())
 }
@@ -2701,6 +2938,32 @@ fn validate_compressed_png_icc(payload: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
+/// Exercise auxiliary in-memory parsers (animation, multi-page containers,
+/// bounded EXIF, JPEG/XMP ratings, and ICC profile validation) from fuzz
+/// targets and unit tests.
+#[doc(hidden)]
+pub fn fuzz_auxiliary_decoders(selector: u8, payload: &[u8]) {
+    match selector % 5 {
+        0 => {
+            let _ = crate::animated::DecodedAnimation::decode_from_memory(payload);
+        }
+        1 => {
+            let _ = crate::pages::DecodedPages::decode_from_memory(payload);
+        }
+        2 => {
+            let _ =
+                crate::image_info::load_bounded_metadata_from_file(std::io::Cursor::new(payload));
+        }
+        3 => {
+            crate::ratings::inspect_rating_bytes(payload);
+        }
+        _ => {
+            let _ = crate::color::validate_icc_profile_structure(payload);
+            let _ = crate::color::parse_bounded_icc_profile(payload);
+        }
+    }
+}
+
 fn validate_dimensions(width: u32, height: u32) -> Result<usize, Error> {
     viewr_protocol::checked_rgba_len(width, height)
         .map_err(|error| Error::Decode(error.to_string()))
@@ -2708,11 +2971,6 @@ fn validate_dimensions(width: u32, height: u32) -> Result<usize, Error> {
 
 const MAX_JXL_CONTAINER_BOXES: usize = 1024;
 const MAX_JXL_FRAMES: usize = 1024;
-// `jxl-frame`'s `Splines::parse` and `Patches::parse` pre-allocate large
-// vectors without consulting `AllocTracker`. Capping frames with splines or
-// patches to 65,536 pixels bounds those untracked allocations instead of
-// allowing multi-gigabyte OOM aborts (tracked upstream in #371).
-const MAX_JXL_UNTRACKED_FEATURE_FRAME_PIXELS: u64 = 65_536;
 const OPENEXR_MAGIC: [u8; 4] = [0x76, 0x2f, 0x31, 0x01];
 const MAX_EXR_HEADER_BYTES: usize = 4 * 1024 * 1024;
 const MAX_EXR_PARTS: usize = 64;
@@ -2741,17 +2999,18 @@ fn validate_jxl_loaded_frames(image: &jxl_oxide::JxlImage) -> Result<(), Error> 
         let header = frame.header();
         validate_dimensions(header.width, header.height)?;
         // `jxl-frame` 0.13.3 `Patches::parse` has an untracked u32 wraparound
-        // plus LZ77 multi-GiB heap allocation even on tiny (e.g. 8x4) frames;
-        // block patches unconditionally until upstream fixes #371.
+        // plus LZ77 multi-GiB heap allocation even on tiny (e.g. 8x4) frames,
+        // and `Splines::estimate_area` overflows on `quant_adjust == i32::MIN`
+        // regardless of frame size; block both unconditionally until upstream
+        // fixes #371.
         if header.flags.patches() {
             return Err(Error::Decode(
                 "JXL patches feature is disabled for safety".into(),
             ));
         }
-        let frame_pixels = u64::from(header.width).saturating_mul(u64::from(header.height));
-        if header.flags.splines() && frame_pixels > MAX_JXL_UNTRACKED_FEATURE_FRAME_PIXELS {
+        if header.flags.splines() {
             return Err(Error::Decode(
-                "JXL splines on large frames exceed safety limits".into(),
+                "JXL splines feature is disabled for safety".into(),
             ));
         }
     }
@@ -5951,9 +6210,13 @@ mod tests {
             let mut webp = Vec::new();
             webp.extend_from_slice(b"RIFF");
             let riff_len =
-                u32::try_from(4 + 8 + anmf_payload.len() + (anmf_payload.len() % 2)).unwrap();
+                u32::try_from(4 + 18 + 8 + anmf_payload.len() + (anmf_payload.len() % 2)).unwrap();
             webp.extend_from_slice(&riff_len.to_le_bytes());
             webp.extend_from_slice(b"WEBP");
+            // Animated 8x8 VP8X header so ANMF frame bounds (4x4) pass canvas validation.
+            webp.extend_from_slice(b"VP8X");
+            webp.extend_from_slice(&10_u32.to_le_bytes());
+            webp.extend_from_slice(&[0x12, 0, 0, 0, 7, 0, 0, 7, 0, 0]);
             webp.extend_from_slice(b"ANMF");
             webp.extend_from_slice(&u32::try_from(anmf_payload.len()).unwrap().to_le_bytes());
             webp.extend_from_slice(anmf_payload);
@@ -5969,7 +6232,7 @@ mod tests {
         anmf_alph_mismatch[9] = 3; // height = 4
         anmf_alph_mismatch.extend_from_slice(b"ALPH");
         anmf_alph_mismatch.extend_from_slice(&2_u32.to_le_bytes());
-        anmf_alph_mismatch.extend_from_slice(&[0, 0]);
+        anmf_alph_mismatch.extend_from_slice(&[1, 0]);
         anmf_alph_mismatch.extend_from_slice(b"VP8 ");
         anmf_alph_mismatch.extend_from_slice(&10_u32.to_le_bytes());
         anmf_alph_mismatch.extend_from_slice(&[0, 0, 0, 0x9d, 0x01, 0x2a, 8, 0, 8, 0]);
@@ -5984,7 +6247,7 @@ mod tests {
         anmf_alph_bad_next[9] = 3;
         anmf_alph_bad_next.extend_from_slice(b"ALPH");
         anmf_alph_bad_next.extend_from_slice(&2_u32.to_le_bytes());
-        anmf_alph_bad_next.extend_from_slice(&[0, 0]);
+        anmf_alph_bad_next.extend_from_slice(&[1, 0]);
         anmf_alph_bad_next.extend_from_slice(b"VP8L");
         anmf_alph_bad_next.extend_from_slice(&5_u32.to_le_bytes());
         anmf_alph_bad_next.extend_from_slice(&[0x2f, 3, 0, 0, 0]);
@@ -6110,6 +6373,9 @@ mod tests {
             webp.extend_from_slice(b"RIFF");
             webp.extend_from_slice(&0_u32.to_le_bytes());
             webp.extend_from_slice(b"WEBP");
+            webp.extend_from_slice(b"VP8X");
+            webp.extend_from_slice(&10_u32.to_le_bytes());
+            webp.extend_from_slice(&[0x12, 0, 0, 0, 3, 0, 0, 3, 0, 0]); // animated 4x4
             webp.extend_from_slice(b"ANMF");
             webp.extend_from_slice(&anmf_len.to_le_bytes());
             // 16-byte ANMF header: 4x4 frame.
@@ -6120,7 +6386,7 @@ mod tests {
             // ALPH sub-chunk (2 bytes) + invalid VP8L follower (9 bytes) -> odd total 16 + 10 + 17 = 43.
             webp.extend_from_slice(b"ALPH");
             webp.extend_from_slice(&2_u32.to_le_bytes());
-            webp.extend_from_slice(&[0, 0]);
+            webp.extend_from_slice(&[1, 0]);
             webp.extend_from_slice(b"VP8L");
             let rem = payload_len.saturating_sub(16 + 10 + 8);
             webp.extend_from_slice(&(rem as u32).to_le_bytes());
@@ -6142,6 +6408,9 @@ mod tests {
         odd_multiframe.extend_from_slice(b"RIFF");
         odd_multiframe.extend_from_slice(&0_u32.to_le_bytes());
         odd_multiframe.extend_from_slice(b"WEBP");
+        odd_multiframe.extend_from_slice(b"VP8X");
+        odd_multiframe.extend_from_slice(&10_u32.to_le_bytes());
+        odd_multiframe.extend_from_slice(&[0x12, 0, 0, 0, 1, 0, 0, 1, 0, 0]); // animated 2x2
         odd_multiframe.extend_from_slice(b"ANMF");
         odd_multiframe.extend_from_slice(&35_u32.to_le_bytes()); // odd length
         let mut hdr = [0_u8; 16];
@@ -6501,16 +6770,238 @@ mod tests {
             super::enforce_embedded_metadata_limits(Cursor::new(wrap_vp8l(&bad_ver))).unwrap_err();
         assert!(err.to_string().contains("VP8L version"), "{err}");
 
-        // Tiny 2x2 VP8L frame with > 256 KiB bitstream must be rejected.
+        // Tiny 2x2 VP8L frame with > 8 KiB bitstream must be rejected.
         let mut huge_vp8l = vec![0x2f];
         let tiny_bits = 1_u32 | (1_u32 << 14); // 2x2, version 0
         huge_vp8l.extend_from_slice(&tiny_bits.to_le_bytes());
-        huge_vp8l.resize(300_000, 0);
+        huge_vp8l.resize(16_384, 0);
         let err = super::enforce_embedded_metadata_limits(Cursor::new(wrap_vp8l(&huge_vp8l)))
             .unwrap_err();
         assert!(
             err.to_string().contains("VP8L chunk exceeds safety limit"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn tiff_preflight_rejects_jpeg_compression_variants() {
+        // Classic little-endian TIFF with Compression = 7 (ModernJPEG)
+        let mut le_modern = Vec::new();
+        le_modern.extend_from_slice(b"II\x2a\x00");
+        le_modern.extend_from_slice(&8_u32.to_le_bytes());
+        le_modern.extend_from_slice(&1_u16.to_le_bytes());
+        le_modern.extend_from_slice(&259_u16.to_le_bytes()); // Compression
+        le_modern.extend_from_slice(&3_u16.to_le_bytes()); // SHORT
+        le_modern.extend_from_slice(&1_u32.to_le_bytes());
+        le_modern.extend_from_slice(&7_u16.to_le_bytes());
+        le_modern.extend_from_slice(&0_u16.to_le_bytes());
+        le_modern.extend_from_slice(&0_u32.to_le_bytes());
+        let err = super::enforce_embedded_metadata_limits(Cursor::new(le_modern)).unwrap_err();
+        assert!(err.to_string().contains("JPEG-compressed TIFF"), "{err}");
+
+        // Classic big-endian TIFF with Compression = 7 (left-aligned SHORT)
+        let mut be_modern = Vec::new();
+        be_modern.extend_from_slice(b"MM\x00\x2a");
+        be_modern.extend_from_slice(&8_u32.to_be_bytes());
+        be_modern.extend_from_slice(&1_u16.to_be_bytes());
+        be_modern.extend_from_slice(&259_u16.to_be_bytes());
+        be_modern.extend_from_slice(&3_u16.to_be_bytes());
+        be_modern.extend_from_slice(&1_u32.to_be_bytes());
+        be_modern.extend_from_slice(&7_u16.to_be_bytes());
+        be_modern.extend_from_slice(&0_u16.to_be_bytes());
+        be_modern.extend_from_slice(&0_u32.to_be_bytes());
+        let err = super::enforce_embedded_metadata_limits(Cursor::new(be_modern)).unwrap_err();
+        assert!(err.to_string().contains("JPEG-compressed TIFF"), "{err}");
+
+        // BigTIFF with Compression = 6 (OldJPEG) as LONG8
+        let mut bigtiff_old = Vec::new();
+        bigtiff_old.extend_from_slice(b"II\x2b\x00");
+        bigtiff_old.extend_from_slice(&8_u16.to_le_bytes());
+        bigtiff_old.extend_from_slice(&0_u16.to_le_bytes());
+        bigtiff_old.extend_from_slice(&16_u64.to_le_bytes());
+        bigtiff_old.extend_from_slice(&1_u64.to_le_bytes());
+        bigtiff_old.extend_from_slice(&259_u16.to_le_bytes());
+        bigtiff_old.extend_from_slice(&16_u16.to_le_bytes()); // LONG8
+        bigtiff_old.extend_from_slice(&1_u64.to_le_bytes());
+        bigtiff_old.extend_from_slice(&6_u64.to_le_bytes());
+        bigtiff_old.extend_from_slice(&0_u64.to_le_bytes());
+        let err = super::enforce_embedded_metadata_limits(Cursor::new(bigtiff_old)).unwrap_err();
+        assert!(err.to_string().contains("JPEG-compressed TIFF"), "{err}");
+
+        // Non-scalar Compression count = 2 must be rejected.
+        let mut multi_comp = Vec::new();
+        multi_comp.extend_from_slice(b"II\x2a\x00");
+        multi_comp.extend_from_slice(&8_u32.to_le_bytes());
+        multi_comp.extend_from_slice(&1_u16.to_le_bytes());
+        multi_comp.extend_from_slice(&259_u16.to_le_bytes());
+        multi_comp.extend_from_slice(&3_u16.to_le_bytes());
+        multi_comp.extend_from_slice(&2_u32.to_le_bytes());
+        multi_comp.extend_from_slice(&[1, 0, 7, 0]);
+        multi_comp.extend_from_slice(&0_u32.to_le_bytes());
+        let err = super::enforce_embedded_metadata_limits(Cursor::new(multi_comp)).unwrap_err();
+        assert!(err.to_string().contains("single scalar"), "{err}");
+    }
+
+    #[test]
+    fn webp_alph_preflight_bounds_top_level_and_animated_alpha_chunks() {
+        let append_chunk = |out: &mut Vec<u8>, fourcc: &[u8; 4], payload: &[u8]| {
+            out.extend_from_slice(fourcc);
+            out.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_le_bytes());
+            out.extend_from_slice(payload);
+            if !payload.len().is_multiple_of(2) {
+                out.push(0);
+            }
+        };
+        let wrap_riff = |body: &[u8]| -> Vec<u8> {
+            let mut webp = b"RIFF".to_vec();
+            webp.extend_from_slice(&u32::try_from(4 + body.len()).unwrap().to_le_bytes());
+            webp.extend_from_slice(b"WEBP");
+            webp.extend_from_slice(body);
+            webp
+        };
+        let vp8x_1x1 = |flags: u8| -> [u8; 10] { [flags, 0, 0, 0, 0, 0, 0, 0, 0, 0] };
+
+        // Top-level lossless ALPH bomb (1x1 canvas, 8 KiB lossless ALPH payload).
+        let mut body = Vec::new();
+        append_chunk(&mut body, b"VP8X", &vp8x_1x1(0x10));
+        let mut huge_alph = vec![0x01]; // compression = 1 (lossless)
+        huge_alph.resize(8_192, 0);
+        append_chunk(&mut body, b"ALPH", &huge_alph);
+        let err =
+            super::enforce_embedded_metadata_limits(Cursor::new(wrap_riff(&body))).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("lossless alpha chunk exceeds safety limit"),
+            "{err}"
+        );
+
+        // Top-level uncompressed ALPH with wrong length for 1x1 canvas.
+        let mut bad_raw_body = Vec::new();
+        append_chunk(&mut bad_raw_body, b"VP8X", &vp8x_1x1(0x10));
+        append_chunk(&mut bad_raw_body, b"ALPH", &[0x00, 0xff, 0xff]);
+        let err = super::enforce_embedded_metadata_limits(Cursor::new(wrap_riff(&bad_raw_body)))
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("uncompressed alpha chunk length does not match"),
+            "{err}"
+        );
+
+        // Animated ANMF containing lossless ALPH bomb on a 1x1 frame.
+        let mut anmf_payload = vec![0_u8; 16]; // 1x1 frame (width-1=0, height-1=0)
+        append_chunk(&mut anmf_payload, b"ALPH", &huge_alph);
+        append_chunk(
+            &mut anmf_payload,
+            b"VP8 ",
+            &[0, 0, 0, 0x9d, 0x01, 0x2a, 1, 0, 1, 0],
+        );
+        let mut anim_body = Vec::new();
+        append_chunk(&mut anim_body, b"VP8X", &vp8x_1x1(0x12));
+        append_chunk(&mut anim_body, b"ANMF", &anmf_payload);
+        let err = super::enforce_embedded_metadata_limits(Cursor::new(wrap_riff(&anim_body)))
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("lossless alpha chunk exceeds safety limit"),
+            "{err}"
+        );
+
+        // Valid small uncompressed ALPH + VP8 inside ANMF passes preflight.
+        let mut valid_anmf = vec![0_u8; 16];
+        append_chunk(&mut valid_anmf, b"ALPH", &[0x00, 0xff]);
+        append_chunk(
+            &mut valid_anmf,
+            b"VP8 ",
+            &[0, 0, 0, 0x9d, 0x01, 0x2a, 1, 0, 1, 0],
+        );
+        let mut valid_body = Vec::new();
+        append_chunk(&mut valid_body, b"VP8X", &vp8x_1x1(0x12));
+        append_chunk(&mut valid_body, b"ANMF", &valid_anmf);
+        super::enforce_embedded_metadata_limits(Cursor::new(wrap_riff(&valid_body))).unwrap();
+    }
+
+    #[test]
+    fn webp_preflight_blocks_duplicate_vp8x_and_non_animated_anmf_smuggling() {
+        let append_chunk = |out: &mut Vec<u8>, fourcc: &[u8; 4], payload: &[u8]| {
+            out.extend_from_slice(fourcc);
+            out.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_le_bytes());
+            out.extend_from_slice(payload);
+            if !payload.len().is_multiple_of(2) {
+                out.push(0);
+            }
+        };
+        let wrap_riff = |body: &[u8]| -> Vec<u8> {
+            let mut webp = b"RIFF".to_vec();
+            webp.extend_from_slice(&u32::try_from(4 + body.len()).unwrap().to_le_bytes());
+            webp.extend_from_slice(b"WEBP");
+            webp.extend_from_slice(body);
+            webp
+        };
+        let vp8x_1x1 = |flags: u8| -> [u8; 10] { [flags, 0, 0, 0, 0, 0, 0, 0, 0, 0] };
+        let mut huge_alph = vec![0x01];
+        huge_alph.resize(8_192, 0);
+
+        // Bypass check 1: duplicate VP8X inflating canvas dimensions must be rejected.
+        let mut dup_vp8x_body = Vec::new();
+        append_chunk(&mut dup_vp8x_body, b"VP8X", &vp8x_1x1(0x10));
+        let vp8x_8k = [0x10_u8, 0, 0, 0, 0xff, 0x1f, 0, 0xff, 0x1f, 0];
+        append_chunk(&mut dup_vp8x_body, b"VP8X", &vp8x_8k);
+        append_chunk(&mut dup_vp8x_body, b"ALPH", &huge_alph);
+        let err = super::enforce_embedded_metadata_limits(Cursor::new(wrap_riff(&dup_vp8x_body)))
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("VP8X header must appear once"),
+            "{err}"
+        );
+
+        // Bypass check 2: ANMF in a non-animated VP8X container must be rejected.
+        let mut valid_anmf = vec![0_u8; 16];
+        append_chunk(&mut valid_anmf, b"ALPH", &[0x00, 0xff]);
+        append_chunk(
+            &mut valid_anmf,
+            b"VP8 ",
+            &[0, 0, 0, 0x9d, 0x01, 0x2a, 1, 0, 1, 0],
+        );
+        let mut smuggled_anmf = Vec::new();
+        append_chunk(&mut smuggled_anmf, b"VP8X", &vp8x_1x1(0x10));
+        append_chunk(&mut smuggled_anmf, b"ANMF", &valid_anmf);
+        let err = super::enforce_embedded_metadata_limits(Cursor::new(wrap_riff(&smuggled_anmf)))
+            .unwrap_err();
+        assert!(err.to_string().contains("animated VP8X header"), "{err}");
+
+        // Bypass check 3: ANMF frame exceeding VP8X canvas bounds must be rejected.
+        let mut big_anmf = vec![0_u8; 16];
+        big_anmf[6..9].copy_from_slice(&[7, 0, 0]);
+        big_anmf[9..12].copy_from_slice(&[7, 0, 0]);
+        append_chunk(&mut big_anmf, b"ALPH", &[0x01, 0x00]);
+        append_chunk(
+            &mut big_anmf,
+            b"VP8 ",
+            &[0, 0, 0, 0x9d, 0x01, 0x2a, 8, 0, 8, 0],
+        );
+        let mut oob_body = Vec::new();
+        append_chunk(&mut oob_body, b"VP8X", &vp8x_1x1(0x12));
+        append_chunk(&mut oob_body, b"ANMF", &big_anmf);
+        let err =
+            super::enforce_embedded_metadata_limits(Cursor::new(wrap_riff(&oob_body))).unwrap_err();
+        assert!(
+            err.to_string().contains("exceeds VP8X canvas bounds"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn fuzz_auxiliary_decoders_covers_all_parser_branches_without_panicking() {
+        for selector in 0..5_u8 {
+            super::fuzz_auxiliary_decoders(selector, b"not a valid image payload");
+        }
+        // Minimal valid JPEG SOI + EOI exercises the JPEG rating reader branch.
+        super::fuzz_auxiliary_decoders(3, &[0xff, 0xd8, 0xff, 0xd9]);
+        // Valid 1x1 PNG exercises animation branch safely.
+        let mut png = Vec::new();
+        image::DynamicImage::new_rgba8(1, 1)
+            .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        super::fuzz_auxiliary_decoders(0, &png);
     }
 }

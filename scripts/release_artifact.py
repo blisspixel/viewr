@@ -1406,7 +1406,9 @@ def _argument_parser() -> argparse.ArgumentParser:
         "verify-set", help="verify the exact four-target release asset set"
     )
     verify_set.add_argument("directory", type=Path)
-    verify_set.add_argument("--expected-tag", required=True)
+    verify_set_tag_source = verify_set.add_mutually_exclusive_group(required=True)
+    verify_set_tag_source.add_argument("--expected-tag", default=None)
+    verify_set_tag_source.add_argument("--expected-tag-from-env", action="store_true")
     verify_published = subparsers.add_parser(
         "verify-published",
         help="verify a published 12-asset release, checksums, manifests, and provenance",
@@ -1447,8 +1449,15 @@ def main(arguments: list[str] | None = None) -> int:
             verify_release_artifact(args.archive)
             print(f"verified {args.archive}")
         elif args.command == "verify-set":
-            verify_release_set(args.directory, args.expected_tag)
-            print(f"verified release set {args.directory} for {args.expected_tag}")
+            expected_tag = args.expected_tag
+            if args.expected_tag_from_env:
+                expected_tag = os.environ.get("VIEWR_RELEASE_TAG")
+                if expected_tag is None:
+                    raise ReleaseError(
+                        "VIEWR_RELEASE_TAG is required with --expected-tag-from-env"
+                    )
+            verify_release_set(args.directory, expected_tag)
+            print(f"verified release set {args.directory} for {expected_tag}")
         else:
             verify_published_release(args.tag, args.repo, args.dir)
             if args.dir is not None:

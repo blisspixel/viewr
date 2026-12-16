@@ -137,6 +137,20 @@ impl DecodedPages {
         }
     }
 
+    pub(crate) fn decode_from_memory(bytes: &[u8]) -> Result<Option<Self>, Error> {
+        let format = image::guess_format(bytes).ok();
+        let is_current = || true;
+        match format {
+            Some(image::ImageFormat::Tiff) => {
+                Self::decode_tiff(std::io::Cursor::new(bytes), &is_current)
+            }
+            Some(image::ImageFormat::Ico) => {
+                Self::decode_ico(std::io::Cursor::new(bytes), &is_current)
+            }
+            _ => Ok(None),
+        }
+    }
+
     fn decode_tiff(
         mut file: impl Read + Seek,
         is_current: &impl Fn() -> bool,

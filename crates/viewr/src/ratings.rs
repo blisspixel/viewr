@@ -654,6 +654,14 @@ fn read_jpeg_header(reader: &mut impl Read) -> Result<JpegHeader, MetadataError>
     read_jpeg_header_while(reader, || true)
 }
 
+pub(crate) fn inspect_rating_bytes(payload: &[u8]) {
+    let mut cursor = std::io::Cursor::new(payload);
+    if let Ok(header) = read_jpeg_header_while(&mut cursor, || true) {
+        let _ = rating_from_header(&header);
+    }
+    let _ = parse_xmp_rating(payload);
+}
+
 fn read_jpeg_header_while(
     reader: &mut impl Read,
     mut keep_going: impl FnMut() -> bool,

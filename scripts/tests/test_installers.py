@@ -796,6 +796,13 @@ class WindowsInstallerContractTests(unittest.TestCase):
         self.assertNotIn("function Invoke-RestMethod", smoke)
         self.assertNotIn("function Invoke-WebRequest", smoke)
 
+    def test_installers_scrub_viewr_decode_bin_before_staged_probes(self) -> None:
+        ps1 = (REPOSITORY_ROOT / "install.ps1").read_text(encoding="utf-8")
+        sh = INSTALLER.read_text(encoding="utf-8")
+        self.assertIn('$startInfo.EnvironmentVariables.Remove("VIEWR_DECODE_BIN")', ps1)
+        self.assertIn('unset VIEWR_DECODE_BIN; "$stage_dir/viewr" --version', sh)
+        self.assertIn('unset VIEWR_DECODE_BIN; "$stage_dir/viewr" doctor', sh)
+
 
 if __name__ == "__main__":
     unittest.main()

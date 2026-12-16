@@ -278,6 +278,9 @@ fn scalar(bytes: &[u8], entry: usize, le: bool) -> Option<u32> {
 }
 
 fn baseline_size(jpeg: &[u8]) -> Option<(u32, u32)> {
+    const MAX_JPEG_MARKERS: usize = 4096;
+    const MAX_JPEG_METADATA_BYTES: usize = 16 * 1024 * 1024;
+
     if jpeg.first().copied() != Some(0xFF) || jpeg.get(1).copied() != Some(0xD8) {
         return None;
     }
@@ -285,6 +288,10 @@ fn baseline_size(jpeg: &[u8]) -> Option<(u32, u32)> {
         return None;
     }
     let mut index = 2usize;
+    let mut markers = 0usize;
+    let mut metadata_bytes = 0usize;
+    let mut dimensions: Option<(u32, u32)> = None;
+    let mut frame_components: Option<u8> = None;
     while index + 1 < jpeg.len() {
         if jpeg.get(index).copied() != Some(0xFF) {
             return None;
@@ -294,6 +301,10 @@ fn baseline_size(jpeg: &[u8]) -> Option<(u32, u32)> {
         }
         let marker = *jpeg.get(index)?;
         index += 1;
+        markers += 1;
+        if markers > MAX_JPEG_MARKERS {
+            return None;
+        }
         if marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
             continue;
         }
@@ -306,8 +317,22 @@ fn baseline_size(jpeg: &[u8]) -> Option<(u32, u32)> {
         if length < 2 || index.checked_add(length)? > jpeg.len() {
             return None;
         }
+        if marker == 0xDA {
+            // Reached Start of Scan (SOS). Require a single interleaved scan
+            // covering all frame components so non-interleaved multi-scan
+            // payloads cannot smuggle unbounded metadata markers after SOS.
+            let total_components = frame_components?;
+            if length < 3 {
+                return None;
+            }
+            let scan_components = *jpeg.get(index + 2)?;
+            if scan_components != total_components || scan_components == 0 {
+                return None;
+            }
+            return dimensions;
+        }
         if is_sof(marker) {
-            if marker != SOF0 || length < 7 {
+            if marker != SOF0 || length < 8 || dimensions.is_some() {
                 return None;
             }
             let height = u32::from(u16::from_be_bytes(
@@ -316,6 +341,10 @@ fn baseline_size(jpeg: &[u8]) -> Option<(u32, u32)> {
             let width = u32::from(u16::from_be_bytes(
                 jpeg.get(index + 5..index + 7)?.try_into().ok()?,
             ));
+            let components = *jpeg.get(index + 7)?;
+            if components == 0 {
+                return None;
+            }
             // Edge checks alone are not enough. A 65535 by 4096 baseline frame
             // is inside the strict edge limit and would still make the JPEG
             // decoder allocate past the pixel budget. Reject it here, before
@@ -323,7 +352,13 @@ fn baseline_size(jpeg: &[u8]) -> Option<(u32, u32)> {
             if viewr_protocol::checked_rgba_len(width, height).is_err() {
                 return None;
             }
-            return Some((width, height));
+            dimensions = Some((width, height));
+            frame_components = Some(components);
+        } else if (0xE0..=0xEF).contains(&marker) || marker == 0xFE {
+            metadata_bytes = metadata_bytes.checked_add(length)?;
+            if metadata_bytes > MAX_JPEG_METADATA_BYTES {
+                return None;
+            }
         }
         index = index.checked_add(length)?;
     }
@@ -357,7 +392,7 @@ fn decode_baseline_jpeg(jpeg: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let orientation = ImageDecoder::orientation(&mut decoder).ok()?;
     let mut image = image::DynamicImage::from_decoder(decoder).ok()?;
     image.apply_orientation(orientation);
-    let rgba = image.to_rgba8();
+    let rgba = image.into_rgba8();
     let (width, height) = rgba.dimensions();
     Some((width, height, rgba.into_raw()))
 }
@@ -790,5 +825,42 @@ mod tests {
     fn overflowing_offsets_return_none_without_panicking() {
         assert_eq!(super::read_u16(&[1, 2, 3, 4], usize::MAX, true), None);
         assert_eq!(super::read_u32(&[1, 2, 3, 4], usize::MAX, false), None);
+    }
+
+    #[test]
+    fn baseline_size_rejects_excessive_jpeg_markers_and_metadata() {
+        let mut valid = jpeg(4, 3);
+        assert_eq!(super::baseline_size(&valid), Some((4, 3)));
+
+        // Inject >4096 empty APP1 markers before SOS; must be rejected.
+        let mut many_markers = vec![0xFF, 0xD8];
+        for _ in 0..4100 {
+            many_markers.extend_from_slice(&[0xFF, 0xE1, 0x00, 0x02]);
+        }
+        many_markers.extend_from_slice(&valid[2..]);
+        assert_eq!(super::baseline_size(&many_markers), None);
+
+        // Inject >16 MiB of APP1 metadata after SOF0 and before SOS; must be rejected.
+        let sos_pos = valid
+            .windows(2)
+            .position(|pair| pair == [0xFF, 0xDA])
+            .expect("SOS marker");
+        let tail = valid.split_off(sos_pos);
+        for _ in 0..300 {
+            valid.extend_from_slice(&[0xFF, 0xE1, 0xFF, 0xFF]);
+            valid.resize(valid.len() + 65533, 0);
+        }
+        valid.extend_from_slice(&tail);
+        assert_eq!(super::baseline_size(&valid), None);
+
+        // Non-interleaved multi-scan baseline JPEG (SOS component count < SOF0 count)
+        // must be rejected so inter-scan metadata markers cannot be smuggled past SOS.
+        let mut non_interleaved = jpeg(4, 3);
+        let sos_pos = non_interleaved
+            .windows(2)
+            .position(|pair| pair == [0xFF, 0xDA])
+            .expect("SOS marker");
+        non_interleaved[sos_pos + 4] = 1; // 1 scan component vs 3 frame components
+        assert_eq!(super::baseline_size(&non_interleaved), None);
     }
 }

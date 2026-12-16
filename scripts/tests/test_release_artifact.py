@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import json
@@ -651,9 +652,50 @@ class ReleaseArtifactTests(unittest.TestCase):
         workflow = (PROJECT_ROOT / ".github" / "workflows" / "release.yml").read_text(
             encoding="utf-8"
         )
-        self.assertIn("VIEWR_RELEASE_TAG: ${{ github.ref_name }}", workflow)
-        self.assertIn("--expected-tag-from-env", workflow)
+        self.assertGreaterEqual(
+            workflow.count("VIEWR_RELEASE_TAG: ${{ github.ref_name }}"), 2
+        )
+        self.assertGreaterEqual(workflow.count("--expected-tag-from-env"), 2)
         self.assertNotIn("--expected-tag ${{", workflow)
+        self.assertNotIn('--expected-tag "${{', workflow)
+        validate_idx = workflow.index("name: Validate release tag and notes")
+        verify_set_idx = workflow.index("name: Verify the exact release asset set")
+        self.assertLess(validate_idx, verify_set_idx)
+
+    def test_verify_set_cli_supports_expected_tag_from_env(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            missing_dir = Path(temporary)
+            error_output = io.StringIO()
+            with (
+                mock.patch.dict(os.environ, {}, clear=False) as patched_env,
+                contextlib.redirect_stderr(error_output),
+            ):
+                patched_env.pop("VIEWR_RELEASE_TAG", None)
+                exit_code = release_artifact.main(
+                    ["verify-set", str(missing_dir), "--expected-tag-from-env"]
+                )
+            self.assertEqual(exit_code, 1)
+            self.assertIn(
+                "VIEWR_RELEASE_TAG is required with --expected-tag-from-env",
+                error_output.getvalue(),
+            )
+
+            stdout = io.StringIO()
+            with (
+                mock.patch.dict(
+                    os.environ, {"VIEWR_RELEASE_TAG": "v1.2.3"}, clear=False
+                ),
+                mock.patch.object(
+                    release_artifact, "verify_release_set"
+                ) as verify_mock,
+                contextlib.redirect_stdout(stdout),
+            ):
+                exit_code = release_artifact.main(
+                    ["verify-set", str(missing_dir), "--expected-tag-from-env"]
+                )
+            self.assertEqual(exit_code, 0)
+            verify_mock.assert_called_once_with(missing_dir, "v1.2.3")
+            self.assertIn("for v1.2.3", stdout.getvalue())
 
     def test_manual_release_workflow_runs_can_never_publish(self) -> None:
         workflow = (PROJECT_ROOT / ".github" / "workflows" / "release.yml").read_text(

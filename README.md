@@ -145,7 +145,7 @@ only when you run them):
 
 ## Project status and development
 
-v0.8.3 is the current security, reliability, accessibility, localization, and
+v0.8.4 is the current security, reliability, accessibility, localization, and
 quality patch on the v0.8 line in [Roadmap](docs/ROADMAP.md#order-of-operations-to-10):
 v0.8 release readiness, v0.9 publisher authentication (Authenticode and Apple
 notarization), then v1.0. Open acceptance gaps (representative hardware, screen

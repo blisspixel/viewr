@@ -5,6 +5,8 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+- Fix macOS portable installs missing the decode worker when launched through the command symlink. Doctor and image decoding now look beside the resolved viewer. The macOS update check requires the worker IPC probe to pass through the installed command.
+
 - Keep linked Fit steady during small pointer movements when clicking a Compare pane. Double-click zoom requires both clicks in the same pane. Add synthetic JPEGs and a keyboard screen-reader procedure for filtered two-up ratings (#364).
 
 - Harden decoders, the vendored JPEG XL renderer, worker environment handling, and the release workflow on main after the v0.8.4 tag (#389). These changes are not in the published v0.8.4 archives: JPEG-compressed TIFF is rejected, JPEG XL splines are rejected, WebP and DNG/ARW embedded-JPEG bounds are tighter, `viewr doctor` and the decode worker agree on a scrubbed `VIEWR_DECODE_BIN`, and the release profile keeps unwind so isolation boundaries still run in shipped binaries.

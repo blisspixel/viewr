@@ -5,6 +5,8 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+## 0.8.5 - 2026-12-17
+
 - Fix macOS portable installs missing the decode worker when launched through the command symlink. Doctor and image decoding now look beside the resolved viewer. The macOS update check requires the worker IPC probe to pass through the installed command.
 
 - Keep linked Fit steady during small pointer movements when clicking a Compare pane. Double-click zoom requires both clicks in the same pane. Add synthetic JPEGs and a keyboard screen-reader procedure for filtered two-up ratings (#364).

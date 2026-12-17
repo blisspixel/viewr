@@ -1072,13 +1072,7 @@ fn report_binary_layout_for_exe<W: Write>(
         ))?;
         return Ok((false, false));
     }
-    let mut worker = exe.to_path_buf();
-    worker.set_file_name(if cfg!(windows) {
-        "viewr-decode.exe"
-    } else {
-        "viewr-decode"
-    });
-    if worker.is_file() {
+    if let Some(worker) = crate::sandbox::colocated_worker(exe) {
         report.row(&format!(
             "{DOCTOR_OK}worker beside exe: {}",
             worker.display()

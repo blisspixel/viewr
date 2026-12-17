@@ -537,18 +537,20 @@ fn select_worker_binary(
         });
     }
 
-    let colocated = current_exe
-        .and_then(Path::parent)
-        .map(|directory| directory.join(worker_file_name()));
-    colocated
-        .as_deref()
-        .and_then(canonical_worker_file)
-        .ok_or_else(|| {
+    current_exe.and_then(colocated_worker).ok_or_else(|| {
             Error::Decode(
                 "viewr-decode worker executable not found beside viewr (build with `cargo build -p viewr-decode`)"
                     .into(),
             )
         })
+}
+
+/// macOS can return the installer's command symlink from `current_exe`.
+/// Resolve the viewer first so doctor and the decoder use the same release.
+/// Never fall back to a helper in the launcher's directory on lookup failure.
+pub(crate) fn colocated_worker(executable: &Path) -> Option<std::path::PathBuf> {
+    let viewer = executable.canonicalize().ok()?;
+    canonical_worker_file(&viewer.with_file_name(worker_file_name()))
 }
 
 fn canonical_worker_file(path: &Path) -> Option<std::path::PathBuf> {
@@ -625,6 +627,7 @@ mod tests {
     fn invalid_explicit_worker_does_not_fall_back() {
         let workspace = TempWorkspace::new("worker_invalid_explicit").unwrap();
         let current = workspace.path().join("viewr-test");
+        std::fs::write(&current, b"viewer").unwrap();
         std::fs::write(workspace.path().join(worker_file_name()), b"colocated").unwrap();
 
         let missing = workspace.path().join("missing");
@@ -639,6 +642,7 @@ mod tests {
     fn worker_selection_canonicalizes_colocated_file() {
         let workspace = TempWorkspace::new("worker_colocated").unwrap();
         let current = workspace.path().join("viewr-test");
+        std::fs::write(&current, b"viewer").unwrap();
         let worker = workspace.path().join(worker_file_name());
         std::fs::write(&worker, b"test worker").unwrap();
 
@@ -647,10 +651,31 @@ mod tests {
         assert_eq!(selected, worker.canonicalize().unwrap());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn installed_command_uses_only_the_release_worker() {
+        let workspace = TempWorkspace::new("worker_launcher").unwrap();
+        let release = workspace.path().join("release");
+        std::fs::create_dir(&release).unwrap();
+        let launcher = workspace.path().join("viewr");
+        std::os::unix::fs::symlink("release/viewr", &launcher).unwrap();
+        std::fs::write(workspace.path().join(worker_file_name()), b"unrelated").unwrap();
+        assert!(select_worker_binary(None, Some(&launcher)).is_err());
+        std::fs::write(release.join("viewr"), b"viewer").unwrap();
+        assert!(select_worker_binary(None, Some(&launcher)).is_err());
+        let worker = release.join(worker_file_name());
+        std::fs::write(&worker, b"worker").unwrap();
+        assert_eq!(
+            select_worker_binary(None, Some(&launcher)).unwrap(),
+            worker.canonicalize().unwrap()
+        );
+    }
+
     #[test]
     fn missing_worker_fails_without_path_fallback() {
         let workspace = TempWorkspace::new("worker_missing").unwrap();
         let current = workspace.path().join("viewr-test");
+        std::fs::write(&current, b"viewer").unwrap();
 
         let error = select_worker_binary(None, Some(&current)).unwrap_err();
         assert_eq!(

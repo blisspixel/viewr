@@ -143,6 +143,12 @@ attestation, while Intel hardware acceptance remains an open manual acceptance
 row alongside the Apple Silicon and original-M1 rows. Do not imply that the v0.6
 record tested Intel hardware.
 
+Use the Apple M6 Mac mini for direct Apple Silicon performance checks when
+idle. An attached primary display can cover the external session. A headless
+decode benchmark cannot stand in for either GUI session. Use a Retina laptop
+for the built-in panel and live display transitions. Keep public workflows
+on GitHub-hosted runners. No original M1 performance run is required.
+
 The install guide's intended baseline includes the original M1 and records
 the declared macOS floors. That statement does not complete this row.
 Original M1 runtime qualification and a run on the declared minimum

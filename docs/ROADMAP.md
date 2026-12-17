@@ -229,9 +229,11 @@ is not a claim attached retroactively to the immutable published releases.
    [filtered compare](ACCESSIBILITY.md#two-up-culling-with-unrated) for
    [#364](https://github.com/blisspixel/viewr/issues/364), including the All
    control. Check layout, keyboard recovery and translated speech in each
-   catalog. Fix failures before freezing. Prepare an original M1 for
-   [#202](https://github.com/blisspixel/viewr/issues/202) and record the
-   OS, architecture, binary hash, launch, decode, rating and failure recovery.
+   catalog. Fix failures before freezing. Use the M6 Mac mini for native
+   Apple Silicon checks. Keep original M1 runtime compatibility under
+   [#202](https://github.com/blisspixel/viewr/issues/202) separate from
+   performance testing. Record the actual chip, OS, architecture, binary
+   hash, launch, decode, rating and failure recovery for each run.
    Keep the declared deployment floor until the runtime evidence supports it.
 3. **Authenticate the frozen build.** Follow [Publishing](PUBLISHING.md).
    Sign Windows binaries and installer, verify trust on a clean machine,

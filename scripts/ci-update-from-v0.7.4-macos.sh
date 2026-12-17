@@ -126,7 +126,9 @@ leftovers=$(find "$VIEWR_INSTALL_ROOT" \( -name '.installing-*' -o -name '.backu
 associations=$(find "$HOME" "$VIEWR_INSTALL_ROOT" \( -name '*.desktop' -o -name '*.app' \) -print)
 [ -z "$associations" ]
 
-"$VIEWR_BIN_DIR/viewr" doctor >/dev/null
+# A missing optional worker only warns. Require actual IPC via the installed link.
+doctor_report=$(unset VIEWR_DECODE_BIN; "$VIEWR_BIN_DIR/viewr" doctor)
+grep -Fq 'worker IPC: bounded in-memory probe passed' <<<"$doctor_report"
 
 # Same-version reinstall stays idempotent.
 VIEWR_VERSION=0.8.4 VIEWR_LOCAL_RELEASE="$candidate_dir" sh "$repo/install.sh"

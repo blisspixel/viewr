@@ -213,8 +213,9 @@ candidate step sets `VIEWR_LOCAL_RELEASE` (or `-LocalRelease` on Windows) to
 the absolute directory that contains the archive and its `.sha256` sidecar,
 together with an explicit version. Checksum, manifest, version, and doctor
 checks still run. An empty value keeps the public download. The macOS job
-checks the portable command, preserved preferences, and the retained v0.7.4
-tree. It does not register a file type or build the application bundle. A
+requires a successful worker IPC probe through the installed command symlink
+and checks preserved preferences and the retained v0.7.4 tree.
+It does not register a file type or build the application bundle. A
 hosted Apple Silicon runner is not an original-M1 receipt.
 
 Optional AVIF and HEIC support requires native libheif dependencies and a separate
@@ -335,6 +336,13 @@ Wayland app_id, X11 WM_CLASS, StartupWMClass, desktop filename, and icon name
 match the new ID in current builds; the X11 instance name stays `viewr`.
 
 ### macOS
+
+**Portable v0.8.4 workaround.** On macOS the installed command can miss its
+decode helper. If `viewr doctor` warns that `viewr-decode` is missing, launch
+the viewer directly from the verified release directory. For the default
+installation, run `~/.local/share/viewr/releases/v0.8.4/viewr doctor` and
+check for a successful worker IPC probe. Use the same full path to open
+DNG and ARW previews. Keep both executables together.
 
 The intended hardware baseline is Apple Silicon ARM64, including the original M1.
 Intel qualification is not required for new baseline work. This is intent.

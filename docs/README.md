@@ -38,6 +38,7 @@ Start with the document that matches the task.
 
 - [Roadmap](ROADMAP.md): the current release dashboard, version update points,
   ordered next steps, completed phases, and explicit non-goals.
+- [v0.8.5 release notes](releases/v0.8.5.md) cover the macOS worker, decoder and Compare patch candidate.
 - [v0.8.4 release notes](releases/v0.8.4.md): published security, reliability,
   accessibility, localization, and quality patch notes and explicit preview limits.
 - [v0.8.3 release notes](releases/v0.8.3.md): published security, reliability,

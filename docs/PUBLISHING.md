@@ -158,8 +158,9 @@ Four version states must not be conflated:
    currently v0.8.4.
 2. **Workspace version:** the semantic version compiled into `viewr`, used in
    archive names, and recorded in `Cargo.toml` and `Cargo.lock`. It is currently
-   `0.8.4`, the published security, reliability, accessibility, localization,
-   and quality patch. The changelog records that work under 0.8.4.
+   `0.8.5`, the macOS worker, decoder and Compare patch candidate.
+   The previous workspace version was `0.8.4`, the published security, reliability, accessibility, localization
+   and quality patch.
 3. **Candidate identity:** the full commit SHA plus one non-publishing
    `Release artifacts` workflow run. A candidate is not a public release, even
    when its workspace version matches the public version. Never identify it by
@@ -351,6 +352,12 @@ assets, then use a status-only follow-up to record the release link and advance
 the roadmap to the next open gate. Planning documents use dependency order and
 exit evidence, never calendar forecasts or duration estimates.
 
+The v0.8.5 patch restores embedded JPEG previews through the installed macOS
+command. It includes decoder and worker hardening, dependency patches and
+Compare fixes. [Release notes](releases/v0.8.5.md) describe the affected
+formats and outstanding acceptance rows. Keep v0.8.4 public instructions
+until the v0.8.5 candidate passes verification.
+
 ## Pre-1.0 release procedure
 
 This is the procedure used for `v0.1.0` and repeated for each later tag. The
@@ -368,7 +375,7 @@ production environment.
    validator when the required platform records are available:
 
    ```text
-   python -B scripts/product_quality_evidence.py gate docs/release-evidence/product-quality/v0.8.4
+   python -B scripts/product_quality_evidence.py gate docs/release-evidence/product-quality/v0.8.5
    ```
 
 2. On a feature branch, make the single version transition described in

@@ -5186,6 +5186,7 @@ impl App {
     }
 
     fn clear_transient_pointer_state(&mut self) {
+        self.last_click = None;
         self.mouse_left_down = false;
         self.mouse_right_down = false;
         self.right_click_start = None;
@@ -11474,6 +11475,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::Focused(true) => self.refresh_system_accessibility(),
             WindowEvent::Focused(false) => {
+                self.last_click = None;
                 self.mouse_left_down = false;
                 self.mouse_right_down = false;
                 self.right_click_start = None;
@@ -11487,6 +11489,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.request_redraw();
             }
             WindowEvent::CursorLeft { .. } => {
+                self.last_click = None;
                 if self.heal.painting {
                     self.finish_heal_stroke();
                 }
@@ -11604,23 +11607,28 @@ impl ApplicationHandler<UserEvent> for App {
                         }
                         let now = Instant::now();
                         let pos = self.cursor_pos;
-                        if let Some((t, (lx, ly))) = self.last_click {
-                            let near = within_click_distance((lx, ly), pos);
-                            if near && now.duration_since(t) < Duration::from_millis(350) {
-                                self.compare_toggle_fit_actual();
-                                self.last_click = None;
-                                return;
-                            }
+                        let previous = self
+                            .last_click
+                            .filter(|(time, _)| {
+                                now.duration_since(*time) < Duration::from_millis(350)
+                            })
+                            .map(|(_, point)| point);
+                        let Some((side, double)) = self
+                            .compare_panes()
+                            .and_then(|panes| crate::compare::pane_press(panes, previous, pos))
+                        else {
+                            self.last_click = None;
+                            return;
+                        };
+                        self.focus_compare_side(side);
+                        if double {
+                            self.compare_toggle_fit_actual();
+                            self.last_click = None;
+                            return;
                         }
                         self.last_click = Some((now, pos));
-                        if let Some(panes) = self.compare_panes()
-                            && let Some(side) =
-                                crate::compare::hit_test_pane(panes, (pos.0 as f32, pos.1 as f32))
-                        {
-                            self.focus_compare_side(side);
-                            self.compare.dragging_side = Some(side);
-                            self.request_redraw();
-                        }
+                        self.compare.dragging_side = Some(side);
+                        self.request_redraw();
                         return;
                     }
                     if pressed {
@@ -11689,19 +11697,22 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
+                let previous = self.cursor_pos;
                 let dx = position.x - self.cursor_pos.0;
-                let dy = position.y - self.cursor_pos.1;
                 self.cursor_pos = (position.x, position.y);
                 if self.compare.is_active() {
                     if self.mouse_left_down
                         && let Some(side) = self.compare.dragging_side
                         && let Some(panes) = self.compare_panes()
                     {
-                        if let Some((_, (click_x, click_y))) = self.last_click
-                            && !within_click_distance((click_x, click_y), (position.x, position.y))
-                        {
-                            self.last_click = None;
-                        }
+                        let Some((dx, dy)) = crate::compare::drag_delta(
+                            self.last_click.map(|(_, pos)| pos),
+                            previous,
+                            self.cursor_pos,
+                        ) else {
+                            return;
+                        };
+                        self.last_click = None;
                         let source_size = self.renderer.as_ref().and_then(|renderer| {
                             renderer
                                 .mosaic_image_size(side.slot())

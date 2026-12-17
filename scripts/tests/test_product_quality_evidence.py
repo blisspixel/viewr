@@ -506,7 +506,7 @@ class ProductQualityEvidenceTests(unittest.TestCase):
         fixture_block = generator.split("const FIXTURE_PATHS", 1)[1].split("];", 1)[0]
         generated_paths = set(
             re.findall(
-                r'"((?:browse|editing|failure|mosaic|sequences|visual)/[^"]+)"',
+                r'"((?:browse|compare|editing|failure|mosaic|sequences|visual)/[^"]+)"',
                 fixture_block,
             )
         )

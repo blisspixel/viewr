@@ -167,6 +167,10 @@ cargo run --release --locked -p viewr --example gen_product_quality_fixtures -- 
 python -B scripts/product_quality_evidence.py fixture-manifest <new-output-directory>
 ```
 
+For [two-up culling](ACCESSIBILITY.md#two-up-culling-with-unrated), copy
+`compare/` twice so the Unrated and All runs start with identical JPEGs.
+The two landscapes share a pixel grid and the portrait changes alignment.
+
 Use `browse/1-red.png`, `browse/2-green.png`, and `browse/10-blue.png` for open,
 drop, folder, latest-first selection, and natural-order navigation. Use `sequences/` for page and
 animation checks, `mosaic/` for the three-group full-image collage, `visual/` for

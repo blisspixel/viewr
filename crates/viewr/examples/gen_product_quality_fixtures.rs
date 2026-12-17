@@ -1,4 +1,4 @@
-//! Generate the deterministic, synthetic fixture set used by the v0.6 manual gate.
+//! Generate the deterministic, synthetic fixture set used by the manual quality gate.
 //!
 //! Usage: `cargo run -p viewr --example gen_product_quality_fixtures -- <out-dir>`
 
@@ -22,6 +22,9 @@ const FIXTURE_PATHS: &[(&str, &str)] = &[
     ),
     ("browse/2-green.png", "natural folder navigation"),
     ("browse/10-blue.png", "natural folder navigation"),
+    ("compare/1-sun.jpg", "two-up left target"),
+    ("compare/2-moon.jpg", "two-up right target"),
+    ("compare/3-star.jpg", "two-up portrait replacement"),
     ("editing/replacement.png", "PQ-PW-06 external replacement"),
     ("editing/source.png", "PQ-PW-06, PQ-PW-07, and PQ-RC-02"),
     ("failure/malformed.png", "PQ-FT-06 malformed input"),
@@ -321,6 +324,29 @@ fn write_manifest(root: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn write_compare_photos(root: &Path) -> anyhow::Result<()> {
+    for (name, width, height, target_x) in [
+        ("1-sun.jpg", 960, 640, 240),
+        ("2-moon.jpg", 960, 640, 720),
+        ("3-star.jpg", 640, 960, 320),
+    ] {
+        let photo = image::RgbImage::from_fn(width, height, |x, y| {
+            if x.abs_diff(target_x) < 80 && y.abs_diff(height / 2) < 80 {
+                let value = if (x / 8 + y / 8).is_multiple_of(2) {
+                    255
+                } else {
+                    0
+                };
+                image::Rgb([value; 3])
+            } else {
+                image::Rgb([40, 90, 130])
+            }
+        });
+        photo.save(root.join("compare").join(name))?;
+    }
+    Ok(())
+}
+
 fn generate(root: &Path) -> anyhow::Result<()> {
     if root.exists() {
         bail!(
@@ -330,6 +356,7 @@ fn generate(root: &Path) -> anyhow::Result<()> {
     }
     for directory in [
         "browse",
+        "compare",
         "editing",
         "failure",
         "mosaic",
@@ -345,6 +372,7 @@ fn generate(root: &Path) -> anyhow::Result<()> {
     save_png(&root.join("browse/1-red.png"), &red)?;
     save_png(&root.join("browse/2-green.png"), &green)?;
     save_png(&root.join("browse/10-blue.png"), &blue)?;
+    write_compare_photos(root)?;
     save_png(&root.join("editing/source.png"), &red)?;
     save_png(&root.join("editing/replacement.png"), &blue)?;
     for (name, width, height, accent) in [
@@ -449,6 +477,22 @@ mod tests {
         let second = workspace.path().join("second");
         generate(&first).unwrap();
         generate(&second).unwrap();
+
+        let read = |name: &str| {
+            image::open(first.join("compare").join(name))
+                .unwrap()
+                .into_luma8()
+        };
+        let sun = read("1-sun.jpg");
+        let moon = read("2-moon.jpg");
+        assert_eq!(sun.dimensions(), (960, 640));
+        assert_eq!(moon.dimensions(), sun.dimensions());
+        assert_eq!(read("3-star.jpg").dimensions(), (640, 960));
+        let contrast = |image: &image::GrayImage, x| {
+            image.get_pixel(x, 324)[0].abs_diff(image.get_pixel(x + 8, 324)[0])
+        };
+        assert!(contrast(&sun, 244) > 200 && contrast(&sun, 724) < 10);
+        assert!(contrast(&moon, 724) > 200 && contrast(&moon, 244) < 10);
 
         for relative in FIXTURE_PATHS
             .iter()

@@ -312,6 +312,34 @@ Run the same workflow on every platform:
 | Loading and errors | Open a large valid image, an unsupported file, and a malformed supported file | Loading and failure name only the selected filename. Retry does the same when a later try can succeed. A malformed or unsupported file does not offer Retry. Inside an open folder, that failure keeps the folder position. When no photo is on screen, a compact notice does not offer the first-run actions. A photo already on screen stays visible. A DNG or ARW embedded preview is labelled Preview with its pixel size, in the top bar, Image Information, and the image description. Each transition is announced once; menus and recovery actions remain reachable. Image Information shows the decoder line |
 | Contrast and scale | Repeat key flows at 100%, 150%, and 200% scale in Light, Dark, and Console with white and dark image backgrounds | Focus and text stay visible; no clipping, overlap, or image-covering panel appears |
 
+### Two-up culling with Unrated
+
+For [#364](https://github.com/blisspixel/viewr/issues/364), use the candidate
+fixture artifact from [Product quality](PRODUCT-QUALITY.md#candidate-fixture-artifact).
+Keep the original intact. Make two fresh copies of `compare/` in separate
+folders. Use only the keyboard and the platform screen reader. Record the
+actual speech at each step, including silence, stale names, or duplicate focus.
+Use Name order, turn Advance after rating off, and wait for rating scans and
+writes to settle. Restore the prior folder sort afterwards.
+
+1. Open `1-sun.jpg` in the first copy. Select View > Rating Filter > Unrated.
+   Press Shift+C. Expect Sun on the left and Moon on the right, both unrated
+   and pixel-aligned. Their checkerboard targets are on opposite sides.
+2. Press Tab. Confirm the right pane announces `2-moon.jpg`. Press 4 and
+   confirm the first-write disclosure if offered. Expect the right pane to
+   retain focus and announce `3-star.jpg`, now with relative alignment.
+   Check the files independently. Only Moon should have four stars.
+3. Press Shift+Tab and Tab. Verify Sun then Star by name before pressing 2.
+   Expect single view on Sun. Reopen with All and check the three JPEGs in
+   name order. Expect unrated, four stars, two stars. Record embedded XMP
+   values with an independent reader as well as what viewr announces.
+4. Repeat the first rating in the second copy with All selected throughout.
+   Moon should remain present and four-starred. Sun and Star stay unrated.
+
+Use the recording fields below for each OS and screen reader. Attach the
+candidate and fixture digests, observed focus sequence and file outcomes.
+A generated fixture or a passing automation run leaves the human row open.
+
 ## Linux-specific checks
 
 Record the distribution, desktop environment, display protocol, and whether the

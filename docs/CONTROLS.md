@@ -21,7 +21,7 @@ folder order, collage, Two-Up Compare, editing, Trash, and Undo is in
 | Fit or actual size | Space tap fits; double-click toggles Fit/100%; `Ctrl/Cmd+0` / `Ctrl/Cmd+1` |
 | Fullscreen | `F` or `F11`; Escape leaves after crop, Spot Heal, compare, and collage |
 | Full-image collage | Up or `Shift+G` (4, 9, 12 photos); Down steps back or opens; Enter opens; Escape leaves |
-| Two-up compare | `Shift+C` or View > Two-Up Compare (linked zoom and pan; `Tab` switches side; `1`-`5`/`0` rates; Escape returns) |
+| Two-up compare | `Shift+C` or View > Two-Up Compare (linked zoom and pan; `Tab` or `Shift+Tab` switches side; `1`-`5`/`0` rates; `Enter` or Down opens the focused photo; Escape returns) |
 | Zoom | `+`, `-`, wheel or trackpad (anchored under the pointer) |
 | Browse with the mouse | Back/Forward side buttons |
 | Tools, folder previews, image information | `T`, `G`, `I` |

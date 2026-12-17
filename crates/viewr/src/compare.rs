@@ -615,6 +615,34 @@ pub(crate) fn hit_test_pane(
     None
 }
 
+/// A close pair of presses straddling the divider is two focus changes.
+pub(crate) fn pane_press(
+    panes: [PhysicalViewport; 2],
+    previous: Option<(f64, f64)>,
+    current: (f64, f64),
+) -> Option<(CompareSide, bool)> {
+    let hit = |(x, y): (f64, f64)| hit_test_pane(panes, (x as f32, y as f32));
+    let side = hit(current)?;
+    let double = previous.is_some_and(|start| {
+        hit(start) == Some(side) && crate::edit_state::within_click_distance(start, current)
+    });
+    Some((side, double))
+}
+
+/// Ignore click jitter until a drag starts, then include the entire first
+/// movement so a slow drag and one large motion pan by the same amount.
+pub(crate) fn drag_delta(
+    pending_click: Option<(f64, f64)>,
+    previous: (f64, f64),
+    current: (f64, f64),
+) -> Option<(f64, f64)> {
+    if pending_click.is_some_and(|start| crate::edit_state::within_click_distance(start, current)) {
+        return None;
+    }
+    let origin = pending_click.unwrap_or(previous);
+    Some((current.0 - origin.0, current.1 - origin.1))
+}
+
 /// Remaining byte budget for non-presented compare slots inside the 640 MiB cap.
 #[must_use]
 pub(crate) const fn compare_neighbor_budget(current_bytes: usize) -> usize {
@@ -902,6 +930,35 @@ mod tests {
         // Same aspect ratio -> same displayed size in their respective panes at 2x Fit.
         assert!((p_left.scale[0] - p_right.scale[0]).abs() < 1e-4);
         assert!((p_left.offset[1] - p_right.offset[1]).abs() < 1e-4);
+    }
+
+    #[test]
+    fn nearby_clicks_must_share_a_pane_to_toggle_zoom() {
+        let panes = split_panes(viewport(203, 100), 3).unwrap();
+        let left = Some((99.0, 60.0));
+        assert_eq!(
+            pane_press(panes, left, (98.0, 61.0)),
+            Some((CompareSide::Left, true))
+        );
+        assert_eq!(pane_press(panes, left, (101.0, 60.0)), None);
+        assert_eq!(
+            pane_press(panes, left, (103.0, 60.0)),
+            Some((CompareSide::Right, false))
+        );
+        assert_eq!(
+            pane_press(panes, None, (99.0, 60.0)),
+            Some((CompareSide::Left, false))
+        );
+    }
+
+    #[test]
+    fn click_jitter_preserves_fit_and_drag_keeps_the_first_few_pixels() {
+        let start = (100.0, 50.0);
+        let near = (103.0, 54.0);
+        let far = (106.0, 54.0);
+        assert_eq!(drag_delta(Some(start), start, near), None);
+        assert_eq!(drag_delta(Some(start), near, far), Some((6.0, 4.0)));
+        assert_eq!(drag_delta(None, far, near), Some((-3.0, 0.0)));
     }
 
     #[test]

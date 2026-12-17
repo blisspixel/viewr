@@ -105,6 +105,8 @@ uninstall, Linux identity migration, or source builds, see
 | First or last image | Home/End |
 | Previous or next page or frame | `[` / `]` |
 | Fit or actual size | Space tap fits; double-click toggles Fit/100%; `Ctrl/Cmd+0` / `Ctrl/Cmd+1` |
+| Compare two photos | `Shift+C`, then `Tab` to switch panes and `Enter` to open the focused photo |
+| Rate the focused JPEG | `1` through `5`, or `0` to clear |
 | Fullscreen | `F` or `F11` |
 | Save As | `Ctrl/Cmd+Shift+S`, or File > Save Path |
 | Keyboard shortcuts | `?` or `F1`, or Help > Keyboard Shortcuts |
@@ -122,7 +124,8 @@ running viewer on Linux, macOS, and Windows are in
 ## Project status and development
 
 v0.8.4 is the current security, reliability, accessibility, localization, and
-quality patch. Publisher authentication is the next milestone. Open acceptance
+quality patch. The [unreleased changes](CHANGELOG.md#unreleased) include additional decoder
+hardening and Compare fixes. Publisher authentication is the next milestone. Open acceptance
 gaps (representative hardware, screen readers, original-M1 receipt, and native
 catalog review) stay in [Roadmap](docs/ROADMAP.md),
 [Product quality](docs/PRODUCT-QUALITY.md), and

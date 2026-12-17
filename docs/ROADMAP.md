@@ -20,7 +20,7 @@ Two rules hold across every phase:
 | --- | --- |
 | Published install target | Immutable [v0.8.4](https://github.com/blisspixel/viewr/releases/tag/v0.8.4), the security, reliability, accessibility, localization, and quality patch, with its uncollected acceptance rows disclosed |
 | Workspace version | `0.8.4`, the published security, reliability, accessibility, localization, and quality patch |
-| Source after that tag | `main` includes post-tag decoder, worker, and release-workflow hardening from #389 that is not in the v0.8.4 archives |
+| Source after that tag | `main` includes post-tag decoder, worker, and release-workflow hardening (#389), dependency and compare fixes (#391), and compare pointer refinements absent from the v0.8.4 archives |
 | Active milestone | **v0.9.0** publisher authentication (Windows Authenticode, macOS Developer ID signing and notarization, verified Linux package) plus remaining representative-hardware and assistive-technology acceptance rows |
 | Next version update | Advance to v0.9.0 only in a reviewed release-preparation change after signing credentials and acceptance gates are ready |
 | Next tag allowed | **v0.9.0** after publisher authentication and remaining acceptance gates close (narrow patch tags or post-v0.8 feature work stay on `main` first) |
@@ -216,6 +216,47 @@ is not a claim attached retroactively to the immutable published releases.
    loading, crop, ratings, high contrast, and text size. Record and fix defects.
    These rows are required to claim native assistive-technology acceptance,
    but their absence does not stop preview development or publication.
+
+### Execution waves and exit criteria
+
+1. **Stabilize main.** Run CI, fuzzing and the dependency audit. Check
+   [#235](https://github.com/blisspixel/viewr/issues/235) against the resolved
+   graph on each upstream change. Move wgpu with egui-wgpu, skrifa with
+   epaint, and moxcms with image and jxl-oxide. Require one compatible graph,
+   refreshed license and Flatpak records, and passing GPU and color tests.
+   Keep unrelated upgrades out of a frozen candidate.
+2. **Rehearse acceptance.** Generate the checksummed fixture set. Rehearse
+   [filtered compare](ACCESSIBILITY.md#two-up-culling-with-unrated) for
+   [#364](https://github.com/blisspixel/viewr/issues/364), including the All
+   control. Check layout, keyboard recovery and translated speech in each
+   catalog. Fix failures before freezing. Prepare an original M1 for
+   [#202](https://github.com/blisspixel/viewr/issues/202) and record the
+   OS, architecture, binary hash, launch, decode, rating and failure recovery.
+   Keep the declared deployment floor until the runtime evidence supports it.
+3. **Authenticate the frozen build.** Follow [Publishing](PUBLISHING.md).
+   Sign Windows binaries and installer, verify trust on a clean machine,
+   sign the hardened Mac bundle and nested worker, notarize, staple and
+   test Gatekeeper. Exercise Linux package isolation, portals and file
+   associations on Wayland and X11. Hash final deliverables after signing.
+4. **Qualify one candidate.** Collect all three platform records and eight
+   performance reports, including mixed DPI, display profiles and large
+   folders. Bind Narrator, VoiceOver, Orca and M1 receipts to that build.
+   Check upgrade, rollback, uninstall and default handlers. Run the evidence
+   gate and full release checks. Rebuild and repeat on changed artifacts.
+   Publish v0.9 only when the rows pass. For 1.0 repeat the gate, reconcile
+   installation docs and resolve all critical and high findings.
+5. **Keep separate investigations isolated.** Before changing Trash, compare
+   platform handle guarantees with staging, crash recovery and Undo behavior
+   using synthetic races and fresh review. For Rust tooling, port one check
+   at a time with equivalent positive and negative fixtures before replacing
+   its existing gate. Require a licensed repair corpus before extending Spot
+   Heal and a high-precision display path before HDR. Measure clipboard and
+   touch demand before expanding scope.
+6. **After 1.0.** For [#185](https://github.com/blisspixel/viewr/issues/185)
+   first resolve decoder licensing. Then require a bounded isolated worker,
+   approved fixtures, orientation and color checks, fuzz seeds and resource
+   tests before claiming sensor support. Keep the preview label throughout.
+   Revisit the remaining candidates under the scope rules below.
 
 ### Focused viewer polish
 

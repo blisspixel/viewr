@@ -310,6 +310,13 @@ class DocumentationTests(unittest.TestCase):
                 "notarized",
                 "Representative-hardware",
             ),
+            "docs/releases/v0.8.5.md": (
+                "installed macOS command",
+                "GitHub build-provenance attestations",
+                "not Authenticode-signed",
+                "notarized",
+                "Representative-hardware",
+            ),
             "docs/releases/v0.8.4.md": (
                 "security, reliability, accessibility, localization, and quality patch over",
                 "GitHub build-provenance attestations",
@@ -432,6 +439,9 @@ class DocumentationTests(unittest.TestCase):
         self.assertIn(
             "`0.8.4`, the published security, reliability, accessibility, localization",
             publishing,
+        )
+        self.assertIn(
+            "`0.8.5`, the macOS worker, decoder and Compare patch candidate", publishing
         )
         self.assertNotIn("`0.8.4`, verified candidate and tag-ready", publishing)
         self.assertIn("candidate run 49668036546", publishing)

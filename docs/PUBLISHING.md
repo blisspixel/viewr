@@ -158,7 +158,7 @@ Four version states must not be conflated:
    currently v0.8.4.
 2. **Workspace version:** the semantic version compiled into `viewr`, used in
    archive names, and recorded in `Cargo.toml` and `Cargo.lock`. It is currently
-   `0.8.5`, the macOS worker, decoder and Compare patch candidate.
+   `0.8.5`, verified candidate and tag-ready.
    The previous workspace version was `0.8.4`, the published security, reliability, accessibility, localization
    and quality patch.
 3. **Candidate identity:** the full commit SHA plus one non-publishing
@@ -355,8 +355,7 @@ exit evidence, never calendar forecasts or duration estimates.
 The v0.8.5 patch restores embedded JPEG previews through the installed macOS
 command. It includes decoder and worker hardening, dependency patches and
 Compare fixes. [Release notes](releases/v0.8.5.md) describe the affected
-formats and outstanding acceptance rows. Keep v0.8.4 public instructions
-until the v0.8.5 candidate passes verification.
+formats and outstanding acceptance rows. Public links advance to the immutable v0.8.5 targets in the tag-ready change.
 
 ## Pre-1.0 release procedure
 
@@ -1508,6 +1507,33 @@ fidelity, coherence, and release-candidate gates.
   profiled-display, update, and uninstall acceptance on representative hardware.
 - Close the integrated product-quality gate in [Roadmap](ROADMAP.md). Wide-gamut and HDR
   may remain later work if their unsupported state is explicit.
+
+### v0.8.5 candidate
+
+[Main CI](https://github.com/blisspixel/viewr/actions/runs/50177343581),
+[fuzz](https://github.com/blisspixel/viewr/actions/runs/50177343532) and
+[CodeQL](https://github.com/blisspixel/viewr/actions/runs/50177343582)
+passed on `afaecf36c008d27f5aeebff8f5e4c26e09670583`.
+The non-publishing [candidate run 50179375186](https://github.com/blisspixel/viewr/actions/runs/50179375186)
+built four archives and a synthetic fixture set. Local verification checked
+all four sidecars, internal manifests, controls guides, release notes and
+the complete fixture set. These digests identify the candidate archives
+and the fixture checksum manifest. The tag build includes final public docs.
+
+| Candidate | SHA-256 |
+| --- | --- |
+| aarch64-apple-darwin | `016b9ea56e7561adf0d377f8cf23f26ab48da8aac1ac44eb509b1e5f01a2ba68` |
+| x86_64-apple-darwin | `1ad6066e9e8ffcac5ad61ed77ff72f98c52693651cce60fdb86a0075b63ba0db` |
+| x86_64-pc-windows-msvc | `9a997dfeca5e659ef3af88264174fe79c332adb6d943df56876ba937f20561fb` |
+| x86_64-unknown-linux-gnu | `ac198d4399f522cff8f4ac698eedf0a36cd1f13ad6a10d28b2286b511d1e90e5` |
+| fixtures | `da30ff646d030092c4f1e31ce28933ee1a25925e330b51ffd4fb1d9ddb83e2a6` |
+
+The extracted Linux viewer reported 0.8.5, passed doctor and decoded the
+three Compare JPEGs. On an Apple M6 Mac mini with macOS 27.2.1 the portable
+installer used an isolated home and the verified ARM64 candidate archive.
+The installed command passed worker IPC and decoded synthetic DNG and ARW
+previews at 960 by 640. Uninstall passed. Headless checks leave the display,
+screen-reader, original M1 and minimum macOS rows open.
 
 ## Current limits
 

@@ -41,17 +41,17 @@ docked panels, appearance presets, collage, and Two-Up Compare, see
 
 ## Install
 
-v0.8.4 is the preview described here. Its portable archives are checksummed and
+v0.8.5 is the preview described here. Its portable archives are checksummed and
 attested, but they are not Authenticode-signed on Windows or notarized on macOS.
 Normal operating-system trust warnings may appear; do not disable platform
 security controls to launch viewr. The representative-hardware and
 assistive-technology matrices remain open and are recorded in the
-[v0.8.4 release notes](docs/releases/v0.8.4.md).
+[v0.8.5 release notes](docs/releases/v0.8.5.md).
 
 ### Windows 10 or 11, x64
 
 ```powershell
-irm https://github.com/blisspixel/viewr/releases/download/v0.8.4/install.ps1 | iex
+irm https://github.com/blisspixel/viewr/releases/download/v0.8.5/install.ps1 | iex
 ```
 
 Installs for the current user under `%LOCALAPPDATA%\Programs\viewr`, adds it to
@@ -61,16 +61,16 @@ background updater.
 ### macOS or Linux
 
 ```sh
-curl -fsSL https://github.com/blisspixel/viewr/releases/download/v0.8.4/install.sh | sh
+curl -fsSL https://github.com/blisspixel/viewr/releases/download/v0.8.5/install.sh | sh
 ```
 
 Installs under `~/.local` on Apple Silicon macOS, Intel macOS, and x86-64 glibc
 Linux (built on Ubuntu 24.04; measured GLIBC floor is 2.39, using desktop ID
 `io.github.blisspixel.viewr`).
 
-Both commands fetch the immutable v0.8.4 installer script, which verifies the
+Both commands fetch the immutable v0.8.5 installer script, which verifies the
 SHA-256 sidecar and internal per-file manifest before installing the newest
-stable release (pin with `VIEWR_VERSION=0.8.4` or `-Version 0.8.4`). For
+stable release (pin with `VIEWR_VERSION=0.8.5` or `-Version 0.8.5`). For
 review-first install, manual verification, `viewr update`, file associations,
 uninstall, Linux identity migration, or source builds, see
 [Installing viewr](docs/INSTALL.md).
@@ -123,9 +123,10 @@ running viewer on Linux, macOS, and Windows are in
 
 ## Project status and development
 
-v0.8.4 is the current security, reliability, accessibility, localization, and
-quality patch. The [unreleased changes](CHANGELOG.md#unreleased) include additional decoder
-hardening and Compare fixes. Publisher authentication is the next milestone. Open acceptance
+v0.8.5 is the tag-ready preview. Its installer links become available when
+publication finishes. This patch restores macOS RAW previews, tightens
+decoder limits and fixes Two-Up Compare focus and zoom.
+Publisher authentication is the next milestone. Open acceptance
 gaps (representative hardware, screen readers, original-M1 receipt, and native
 catalog review) stay in [Roadmap](docs/ROADMAP.md),
 [Product quality](docs/PRODUCT-QUALITY.md), and

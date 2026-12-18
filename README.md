@@ -123,8 +123,8 @@ running viewer on Linux, macOS, and Windows are in
 
 ## Project status and development
 
-v0.8.5 is the tag-ready preview. Its installer links become available when
-publication finishes. This patch restores macOS RAW previews, tightens
+v0.8.5 is the current preview. It restores embedded JPEG previews through
+the installed macOS command, tightens
 decoder limits and fixes Two-Up Compare focus and zoom.
 Publisher authentication is the next milestone. Open acceptance
 gaps (representative hardware, screen readers, original-M1 receipt, and native

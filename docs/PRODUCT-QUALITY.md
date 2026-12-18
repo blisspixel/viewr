@@ -1,13 +1,13 @@
 # Product quality
 
-**Status:** open, and still open after the v0.8.4 tag. This matrix is the
+**Status:** open, and still open after the v0.8.5 tag. This matrix is the
 executable contract for first-time, power-user, admin, failure-recovery, and
 visual-polish paths. It does not close v0.6.
 Representative Windows, macOS, and Linux hardware still have to pass the same rows
 using the checksummed archives and synthetic fixture artifact from one retained
 candidate workflow run.
 
-v0.6.0 through v0.8.4 were published before any of those rows were recorded. The
+v0.6.0 through v0.8.5 were published before any of those rows were recorded. The
 released archives therefore carry no representative-hardware evidence, the
 release notes state that limit, and this matrix is carried forward as open work
 that remains unverified for the v0.8.5 preview unless its candidate-bound
@@ -86,8 +86,10 @@ runs.
    workflows are green for that exact commit.
 2. Dispatch `Release artifacts` on `main` once. A branch dispatch repeats CI and
    fuzzing, builds all four target archives, verifies them, generates one
-   deterministic synthetic fixture artifact, and retains all five artifacts for
-   90 days, the public-repository maximum, without creating a GitHub release.
+   deterministic synthetic fixture artifact, and uploads all five artifacts
+   without publishing a release. Check each artifact's expiration before
+   scheduling manual runs. The repository capped the v0.8.5 candidate at
+   30 days despite the workflow requesting 90 days.
    The gate downloads the run again, so every record must pass it before the
    artifacts expire:
 
@@ -398,6 +400,6 @@ bytes change, the record no longer closes the gate.
 
 Do not claim representative-hardware acceptance while any required platform row
 is unrecorded. A known critical or high-severity product-quality defect still
-blocks publication. v0.6.0 through v0.8.3 were tagged without these records,
-and the v0.8.4 preview discloses the same gap. Automated gates do not substitute
+blocks publication. v0.6.0 through v0.8.4 were tagged without these records,
+and the v0.8.5 preview discloses the same gap. Automated gates do not substitute
 for the hardware records.

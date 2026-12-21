@@ -10469,7 +10469,7 @@ impl App {
     fn make_print_slot_texture(
         &self,
         image: &DecodedImage,
-        salt: &str,
+        texture_name: &str,
     ) -> Option<egui::TextureHandle> {
         let renderer = self.renderer.as_ref()?;
         let preview_pixels = if let Some(spec) =
@@ -10487,11 +10487,11 @@ impl App {
             [src.width as usize, src.height as usize],
             &src.rgba,
         );
-        Some(
-            renderer
-                .egui_ctx
-                .load_texture(salt, color_image, egui::TextureOptions::LINEAR),
-        )
+        Some(renderer.egui_ctx.load_texture(
+            texture_name,
+            color_image,
+            egui::TextureOptions::LINEAR,
+        ))
     }
 
     fn add_next_folder_print_slot(&mut self) {

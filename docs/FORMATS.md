@@ -171,13 +171,14 @@ is and exits, because there is no protocol frame on a terminal to answer.
 | HEIC / HEIF | `.heic`, `.heif` | This build can't open HEIC photos. | `--features heic` (+ system libheif) |
 | DNG preview | `.dng` | Largest decodable embedded baseline JPEG, labelled Preview with its pixel size. A larger frame that cannot be shown does not hide a smaller one. A DNG with no such preview uses the camera RAW sentence. Page navigation does not run. | Preview only. The sensor image is not decoded. A sensor IFD is not a page. |
 | ARW preview | `.arw` | Same reduced-resolution baseline JPEG rules as DNG. An ARW with no such preview uses the camera RAW sentence. Page navigation does not run. | Preview only. The sensor image is not decoded. An unreduced sensor IFD stays unread, including Sony compression 7 and compression 32767. |
-| Camera RAW | `.cr2`, `.nef`, `.rw2`, `.orf`, `.raf` | viewr does not open camera RAW files yet. Deferred from 1.0. | Feature `raw` reserved; no sensor decode, orientation, or color implementation ships in 1.0 |
+| Camera RAW previews | `.cr2`, `.cr3`, `.nef`, `.raf`, `.orf`, `.rw2` | Largest decodable embedded baseline `SOF0` JPEG (`TIFF`/SubIFD/`513`+`514`/`273`+`279`, Olympus `RO`/`RS` + `0x2020`, Panasonic `0x55` + `0x002E`, Fujifilm `RAF` header, Canon `CR3` BMFF `PRVW`/`THMB` + `CMT1`), labelled Preview with pixel size. Files without a valid preview return the camera RAW deferred notice. | Preview only (`viewr-protocol::raw_preview` + pure-Rust JPEG decoder). Sensor data and full RAW develop remain deferred from 1.0 in [#185](https://github.com/blisspixel/viewr/issues/185); `raw` feature reserved. |
 
 Those RAW names stay in a folder. Opening the folder selects the first photo
-viewr can show, and stays on the first file when every file is deferred. A DNG
-or ARW shows its embedded preview when one exists. When no photo is on screen,
-moving onto a RAW file that cannot be shown keeps the folder position and shows
-the same sentence in a compact notice. A photo already on screen stays visible.
+viewr can show, and stays on the first file when every file is deferred. A DNG,
+ARW, CR2, CR3, NEF, RAF, ORF, or RW2 file shows its embedded baseline preview
+when one exists. When no photo is on screen, moving onto a RAW file that cannot
+be shown keeps the folder position and shows the same sentence in a compact
+notice. A photo already on screen stays visible.
 
 Sony ARW uses that same preview. These public files were measured on
 2026-11-17 and are not in this tree. The extracted preview JPEGs decode at

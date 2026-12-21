@@ -21,7 +21,7 @@ fuzz_target!(|data: &[u8]| {
     let selector = u8::arbitrary(&mut unstructured).unwrap_or_default();
     let payload = unstructured.take_rest();
 
-    match selector % 9 {
+    match selector % 10 {
         0 => {
             let _ = read_decode_request(&mut Cursor::new(payload));
         }
@@ -39,6 +39,7 @@ fuzz_target!(|data: &[u8]| {
         5 => exercise_shape(payload),
         6 => round_trip_shape(payload),
         7 => round_trip_probe(),
+        8 => exercise_raw_previews(payload),
         _ => {
             let mut truncated = b"VWI2".to_vec();
             truncated.extend_from_slice(payload);
@@ -48,7 +49,9 @@ fuzz_target!(|data: &[u8]| {
 });
 
 fn round_trip_request(payload: &[u8]) {
-    const FORMATS: [&str; 4] = ["avif", "heic", "dng", "raf"];
+    const FORMATS: [&str; 10] = [
+        "avif", "heic", "dng", "arw", "cr2", "cr3", "nef", "raf", "orf", "rw2",
+    ];
     let format = FORMATS[payload.first().copied().unwrap_or_default() as usize % FORMATS.len()];
     let encoded = payload.get(1..).unwrap_or_default();
     let mut frame = Vec::new();
@@ -58,6 +61,21 @@ fn round_trip_request(payload: &[u8]) {
         .expect("writer emits one request");
     assert_eq!(decoded.format, format);
     assert_eq!(decoded.encoded, encoded);
+}
+
+fn exercise_raw_previews(payload: &[u8]) {
+    const RAW_FORMATS: [&str; 8] = ["dng", "arw", "cr2", "cr3", "nef", "raf", "orf", "rw2"];
+    let format =
+        RAW_FORMATS[payload.first().copied().unwrap_or_default() as usize % RAW_FORMATS.len()];
+    let data = payload.get(1..).unwrap_or_default();
+    for candidate in viewr_protocol::raw_preview::embedded_baseline_previews(format, data) {
+        let end = candidate
+            .offset
+            .checked_add(candidate.len)
+            .expect("candidate range must not overflow");
+        assert!(end <= data.len(), "candidate range out of bounds");
+        assert!(checked_rgba_len(candidate.width, candidate.height).is_ok());
+    }
 }
 
 fn round_trip_probe() {

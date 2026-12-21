@@ -5,6 +5,8 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+- Extend pure-Rust embedded baseline JPEG preview extraction in `viewr-decode` and `viewr-protocol` from DNG and Sony ARW to Canon CR2/CR3, Nikon NEF, Fujifilm RAF, Olympus ORF, and Panasonic RW2 (#404, Part of #185), preserving container EXIF orientation fallback without double rotation, sensor-data isolation, and `protocol_frames` fuzz coverage.
+
 ## 0.8.6 - 2026-12-21
 
 - Add `File > Print...` (`Ctrl/Cmd+P`) with actual-size physical print preview (#397):

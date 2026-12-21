@@ -78,10 +78,10 @@ migration, or building from source, see [Installing viewr](docs/INSTALL.md).
 ## Capabilities
 
 - **Formats:** JPEG, PNG, GIF, WebP, TIFF, SVG, JPEG XL, OpenEXR, and common
-  bitmaps, with bounded animation and multi-page/icon navigation. DNG and Sony
-  ARW files show their largest decodable embedded baseline JPEG as a labelled
-  preview; full camera RAW sensor decoding stays tracked in
-  [#185](https://github.com/blisspixel/viewr/issues/185). See
+  bitmaps, with bounded animation and multi-page/icon navigation. DNG, ARW,
+  CR2, CR3, NEF, RAF, ORF, and RW2 files show their largest decodable embedded
+  baseline JPEG as a labelled preview; full camera RAW sensor decoding stays
+  tracked in [#185](https://github.com/blisspixel/viewr/issues/185). See
   [Formats](docs/FORMATS.md).
 - **Culling and ratings:** Standard 0-to-5 XMP ratings written directly to
   supported JPEG files with fail-closed identity checks, minimum-star and

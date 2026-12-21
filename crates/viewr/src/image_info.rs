@@ -294,7 +294,12 @@ fn raw_extension_format_label(path: &Path) -> Option<&'static str> {
     match extension.as_str() {
         "dng" => Some("DNG"),
         "arw" => Some("ARW"),
-        "cr2" | "nef" | "rw2" | "orf" | "raf" => Some("Camera RAW"),
+        "cr2" => Some("CR2"),
+        "cr3" => Some("CR3"),
+        "nef" => Some("NEF"),
+        "rw2" => Some("RW2"),
+        "orf" => Some("ORF"),
+        "raf" => Some("RAF"),
         _ => None,
     }
 }
@@ -2442,7 +2447,12 @@ mod tests {
             ("image.heic", "HEIF"),
             ("image.dng", "DNG"),
             ("image.arw", "ARW"),
-            ("image.raf", "Camera RAW"),
+            ("image.cr2", "CR2"),
+            ("image.cr3", "CR3"),
+            ("image.nef", "NEF"),
+            ("image.rw2", "RW2"),
+            ("image.orf", "ORF"),
+            ("image.raf", "RAF"),
         ];
         for (path, expected) in extension_cases {
             assert_eq!(extension_format_label(Path::new(path)), Some(expected));
@@ -2883,7 +2893,16 @@ mod tests {
     fn detected_format_prefers_dng_and_arw_over_tiff_magic() {
         let workspace = crate::ephemeral::TempWorkspace::new("raw_format_label").unwrap();
         let tiff_header = b"II*\0\x08\0\0\0\0\0\0\0\0\0";
-        for (name, expected) in [("sample.dng", "DNG"), ("sample.arw", "ARW")] {
+        for (name, expected) in [
+            ("sample.dng", "DNG"),
+            ("sample.arw", "ARW"),
+            ("sample.cr2", "CR2"),
+            ("sample.cr3", "CR3"),
+            ("sample.nef", "NEF"),
+            ("sample.rw2", "RW2"),
+            ("sample.orf", "ORF"),
+            ("sample.raf", "RAF"),
+        ] {
             let path = workspace.path().join(name);
             std::fs::write(&path, tiff_header).unwrap();
             let source = crate::fs::ImageSource::open_regular(&path).unwrap();

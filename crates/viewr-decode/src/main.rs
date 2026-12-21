@@ -1,8 +1,9 @@
 //! Isolated decode worker for formats that stay out of the interface process.
 //!
-//! AVIF and HEIC use optional C libraries. A DNG or Sony ARW embedded baseline
-//! JPEG is read here with the pure-Rust JPEG decoder and returned as a preview.
-//! The sensor image is not decoded.
+//! AVIF and HEIC use optional C libraries. Embedded baseline JPEG previews
+//! inside DNG, ARW, CR2, CR3, NEF, RAF, ORF, and RW2 files are read here with
+//! the pure-Rust JPEG decoder and returned as previews. Sensor images are not
+//! decoded.
 //!
 //! Protocol (versioned framing over stdin and stdout):
 //! 1. Parent opens the selected file and writes a bounded encoded-image frame.
@@ -235,7 +236,9 @@ fn decode_input(format: &str, encoded: &[u8]) -> Result<DecodedOutput, String> {
     match format {
         "avif" => decode_avif(encoded),
         "heic" | "heif" => decode_heic(encoded),
-        "cr2" | "nef" | "arw" | "dng" | "rw2" | "orf" | "raf" => decode_raw(format, encoded),
+        "cr2" | "cr3" | "nef" | "arw" | "dng" | "rw2" | "orf" | "raf" => {
+            decode_raw(format, encoded)
+        }
         _ => Err("unsupported worker format".into()),
     }
 }
@@ -265,13 +268,11 @@ fn decode_heic(_encoded: &[u8]) -> Result<DecodedOutput, String> {
 
 /// Camera RAW sensor data stays deferred from 1.0.
 ///
-/// A DNG or Sony ARW may still return its largest embedded baseline JPEG.
-/// That result is a preview, not a RAW develop. See `docs/STACK.md` Decision 9
-/// and `docs/FORMATS.md`.
+/// Supported camera RAW containers may still return their largest embedded
+/// baseline JPEG. That result is a preview, not a RAW develop. See
+/// `docs/STACK.md` Decision 9 and `docs/FORMATS.md`.
 fn decode_raw(format: &str, encoded: &[u8]) -> Result<DecodedOutput, String> {
-    if matches!(format, "dng" | "arw")
-        && let Some(preview) = dng_preview::decode_embedded_preview(encoded)
-    {
+    if let Some(preview) = dng_preview::decode_embedded_preview_for_format(format, encoded) {
         return Ok(preview);
     }
     Err(viewr_protocol::FormatRefusal::Raw.message(raw_refusal_detail()))
@@ -378,7 +379,7 @@ mod tests {
                 Some(viewr_protocol::FormatRefusal::Heic)
             );
         }
-        for format in ["cr2", "nef", "arw", "dng", "rw2", "orf", "raf"] {
+        for format in ["cr2", "cr3", "nef", "arw", "dng", "rw2", "orf", "raf"] {
             let Err(message) = decode_input(format, b"not an image") else {
                 panic!("{format} refusal decoded bytes");
             };

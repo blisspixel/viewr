@@ -467,15 +467,24 @@ pub(crate) enum MissingSelectionNotice {
     /// The replacement is an ordinary photo.
     Showable,
     /// The replacement is deferred RAW that this build does not preview.
+    /// Replacement is unshowable without an embedded preview path.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "retained for any deferred camera format without embedded preview support"
+        )
+    )]
     Unshowable,
-    /// A DNG or ARW may contain an embedded preview. Wait for that decode.
+    /// A camera RAW file may contain an embedded preview. Wait for that decode.
     WaitForPreview,
 }
 
 /// Choose the notice for a missing-selection replacement.
 ///
-/// A DNG or ARW waits because the embedded preview is known only after decode.
-/// Saying that it cannot be shown, then displaying the preview, would be false.
+/// Embedded preview candidates wait because whether a preview exists is known
+/// only after decode. Saying that it cannot be shown, then displaying the
+/// preview, would be false.
 #[must_use]
 pub(crate) fn missing_selection_notice(path: &Path) -> MissingSelectionNotice {
     if !crate::fs::is_deferred_camera_raw(path) {
@@ -864,18 +873,22 @@ mod tests {
             missing_selection_notice(&PathBuf::from("keep.jpg")),
             MissingSelectionNotice::Showable
         );
-        assert_eq!(
-            missing_selection_notice(&PathBuf::from("frame.dng")),
-            MissingSelectionNotice::WaitForPreview
-        );
-        assert_eq!(
-            missing_selection_notice(&PathBuf::from("frame.ARW")),
-            MissingSelectionNotice::WaitForPreview
-        );
-        assert_eq!(
-            missing_selection_notice(&PathBuf::from("frame.NEF")),
-            MissingSelectionNotice::Unshowable
-        );
+        for raw in [
+            "frame.dng",
+            "frame.ARW",
+            "frame.cr2",
+            "frame.CR3",
+            "frame.NEF",
+            "frame.raf",
+            "frame.orf",
+            "frame.rw2",
+        ] {
+            assert_eq!(
+                missing_selection_notice(&PathBuf::from(raw)),
+                MissingSelectionNotice::WaitForPreview,
+                "{raw}"
+            );
+        }
         assert_eq!(
             missing_selection_notice_text(MissingSelectionNotice::WaitForPreview),
             None

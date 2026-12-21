@@ -4,6 +4,8 @@
 //! a filesystem path. The main process opens user-selected files and the worker
 //! therefore needs no dynamic filesystem grant.
 
+pub mod raw_preview;
+
 use std::io::{self, Read, Write};
 
 const REQUEST_FRAME_MAGIC: [u8; 4] = *b"VWI2";

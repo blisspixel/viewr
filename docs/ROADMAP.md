@@ -19,11 +19,11 @@ Two rules hold across every phase:
 | Item | State |
 | --- | --- |
 | Published install target | Immutable [v0.8.5](https://github.com/blisspixel/viewr/releases/tag/v0.8.5), the macOS worker, decoder and Compare patch |
-| Workspace version | `0.8.5`, the published preview |
-| Source after that tag | The publication record adds verification results. The binaries match the tag. |
+| Workspace version | `0.8.6`, the Print preview, composition guides, resize, and Save As format pills candidate |
+| Source after that tag | The candidate adds actual-size File > Print... preview and `/ICCBased` PDF export (#397), Composition Guide overlays, linear-light Image Resize, Save As format pills, and PDF destination hardening. |
 | Active milestone | **v0.9.0** publisher authentication (Windows Authenticode, macOS Developer ID signing and notarization, verified Linux package) plus remaining representative-hardware and assistive-technology acceptance rows |
 | Next version update | Advance to v0.9.0 only in a reviewed release-preparation change after signing credentials and acceptance gates are ready |
-| Next tag allowed | **v0.9.0** after publisher authentication and remaining acceptance gates close. Narrow patches for shipped defects follow the same verification process. |
+| Next tag allowed | **v0.8.6** after exact candidate verification and the tag-ready checks |
 | Later tags | Blocked until every earlier minor gate is closed |
 
 Phases 0 through 5 and Phase 7 are complete for their local repository scope.
@@ -161,6 +161,9 @@ v0.8.4  Security, a11y, l10n, QoL patch   [released, acceptance rows open]
    |
    v
 v0.8.5  macOS worker, decoder and Compare patch [released, acceptance rows open]
+   |
+   v
+v0.8.6  Print preview, guides, resize, Save As [candidate]
    |
    v
 v0.9.0  Publisher-authenticated RC        [next minor]

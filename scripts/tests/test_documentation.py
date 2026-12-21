@@ -310,6 +310,13 @@ class DocumentationTests(unittest.TestCase):
                 "notarized",
                 "Representative-hardware",
             ),
+            "docs/releases/v0.8.6.md": (
+                "File > Print",
+                "GitHub build-provenance attestations",
+                "not Authenticode-signed",
+                "notarized",
+                "Representative-hardware",
+            ),
             "docs/releases/v0.8.5.md": (
                 "installed macOS command",
                 "GitHub build-provenance attestations",
@@ -438,14 +445,15 @@ class DocumentationTests(unittest.TestCase):
             "Security, a11y, l10n, QoL patch   [released, acceptance rows open]",
             roadmap,
         )
-        self.assertIn(
-            "`0.8.4`, the published security, reliability, accessibility, localization",
-            publishing,
-        )
         self.assertNotIn("`0.8.5`, verified candidate and tag-ready", publishing)
         self.assertIn(
             "`0.8.5`, the published macOS worker, decoder and Compare patch", publishing
         )
+        self.assertIn(
+            "`0.8.6`, the Print preview, composition guides, resize, and Save As format pills candidate",
+            publishing,
+        )
+        self.assertNotIn("`0.8.6`, verified candidate and tag-ready", publishing)
         self.assertIn("Tag release run 50187734094", publishing)
         self.assertIn(
             "61953e7d3baa299b501116f2d2801eb73602dc56463fe925a7a590b4077b6c1e",

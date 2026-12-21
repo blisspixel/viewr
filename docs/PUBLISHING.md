@@ -162,9 +162,8 @@ Four version states must not be conflated:
    currently v0.8.5.
 2. **Workspace version:** the semantic version compiled into `viewr`, used in
    archive names, and recorded in `Cargo.toml` and `Cargo.lock`. It is currently
-   `0.8.5`, the published macOS worker, decoder and Compare patch.
-   The previous workspace version was `0.8.4`, the published security, reliability, accessibility, localization
-   and quality patch.
+   `0.8.6`, the Print preview, composition guides, resize, and Save As format pills candidate.
+   The previous workspace version was `0.8.5`, the published macOS worker, decoder and Compare patch.
 3. **Candidate identity:** the full commit SHA plus one non-publishing
    `Release artifacts` workflow run. A candidate is not a public release, even
    when its workspace version matches the public version. Never identify it by
@@ -361,6 +360,12 @@ command. It includes decoder and worker hardening, dependency patches and
 Compare fixes. [Release notes](releases/v0.8.5.md) describe the affected
 formats and outstanding acceptance rows. Public links advance to the immutable v0.8.5 targets in the tag-ready change.
 
+The v0.8.6 update adds actual-size File > Print... preview and deterministic
+`/ICCBased` sRGB PDF export (#397), Composition Guide overlays, linear-light
+Image Resize, Save As format pills, and PDF destination hardening.
+[Release notes](releases/v0.8.6.md) describe the changes and open verification
+receipts. Keep v0.8.5 public instructions until the v0.8.6 candidate passes verification.
+
 ## Pre-1.0 release procedure
 
 This is the procedure used for `v0.1.0` and repeated for each later tag. The
@@ -378,7 +383,7 @@ production environment.
    validator when the required platform records are available:
 
    ```text
-   python -B scripts/product_quality_evidence.py gate docs/release-evidence/product-quality/v0.8.5
+   python -B scripts/product_quality_evidence.py gate docs/release-evidence/product-quality/v0.8.6
    ```
 
 2. On a feature branch, make the single version transition described in

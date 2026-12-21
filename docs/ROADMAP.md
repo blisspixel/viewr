@@ -19,11 +19,11 @@ Two rules hold across every phase:
 | Item | State |
 | --- | --- |
 | Published install target | Immutable [v0.8.5](https://github.com/blisspixel/viewr/releases/tag/v0.8.5), the macOS worker, decoder and Compare patch |
-| Workspace version | `0.8.6`, the Print preview, composition guides, resize, and Save As format pills candidate |
+| Workspace version | `0.8.6`, verified candidate and tag-ready |
 | Source after that tag | The candidate adds actual-size File > Print... preview and `/ICCBased` PDF export (#397), Composition Guide overlays, linear-light Image Resize, Save As format pills, and PDF destination hardening. |
 | Active milestone | **v0.9.0** publisher authentication (Windows Authenticode, macOS Developer ID signing and notarization, verified Linux package) plus remaining representative-hardware and assistive-technology acceptance rows |
 | Next version update | Advance to v0.9.0 only in a reviewed release-preparation change after signing credentials and acceptance gates are ready |
-| Next tag allowed | **v0.8.6** after exact candidate verification and the tag-ready checks |
+| Next tag allowed | **v0.8.6** after CI and fuzz on the exact tag commit |
 | Later tags | Blocked until every earlier minor gate is closed |
 
 Phases 0 through 5 and Phase 7 are complete for their local repository scope.
@@ -163,7 +163,7 @@ v0.8.4  Security, a11y, l10n, QoL patch   [released, acceptance rows open]
 v0.8.5  macOS worker, decoder and Compare patch [released, acceptance rows open]
    |
    v
-v0.8.6  Print preview, guides, resize, Save As [candidate]
+v0.8.6  Print preview, guides, resize, Save As [tag-ready]
    |
    v
 v0.9.0  Publisher-authenticated RC        [next minor]
@@ -352,6 +352,7 @@ history.
 | Security, reliability, accessibility, and QoL patch released | `0.8.3` | Candidate commit `275287684cd3097081eab10567251ad0ca62789d`, [candidate run 49557180436](https://github.com/blisspixel/viewr/actions/runs/49557180436), and tag commit `29b1d000230758270378937215654b7377f147ac` | [Release run 49567726072](https://github.com/blisspixel/viewr/actions/runs/49567726072) passed and published twelve immutable assets. Local `verify-published` and extracted Windows `viewr doctor` passed; Linux GLIBC floor is 2.39. Hardware, screen-reader, macOS bundle, Windows/macOS interactive association, original-M1, and native catalog rows remain open |
 | Security, reliability, accessibility, and QoL patch released | `0.8.4` | Candidate commit `26ad2a27141456e2cce413ef042dde92e0fe5422`, [candidate run 49668036546](https://github.com/blisspixel/viewr/actions/runs/49668036546), and tag commit `c255e4e72b60af651a8e27fde540ae367e083273` | [Release run 49680933426](https://github.com/blisspixel/viewr/actions/runs/49680933426) passed and published twelve immutable assets. Local `verify-published` and extracted Windows `viewr doctor` passed; Linux GLIBC floor is 2.39. Hardware, screen-reader, macOS bundle, Windows/macOS interactive association, original-M1, and native catalog rows remain open |
 | macOS worker, decoder and Compare patch | `0.8.5` | Candidate commit `afaecf36c008d27f5aeebff8f5e4c26e09670583`, [candidate run 50179375186](https://github.com/blisspixel/viewr/actions/runs/50179375186) | All four archives and synthetic fixtures verified. Headless M6 worker and preview checks passed. [Release run 50187734094](https://github.com/blisspixel/viewr/actions/runs/50187734094) published 12 verified assets from the signed tag on commit `7a835d09423985a51c58d9b830756ab626f5738d`. Hardware and screen-reader acceptance remain open. |
+| Print preview, guides, resize, and Save As | `0.8.6` | Candidate commit `97586e782a117e1af41adfc69a816f57367d949a`, [candidate run 50902280328](https://github.com/blisspixel/viewr/actions/runs/50902280328) | All four archives and synthetic fixtures verified. Extracted Windows candidate reported `viewr 0.8.6` and passed `viewr doctor`. Tag-ready, publication pending. |
 
 The semantic version is not changed on every development commit. Before a
 milestone evidence cycle starts, it is advanced once to the intended tag so the

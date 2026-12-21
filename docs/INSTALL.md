@@ -1,23 +1,26 @@
 # Installing viewr
 
-viewr is pre-1.0. v0.8.5 is the preview described here, a macOS worker, decoder
-and Compare patch over v0.8.4. Its portable
+viewr is pre-1.0. v0.8.6 is the preview described here, adding actual-size
+File > Print... preview and deterministic `/ICCBased` sRGB PDF export,
+Composition Guide overlays, linear-light Image Resize, and Save As format
+extension pills over v0.8.5. Its portable
 archives are checksummed, manifest-verified, and attested, but the Windows
 artifacts are not Authenticode-signed and the macOS artifacts are not
 Developer ID-signed or notarized. Normal operating-system trust warnings
 may appear. Installation is per user and never requires elevation. The
 representative-hardware product-quality matrix was not completed for this
-tag; the [v0.8.5 notes](releases/v0.8.5.md) record that gap exactly.
+tag; the [v0.8.6 notes](releases/v0.8.6.md) record that gap and the open
+print receipts.
 
 ## One-command install and update
 
 ### Windows 10 or 11, x64
 
 ```powershell
-irm https://github.com/blisspixel/viewr/releases/download/v0.8.5/install.ps1 | iex
+irm https://github.com/blisspixel/viewr/releases/download/v0.8.6/install.ps1 | iex
 ```
 
-The URL is the immutable v0.8.5 installer script, not a moving branch. The
+The URL is the immutable v0.8.6 installer script, not a moving branch. The
 script installs the newest stable release unless `-Version` is set.
 
 The installer:
@@ -38,9 +41,9 @@ page. The viewer does not check in the background.
 To install a specific version from a reviewed local copy of the script:
 
 ```powershell
-irm https://github.com/blisspixel/viewr/releases/download/v0.8.5/install.ps1 `
+irm https://github.com/blisspixel/viewr/releases/download/v0.8.6/install.ps1 `
   -OutFile $env:TEMP\viewr-install.ps1
-& $env:TEMP\viewr-install.ps1 -Version 0.8.5
+& $env:TEMP\viewr-install.ps1 -Version 0.8.6
 ```
 
 `-NoPath` skips the user PATH change, and `-NoShortcut` skips the Start menu
@@ -50,10 +53,10 @@ shortcut. `-InstallDir` is accepted only inside the current user's
 ### macOS and Linux
 
 ```sh
-curl -fsSL https://github.com/blisspixel/viewr/releases/download/v0.8.5/install.sh | sh
+curl -fsSL https://github.com/blisspixel/viewr/releases/download/v0.8.6/install.sh | sh
 ```
 
-The URL is the immutable v0.8.5 installer script, not a moving branch. The
+The URL is the immutable v0.8.6 installer script, not a moving branch. The
 script installs the newest stable release unless `VIEWR_VERSION` is set.
 
 The shell installer:
@@ -83,7 +86,7 @@ for now.
 To pin a release or override the user-local locations:
 
 ```sh
-VIEWR_VERSION=0.8.5 \
+VIEWR_VERSION=0.8.6 \
 VIEWR_INSTALL_ROOT="$HOME/.local/share/viewr" \
 VIEWR_BIN_DIR="$HOME/.local/bin" \
 sh install.sh
@@ -95,13 +98,13 @@ configuration. The installer reports this without editing profile files.
 ## Review before running
 
 Pipe-to-shell commands are convenient but execute installer code. The commands
-above download the immutable `v0.8.5` installer script rather than a moving
+above download the immutable `v0.8.6` installer script rather than a moving
 branch. The script installs the newest stable release unless `VIEWR_VERSION`
 or `-Version` selects one.
 To review it first:
 
 ```sh
-curl -fsSLO https://github.com/blisspixel/viewr/releases/download/v0.8.5/install.sh
+curl -fsSLO https://github.com/blisspixel/viewr/releases/download/v0.8.6/install.sh
 less install.sh
 sh install.sh
 ```
@@ -140,7 +143,7 @@ Extract the archive and keep `bin/viewr` and `bin/viewr-decode` side by side. Th
 archive also contains the project license, notice, third-party license inventory,
 security policy, canonical documentation, and a per-file release manifest.
 
-GitHub checksums and attestations improve integrity and provenance. The v0.8.5
+GitHub checksums and attestations improve integrity and provenance. The v0.8.6
 portable archives are not Authenticode-signed or Apple-notarized, so
 operating-system trust dialogs may still apply. Do not disable platform security
 controls to force a launch.
@@ -156,8 +159,8 @@ cd viewr
 cargo build --release --workspace --locked
 ```
 
-The v0.8.5 tag is the published preview. See the [changelog](../CHANGELOG.md)
-for any subsequent changes on main.
+The v0.8.6 tag is the tag-ready preview. The installer links above become
+available after publication.
 
 The binaries are written to `target/release`. Keep the main executable and worker
 from the same build together. On Linux, the build also needs the normal Wayland/X11
@@ -298,7 +301,7 @@ not running. viewr uses the X server named by `DISPLAY` in that case rather than
 failing, and says so in the doctor report.
 
 The published v0.7.4 installer registers `com.github.blisspixel.viewr.desktop`.
-The v0.8.5 archive uses `io.github.blisspixel.viewr.desktop`. Neither
+The v0.8.6 archive uses `io.github.blisspixel.viewr.desktop`. Neither
 installation changes a default. File > Default
 Image Viewer offers commands matching its build. For current source builds,
 opt in explicitly:
@@ -391,18 +394,18 @@ be selected as a Finder default.
 Close viewr and change any file-type defaults first. Uninstalling viewr never
 changes file associations or deletes photos.
 
-The v0.8.5 installer removes an installer-owned directory, the command or PATH
+The v0.8.6 installer removes an installer-owned directory, the command or PATH
 entry that points at it, and the Linux launcher and icon or the Windows Start
 menu shortcut that opens it. A directory with any other file stays in place.
 Review the fixed-version script, then run:
 
 ```sh
-curl -fsSLO https://github.com/blisspixel/viewr/releases/download/v0.8.5/install.sh
+curl -fsSLO https://github.com/blisspixel/viewr/releases/download/v0.8.6/install.sh
 sh install.sh uninstall
 ```
 
 ```powershell
-irm https://github.com/blisspixel/viewr/releases/download/v0.8.5/install.ps1 `
+irm https://github.com/blisspixel/viewr/releases/download/v0.8.6/install.ps1 `
   -OutFile $env:TEMP\viewr-install.ps1
 & $env:TEMP\viewr-install.ps1 -Uninstall
 ```

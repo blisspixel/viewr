@@ -4,7 +4,7 @@ Start with the document that matches the task.
 
 ## Using viewr
 
-- [Install and update](INSTALL.md): source builds, immutable v0.8.5
+- [Install and update](INSTALL.md): source builds, immutable v0.8.6
   installer scripts, manual downloads, default-app setup, platform
   integration, and uninstall.
 - [Controls](CONTROLS.md): the full keyboard, mouse, and menu shortcut table.
@@ -20,7 +20,7 @@ Start with the document that matches the task.
 - [Product quality](PRODUCT-QUALITY.md): first-time, power-user, admin,
   failure-recovery, and visual-polish matrix plus the candidate-artifact and
   evidence-validation contract for v0.6. Representative hardware evidence is
-  still open; the v0.8.5 preview discloses this evidence gap.
+  still open; the v0.8.6 preview discloses this evidence gap.
 - [Performance](PERFORMANCE.md): measured budgets and current evidence.
 
 ## Understanding and contributing
@@ -39,7 +39,7 @@ Start with the document that matches the task.
 - [Roadmap](ROADMAP.md): the current release dashboard, version update points,
   ordered next steps, completed phases, and explicit non-goals.
 - [v0.8.6 release notes](releases/v0.8.6.md) cover the actual-size Print preview,
-  Composition Guides, linear-light Resize, and Save As format pill candidate.
+  Composition Guides, linear-light Resize, and Save As format pill patch prepared for tagging.
 - [v0.8.5 release notes](releases/v0.8.5.md) cover the macOS worker, decoder and Compare patch now available in the published archives.
 - [v0.8.4 release notes](releases/v0.8.4.md): published security, reliability,
   accessibility, localization, and quality patch notes and explicit preview limits.

@@ -5,6 +5,8 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+## 0.8.6 - 2026-12-21
+
 - Add `File > Print...` (`Ctrl/Cmd+P`) with actual-size physical print preview (#397):
   - Support `Fit`, `Fill-crop` (draggable focal offset inside the print box), and `Exact size` modes in inches or millimeters without shrinking images silently.
   - Keep `4 x 6 in` and `10 x 15 cm` distinct alongside `Letter`, `A4`, and validated `Custom` paper stocks in Portrait and Landscape orientations.

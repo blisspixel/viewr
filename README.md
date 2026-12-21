@@ -20,23 +20,24 @@ tool to check the official release page.
 docked panels, appearance presets, collage, and Two-Up Compare, see
 [Design](docs/DESIGN.md).*
 
-## Why viewr
+## Highlights
 
-- **Fast and responsive.** Decoding starts while the window initializes,
+- **Instant navigation.** Decoding starts while the window initializes,
   neighboring photos prefetch inside fixed memory limits, and startup,
   navigation, idle-redraw, and memory budgets run in CI. See
   [Performance](docs/PERFORMANCE.md).
-- **Private by construction.** Photos, paths, metadata, ratings, and
-  diagnostics stay local. Normal runs write no log files. Optional C-backed
-  decoders run in a bounded, network-denied helper. See
-  [Privacy](docs/PRIVACY.md) and [Security Policy](SECURITY.md).
-- **Focused tools, zero bloat.** Browse folders Latest First or by natural
-  name, view up to 12 complete photos in a transient collage, rate JPEGs in
-  standard XMP, apply light edits, inspect transparency and Source Privacy, and
-  hand off deeper edits through native Open With.
-- **Cross-platform and accessible.** One Rust codebase across Windows, macOS,
+- **Private by design.** Photos, paths, metadata, ratings, and diagnostics stay
+  local. Normal runs write no log files. Optional C-backed decoders run in a
+  bounded, network-denied helper. See [Privacy](docs/PRIVACY.md) and
+  [Security Policy](SECURITY.md).
+- **Focused workflow, zero bloat.** Browse folders Latest First or by natural
+  name, compare two photos side by side at linked zoom, view up to 12 complete
+  photos in a transient collage, rate JPEGs in standard XMP, apply light edits,
+  inspect transparency and Source Privacy, and hand off deeper edits through
+  native Open With.
+- **Native, accessible, multilingual.** One Rust codebase across Windows, macOS,
   and Linux with native dialogs, keyboard-first controls, AccessKit semantics,
-  four chrome appearances (System, Light, Dark, Console), and offline English,
+  four chrome appearances (System, Light, Dark, Console), and bundled English,
   Spanish, French, and German catalogs.
 
 ## Install
@@ -48,15 +49,15 @@ security controls to launch viewr. The representative-hardware and
 assistive-technology matrices remain open and are recorded in the
 [v0.8.5 release notes](docs/releases/v0.8.5.md).
 
-### Windows 10 or 11, x64
+### Windows 10 or 11 (x64)
 
 ```powershell
 irm https://github.com/blisspixel/viewr/releases/download/v0.8.5/install.ps1 | iex
 ```
 
-Installs for the current user under `%LOCALAPPDATA%\Programs\viewr`, adds it to
-the user PATH, and creates a Start menu shortcut without elevation or a
-background updater.
+Installs per-user under `%LOCALAPPDATA%\Programs\viewr`, adds it to your user
+`PATH`, and creates a Start menu shortcut without elevation or background
+services.
 
 ### macOS or Linux
 
@@ -68,12 +69,11 @@ Installs under `~/.local` on Apple Silicon macOS, Intel macOS, and x86-64 glibc
 Linux (built on Ubuntu 24.04; measured GLIBC floor is 2.39, using desktop ID
 `io.github.blisspixel.viewr`).
 
-Both commands fetch the immutable v0.8.5 installer script, which verifies the
-SHA-256 sidecar and internal per-file manifest before installing the newest
-stable release (pin with `VIEWR_VERSION=0.8.5` or `-Version 0.8.5`). For
-review-first install, manual verification, `viewr update`, file associations,
-uninstall, Linux identity migration, or source builds, see
-[Installing viewr](docs/INSTALL.md).
+Both scripts fetch the immutable v0.8.5 installer, verify its SHA-256 sidecar
+and internal per-file manifest, and install the newest stable release (pin with
+`VIEWR_VERSION=0.8.5` or `-Version 0.8.5`). For review-first install, manual
+verification, `viewr update`, file associations, uninstall, Linux identity
+migration, or building from source, see [Installing viewr](docs/INSTALL.md).
 
 ## Capabilities
 
@@ -111,30 +111,40 @@ uninstall, Linux identity migration, or source builds, see
 | Save As | `Ctrl/Cmd+Shift+S`, or File > Save Path |
 | Keyboard shortcuts | `?` or `F1`, or Help > Keyboard Shortcuts |
 
-The full table, including ratings, Trash, collage, and Two-Up Compare, is in
-[Controls](docs/CONTROLS.md). Behavior is in [Design](docs/DESIGN.md).
+The complete table (including ratings, Trash, collage, and Two-Up Compare) is in
+[Controls](docs/CONTROLS.md). Interaction behavior is specified in
+[Design](docs/DESIGN.md).
 
 ## Verify privacy yourself
 
 Normal browsing opens no Internet sockets. Installer scripts and an explicit
-`viewr update` contact GitHub only when you run them. Steps for checking a
-running viewer on Linux, macOS, and Windows are in
+`viewr update` contact GitHub only when you run them. Steps to inspect live
+sockets and network activity on Linux, macOS, and Windows are in
 [Privacy](docs/PRIVACY.md#check-a-running-viewer).
 
-## Project status and development
+## Documentation
 
-v0.8.5 is the current preview. It restores embedded JPEG previews through
-the installed macOS command, tightens
-decoder limits and fixes Two-Up Compare focus and zoom.
-Publisher authentication is the next milestone. Open acceptance
-gaps (representative hardware, screen readers, original-M1 receipt, and native
-catalog review) stay in [Roadmap](docs/ROADMAP.md),
+| Topic | Guide |
+| --- | --- |
+| Installation, updates, source builds | [Installing viewr](docs/INSTALL.md) |
+| Keyboard, mouse, and menu controls | [Controls](docs/CONTROLS.md) |
+| Formats, limits, embedded previews | [Formats](docs/FORMATS.md) |
+| XMP ratings, filters, Trash, Undo | [Ratings](docs/RATINGS.md) & [Design](docs/DESIGN.md) |
+| Privacy boundary & verification | [Privacy](docs/PRIVACY.md) |
+| Accessibility & localization | [Accessibility](docs/ACCESSIBILITY.md) & [Localization](docs/LOCALIZATION.md) |
+| Architecture, stack, and standards | [Architecture](docs/ARCHITECTURE.md), [Stack](docs/STACK.md), [Engineering Standards](docs/STANDARDS.md) |
+| Local checks & CI proof | [Verification](docs/VERIFY.md) & [Documentation Index](docs/README.md) |
+
+## Project status
+
+v0.8.5 is the current preview. It restores embedded JPEG previews through the
+installed macOS command, tightens decoder limits and fixes Two-Up Compare focus
+and zoom. Publisher authentication is the next milestone. Open acceptance gaps
+(representative hardware, screen readers, original-M1 receipt, and native catalog
+review) live in [Roadmap](docs/ROADMAP.md),
 [Product quality](docs/PRODUCT-QUALITY.md), and
-[Publishing](docs/PUBLISHING.md).
-
-The local verification gate is in [Verification](docs/VERIFY.md). Also read
-[Contributing](CONTRIBUTING.md), [Architecture](docs/ARCHITECTURE.md), the
-[documentation index](docs/README.md), and [CHANGELOG.md](CHANGELOG.md).
+[Publishing](docs/PUBLISHING.md). See [Contributing](CONTRIBUTING.md) and
+[CHANGELOG.md](CHANGELOG.md) for source builds and history.
 
 ## License
 

@@ -32,10 +32,12 @@ disappears. This spec is the converged result of two rounds of design critique
   not invent a failure diagnosis. Native choosers are parented to the viewer.
 - File > Save Path types a destination while an image is open. The field starts
   with a JPEG name beside the open file, the same name the native chooser
-  suggests. Enter saves through the existing destination checks, including
-  overwrite confirmation. A chooser that returns no path shows a neutral note
-  and points to Save Path without writing a file. The typed destination stays
-  in memory for this session and is never persisted.
+  suggests, and offers quick format extension pills (`JPEG`, `PNG`, `WebP`,
+  `BMP`, `TIFF`, and `QOI`) matching the native chooser's format filters. Enter
+  saves through the existing destination checks, including overwrite
+  confirmation. A chooser that returns no path shows a neutral note and points
+  to Save Path without writing a file. The typed destination stays in memory for
+  this session and is never persisted.
 
 - The image is scaled to fit the window (aspect preserved) and centered. The
   letterbox area is the solid theme background. Windowed Fit fills the available
@@ -177,11 +179,15 @@ disappears. This spec is the converged result of two rounds of design critique
   card's measured geometry is stable across unchanged frames, so no resting
   content drifts vertically.
 - Crop mode: GPU dims outside the live UV rect to 45 percent brightness. egui draws
-  a precise border, rule-of-thirds guides, eight visible pointer handles, exact
-  output dimensions, a compact aspect popover, and Apply/Cancel. The popover
-  groups Free, Original, 1:1, landscape and portrait photo/video ratios, plus
-  numeric custom width and height. A swap control reverses the active ratio.
-  Esc cancels; Enter applies.
+  a precise border, selectable composition guide overlays (`Off`, `Rule of
+  Thirds`, `Golden Ratio`, `Golden Spiral`, `Golden Triangles`, `Diagonals`,
+  and `Center Crosshair`), eight visible pointer handles, exact output
+  dimensions, a compact aspect popover, a guide selector with orientation flip,
+  and Apply/Cancel. The popover groups Free, Original, 1:1, landscape and
+  portrait photo/video ratios, plus numeric custom width and height. A swap
+  control reverses the active ratio. Esc cancels; Enter applies. `K` cycles
+  guides and `Shift+K` flips orientation across both Crop mode and normal image
+  view (selected via View > Composition Guide; `O` remains Open file).
 - Zoom is focal-point anchored (pixel under cursor stays put). Trackpad pinch
   gestures, trackpad pixel deltas, and wheel detents are all supported.
 - Image view defaults to the hand tool: the resting cursor is Grab and left-drag
@@ -649,6 +655,51 @@ patch approach described by
 the fallback follows the structure-propagation direction of exemplar and fast
 marching inpainting rather than adding a model runtime. Full global PatchMatch,
 generative fill, and an unbounded Poisson solve are outside this focused tool.
+
+### Resize
+
+- Enter with `Ctrl/Cmd+Shift+R`, or Edit > Resize while viewing an image outside
+  Compare, Collage, or active edits. The modal accepts target width and height
+  up to 16,384 pixels per edge and 64 megapixels total, supports an aspect lock
+  toggle, provides 25%, 50%, 100%, and 200% scale presets, and offers `Lanczos3`,
+  `Catmull-Rom`, `Triangle`, and `Nearest` resampling filters.
+- Resampling runs off the UI thread through a bounded sliding-window separable
+  resampler with fallible `try_reserve_exact` allocations and cooperative
+  cancellation when the dialog closes. Semitransparent sources premultiply
+  straight alpha cleanly around non-nearest filters without duplicating the
+  source buffer.
+- Applying Resize presents the resized frame in memory, clears pending
+  transforms and source animation/page sequences, marks the image edited in
+  memory, and never modifies the source file on disk (`Save As` persists a copy).
+
+### Print and actual-size preview
+
+- Enter with `Ctrl/Cmd+P` or File > Print. The modal renders an actual-size
+  physical sheet preview calibrated to paper and printable-margin bounds. Paper
+  presets keep `4 x 6 in` (`288 x 432 pt`) distinct from `10 x 15 cm`
+  (`283.465 x 425.197 pt`), alongside `Letter`, `A4`, and validated `Custom`
+  paper in inches or millimeters (`<= 14,400 pt` per edge), with Portrait and
+  Landscape orientations.
+- Sizing offers `Fit`, `Fill-crop` (draggable focal offset within the slot), and
+  `Exact size` (independent width/height with aspect lock, refusing dimensions
+  that exceed the printable area instead of shrinking silently).
+- Multi-photo sheet mode arranges up to 12 tiles from the current photo or
+  next folder photos (skipping deferred camera RAW files) at exact requested
+  tile size with configurable gap and optional trim marks. When trim marks cause
+  a layout to exceed margins while the tiles alone fit, viewr asks explicitly to
+  omit trim marks instead of scaling the photos down.
+- Export PDF writes a pure-Rust single-page PDF 1.4 document with exact
+  `/MediaBox` and image `/XObject` (`FlateDecode` RGB24 over white paper)
+  coordinates, zero paths/timestamps/usernames/metadata, sequential per-tile
+  compression, and no-follow atomic replacement (`write_print_pdf_from_slots`).
+- On Windows, clicking Print opens the native `PrintDlgExW` dialog, preserves
+  printer/device selection (`DEVNAMES` and `DEVMODEW`) across Apply and
+  reconfirmation loops unless paper stock or orientation changes in viewr,
+  runs strict post-dialog `recheck_printer_settings` (blocking unknown or
+  non-100% scaling, N-up, borderless auto-expand, and clipping margins with zero
+  spooled jobs), and streams one GDI DIB tile at a time via `StretchDIBits`.
+  Non-Windows hosts show an explicit PDF-export-ready notice with zero spooler
+  calls until macOS and Linux print backends are implemented and verified.
 
 ### Default image viewer
 

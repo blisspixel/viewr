@@ -129,6 +129,10 @@ pub(crate) const ABOUT_SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 action: "Save As",
             },
             ShortcutSpec {
+                keys: "{primary}+P",
+                action: "Print",
+            },
+            ShortcutSpec {
                 keys: "{primary}+Q",
                 action: "Exit",
             },
@@ -210,6 +214,10 @@ pub(crate) const ABOUT_SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 keys: "T G I",
                 action: "Panels",
             },
+            ShortcutSpec {
+                keys: "K / Shift+K",
+                action: "Cycle / flip composition guide",
+            },
         ],
     },
     ShortcutGroup {
@@ -226,6 +234,10 @@ pub(crate) const ABOUT_SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             ShortcutSpec {
                 keys: "C / J",
                 action: "Crop / Spot Heal",
+            },
+            ShortcutSpec {
+                keys: "{primary}+Shift+R",
+                action: "Resize image",
             },
             ShortcutSpec {
                 keys: "Arrows / Shift+Arrows",

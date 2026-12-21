@@ -229,6 +229,16 @@ Shipped:
   playlist mutation. A pending observation cannot act unless the presented
   file is still the path that thread was started against. Open With
   availability is a native chooser on every shipping host.
+- **`guides`**: pure geometry calculation for composition overlays (`RuleOfThirds`,
+  `GoldenRatio`, 9-stage continuous `GoldenSpiral`, orthogonal-altitude
+  `GoldenTriangles`, `Diagonals`, and `CenterCrosshair`) across four
+  orientations inside arbitrary view or crop rects.
+- **`print_layout`** and **`print_pdf`**: pure-Rust physical paper geometry
+  (`4x6 in` vs `10x15 cm`, `Letter`, `A4`, `Custom`), multi-photo no-shrink
+  sheet packing, post-dialog `recheck_printer_settings` policy, linear-light
+  white-backed RGB tile rendering, BGR24 DIB packing, streaming single-page
+  PDF 1.4 assembly, and atomic handle-checked `PdfDestination` persistence
+  (`write_print_pdf_from_slots`).
 - **`decode`**: opens one source object and turns that exact handle into RGBA
   pixels. The live handle and native object identity travel with every accepted
   foreground or speculative result instead of being reconstructed from its path.
@@ -717,9 +727,14 @@ for file coherence (`file_coherence`), crop (`crop_state`), edit recovery
 (`edit_state`), ratings (`rating_state`), Save As (`save_state`), curation
 (`curation_state`), exclusive work (`current_work`), scan disposition
 (`entry_state`), keyboard routing (`keyboard_route`), generation currency
-(`work_currency`), collage (`mosaic`), and two-up compare (`compare`) live in
-covered modules; new policy must continue landing behind narrow covered seams
-rather than growing `app.rs`.
+(`work_currency`), composition guides (`guides`), print layout and PDF export
+(`print_layout`, `print_pdf`), collage (`mosaic`), and two-up compare
+(`compare`) live in covered modules; `edit::resize_image_while` performs
+bounded sliding-window resampling off the UI thread; and on Windows a thin
+confined `windows_print` adapter bridges `PrintDlgExW` and `StretchDIBits` while
+routing all scaling, margin, and reconfirmation policy through `print_layout`. New
+policy must continue landing behind narrow covered seams rather than growing
+`app.rs`.
 
 Source removal and Trash restore retain an explicit event-loop ownership boundary.
 The worker owns strong accepted-source validation, the Trash or permanent-delete

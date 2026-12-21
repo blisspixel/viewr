@@ -33,6 +33,7 @@ pub mod fs;
 pub mod gpu;
 mod gpu_image;
 mod gpu_policy;
+pub mod guides;
 mod hand_cursor;
 pub mod heal;
 pub mod image_info;
@@ -49,6 +50,8 @@ pub mod performance;
 pub mod playlist;
 pub mod prefetch;
 mod presentation;
+pub mod print_layout;
+pub mod print_pdf;
 pub mod privacy;
 mod rating_state;
 /// Embedded image ratings and session-only rating filters.

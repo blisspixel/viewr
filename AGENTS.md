@@ -27,7 +27,8 @@ not in `app.rs`. Coverage excludes `app.rs`, `gpu.rs`, `sandbox.rs`,
 | Trash, permanent delete, restore | `curate`, `curation_state` |
 | Ratings | `ratings`, `rating_state` |
 | Save As | `save_state` |
-| Crop, heal, presentation, decode | `crop_state`, `edit_state`, `presentation`, `decode`, `color` |
+| Crop, heal, resize, composition guides, presentation, decode | `crop_state`, `edit_state`, `guides`, `presentation`, `decode`, `color` |
+| Actual-size print preview and exact-point PDF export | `print_layout`, `print_pdf` |
 | Neighbor decode | `prefetch` |
 | Full-image collage | `mosaic` |
 | Two-up compare | `compare` |

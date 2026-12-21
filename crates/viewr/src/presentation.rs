@@ -11,6 +11,7 @@ use crate::locale::{Language, Localized, tr};
 pub(super) enum PresentationKind {
     Loaded,
     Cropped,
+    Resized,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -24,7 +25,7 @@ impl PresentationKind {
     pub(super) const fn image_reuse(self) -> ImageReuseEligibility {
         match self {
             Self::Loaded => ImageReuseEligibility::PristineSource,
-            Self::Cropped => ImageReuseEligibility::Ineligible,
+            Self::Cropped | Self::Resized => ImageReuseEligibility::Ineligible,
         }
     }
 }
@@ -77,7 +78,9 @@ pub(super) const fn external_edit_pending_after_frame_transition(
 ) -> bool {
     match transition {
         PresentedFrameTransition::RetainForReplacement
-        | PresentedFrameTransition::Present(PresentationKind::Cropped) => was_pending,
+        | PresentedFrameTransition::Present(
+            PresentationKind::Cropped | PresentationKind::Resized,
+        ) => was_pending,
         PresentedFrameTransition::Invalidate
         | PresentedFrameTransition::Present(PresentationKind::Loaded) => false,
     }
@@ -453,6 +456,10 @@ mod tests {
             PresentationKind::Cropped.image_reuse(),
             ImageReuseEligibility::Ineligible
         );
+        assert_eq!(
+            PresentationKind::Resized.image_reuse(),
+            ImageReuseEligibility::Ineligible
+        );
     }
 
     #[test]
@@ -530,6 +537,10 @@ mod tests {
             false,
             Some(PresentationKind::Cropped)
         ));
+        assert!(!image_open_in_progress(
+            false,
+            Some(PresentationKind::Resized)
+        ));
         assert!(!image_open_in_progress(false, None));
     }
 
@@ -550,6 +561,10 @@ mod tests {
         assert!(external_edit_pending_after_frame_transition(
             true,
             PresentedFrameTransition::Present(PresentationKind::Cropped)
+        ));
+        assert!(external_edit_pending_after_frame_transition(
+            true,
+            PresentedFrameTransition::Present(PresentationKind::Resized)
         ));
         assert!(!external_edit_pending_after_frame_transition(
             false,
@@ -578,6 +593,10 @@ mod tests {
         );
         assert_eq!(
             durable_presentation_error(PresentationKind::Cropped, message),
+            None
+        );
+        assert_eq!(
+            durable_presentation_error(PresentationKind::Resized, message),
             None
         );
     }

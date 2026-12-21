@@ -782,17 +782,21 @@ pub(crate) struct ResizeUiState {
 /// Non-persistent status banner shown inside Print preview.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum PrintNotice {
+    #[cfg_attr(not(target_os = "windows"), expect(dead_code))]
     Applied,
+    #[cfg_attr(not(target_os = "windows"), expect(dead_code))]
     NeedsReconfirmation {
         width_pt: f64,
         height_pt: f64,
     },
+    #[cfg_attr(not(target_os = "windows"), expect(dead_code))]
     BlockedMarginsClip {
         needed_w_pt: f64,
         needed_h_pt: f64,
         available_w_pt: f64,
         available_h_pt: f64,
     },
+    #[cfg_attr(not(target_os = "windows"), expect(dead_code))]
     BlockedIncompatibleScaling(crate::print_layout::DriverScalingStatus),
     #[cfg_attr(target_os = "windows", expect(dead_code))]
     PlatformNativeUnavailable,
@@ -5643,6 +5647,16 @@ fn render_print_status_banners(
                 Some((omit_label, UiAction::PrintOmitTrimMarks, actions)),
             );
         }
+        if plan.resolution_quality() == crate::print_layout::PrintResolutionQuality::Low {
+            render_print_notice_box(
+                ui,
+                colors,
+                language.text(tr!(
+                    "Low source resolution for this print size (under 150 PPI); details may appear soft."
+                )),
+                None,
+            );
+        }
     }
     if let Some(notice) = &print.notice {
         let text = format_print_notice(language, print.unit, notice);
@@ -6101,15 +6115,17 @@ fn render_print_geometry_readouts(
     let language = frame.language;
     let unit = print.unit;
     let unit_label = language.text(unit.suffix());
-    let (page, printable, first_tile) = match &print.plan {
+    let (page, printable, first_tile, min_ppi) = match &print.plan {
         Ok(plan) => (
             plan.page_size_pt,
             plan.printable_rect_pt,
             plan.tiles.first().copied(),
+            Some(plan.min_effective_ppi),
         ),
         Err(_) => (
             print.stock.page_size(print.orientation),
             print.stock.default_printable_rect(print.orientation),
+            None,
             None,
         ),
     };
@@ -6175,7 +6191,7 @@ fn render_print_geometry_readouts(
     ui.label(RichText::new(printable_line).size(11.5).color(colors.muted));
     ui.label(RichText::new(margins_line).size(11.5).color(colors.muted));
     if let Some(tile) = first_tile {
-        render_print_tile_readout(ui, language, unit, tile, colors);
+        render_print_tile_readout(ui, language, unit, tile, min_ppi, colors);
     }
 }
 
@@ -6184,6 +6200,7 @@ fn render_print_tile_readout(
     language: Language,
     unit: crate::print_layout::MeasurementUnit,
     tile: crate::print_layout::PrintTilePlacement,
+    min_ppi: Option<f64>,
     colors: ChromeColors,
 ) {
     let unit_label = language.text(unit.suffix());
@@ -6205,7 +6222,8 @@ fn render_print_tile_readout(
             ],
         )
         .into_string();
-    let dpi = tile.effective_ppi_x.min(tile.effective_ppi_y).round() as i64;
+    let effective_ppi = min_ppi.unwrap_or_else(|| tile.effective_ppi_x.min(tile.effective_ppi_y));
+    let dpi = effective_ppi.round() as i64;
     let dpi_line = language
         .fill(
             tr!("Source resolution: {dpi} PPI"),
@@ -8790,10 +8808,14 @@ fn paint_composition_guide(
         crate::guides::compute_guide_geometry(guide, orientation, rect.width(), rect.height());
     let map = |pt: [f32; 2]| Pos2::new(rect.min.x + pt[0], rect.min.y + pt[1]);
     let halo = Stroke::new(2.2, with_alpha(colors.panel, 110));
+    let subtle_halo = Stroke::new(1.6, with_alpha(colors.panel, 70));
     let primary = Stroke::new(1.1, with_alpha(colors.text, 185));
     let subtle = Stroke::new(0.85, with_alpha(colors.text, 110));
     for (a, b) in geometry.subtle_lines {
-        painter.line_segment([map(a), map(b)], subtle);
+        let p0 = map(a);
+        let p1 = map(b);
+        painter.line_segment([p0, p1], subtle_halo);
+        painter.line_segment([p0, p1], subtle);
     }
     for (a, b) in geometry.primary_lines {
         let p0 = map(a);

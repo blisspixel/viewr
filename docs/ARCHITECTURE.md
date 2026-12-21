@@ -235,10 +235,12 @@ Shipped:
   orientations inside arbitrary view or crop rects.
 - **`print_layout`** and **`print_pdf`**: pure-Rust physical paper geometry
   (`4x6 in` vs `10x15 cm`, `Letter`, `A4`, `Custom`), multi-photo no-shrink
-  sheet packing, post-dialog `recheck_printer_settings` policy, linear-light
-  white-backed RGB tile rendering, BGR24 DIB packing, streaming single-page
-  PDF 1.4 assembly, and atomic handle-checked `PdfDestination` persistence
-  (`write_print_pdf_from_slots`).
+  sheet packing, effective print PPI classification (`PrintResolutionQuality`),
+  post-dialog `recheck_printer_settings` policy, linear-light white-backed RGB
+  tile rendering (via `color`'s bit-exact sRGB LUT), BGR24 DIB packing,
+  streaming single-page PDF 1.4 assembly with deterministic sRGB `/ICCBased`
+  profile and `/PrintScaling /None`, and atomic handle-checked `PdfDestination`
+  persistence (`write_print_pdf_from_slots`).
 - **`decode`**: opens one source object and turns that exact handle into RGBA
   pixels. The live handle and native object identity travel with every accepted
   foreground or speculative result instead of being reconstructed from its path.
@@ -729,12 +731,13 @@ for file coherence (`file_coherence`), crop (`crop_state`), edit recovery
 (`entry_state`), keyboard routing (`keyboard_route`), generation currency
 (`work_currency`), composition guides (`guides`), print layout and PDF export
 (`print_layout`, `print_pdf`), collage (`mosaic`), and two-up compare
-(`compare`) live in covered modules; `edit::resize_image_while` performs
-bounded sliding-window resampling off the UI thread; and on Windows a thin
-confined `windows_print` adapter bridges `PrintDlgExW` and `StretchDIBits` while
-routing all scaling, margin, and reconfirmation policy through `print_layout`. New
-policy must continue landing behind narrow covered seams rather than growing
-`app.rs`.
+(`compare`) live in covered modules; `edit::resize_image_while` performs bounded
+sliding-window separable resampling in linear IEC 61966-2-1 light off the UI
+thread; and on Windows a thin confined `windows_print` adapter seeds `DEVMODEW`,
+bridges `PrintDlgExW`, prescales oversized tiles in linear `Lanczos3`, and
+streams `StretchDIBits` while routing all scaling, margin, and reconfirmation
+policy through `print_layout`. New policy must continue landing behind narrow
+covered seams rather than growing `app.rs`.
 
 Source removal and Trash restore retain an explicit event-loop ownership boundary.
 The worker owns strong accepted-source validation, the Trash or permanent-delete

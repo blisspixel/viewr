@@ -463,6 +463,17 @@ pub enum NoShrinkAlternative {
     },
 }
 
+/// Assessment of effective physical print resolution (`PPI`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrintResolutionQuality {
+    /// At least 240 PPI: crisp photographic detail at close viewing distance.
+    High,
+    /// Between 150 and 240 PPI: acceptable for normal print viewing distances.
+    Acceptable,
+    /// Below 150 PPI: fine detail may soften or pixelate at this physical print size.
+    Low,
+}
+
 /// Complete resolved single-page print plan shared by the preview, GDI printer, and PDF exporter.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedPrintPlan {
@@ -474,6 +485,8 @@ pub struct ResolvedPrintPlan {
     pub orientation: PageOrientation,
     /// Placed image tiles in points and source crops in pixels.
     pub tiles: Vec<PrintTilePlacement>,
+    /// Minimum effective pixels per inch across all placed tiles.
+    pub min_effective_ppi: f64,
     /// True when exact physical sizing guarantees apply.
     pub is_exact_size: bool,
     /// Non-`None` when a multi-photo sheet chose a no-shrink layout instead of one row.
@@ -482,6 +495,20 @@ pub struct ResolvedPrintPlan {
     pub trim_marks_outcome: TrimMarksOutcome,
     /// Vector trim mark segments when `trim_marks_outcome == TrimMarksOutcome::Fit`.
     pub trim_mark_lines: Vec<TrimMarkLinePt>,
+}
+
+impl ResolvedPrintPlan {
+    /// Classify physical print sharpness from [`Self::min_effective_ppi`].
+    #[must_use]
+    pub const fn resolution_quality(&self) -> PrintResolutionQuality {
+        if !self.min_effective_ppi.is_finite() || self.min_effective_ppi < 150.0 {
+            PrintResolutionQuality::Low
+        } else if self.min_effective_ppi < 240.0 {
+            PrintResolutionQuality::Acceptable
+        } else {
+            PrintResolutionQuality::High
+        }
+    }
 }
 
 /// One slot input for a multi-photo sheet.
@@ -671,6 +698,7 @@ pub fn plan_single_photo(
 
     let effective_ppi_x = f64::from(source_crop.width) * POINTS_PER_INCH / dest_pt.width_pt;
     let effective_ppi_y = f64::from(source_crop.height) * POINTS_PER_INCH / dest_pt.height_pt;
+    let min_effective_ppi = effective_ppi_x.min(effective_ppi_y);
 
     Ok(ResolvedPrintPlan {
         page_size_pt,
@@ -683,6 +711,7 @@ pub fn plan_single_photo(
             effective_ppi_x,
             effective_ppi_y,
         }],
+        min_effective_ppi,
         is_exact_size,
         no_shrink_alternative: None,
         trim_marks_outcome: TrimMarksOutcome::NotRequested,
@@ -897,11 +926,17 @@ pub fn plan_multi_photo_sheet(
         &tiles,
     );
 
+    let min_effective_ppi = tiles
+        .iter()
+        .map(|tile| tile.effective_ppi_x.min(tile.effective_ppi_y))
+        .fold(f64::INFINITY, f64::min);
+
     Ok(ResolvedPrintPlan {
         page_size_pt: config.page_size_pt,
         printable_rect_pt: config.printable_rect_pt,
         orientation: config.orientation,
         tiles,
+        min_effective_ppi,
         is_exact_size: true,
         no_shrink_alternative,
         trim_marks_outcome,
@@ -1172,6 +1207,7 @@ pub fn render_print_tile_rgb24(source: &DecodedImage, crop: Rect) -> Result<RgbI
     let mut rgb = Vec::new();
     rgb.try_reserve_exact(rgb_len)
         .map_err(|error| Error::Encode(format!("could not allocate print tile: {error}")))?;
+    let linear = crate::color::srgb_decode_table();
 
     for row in 0..crop.height {
         let src_y = crop.y + row;
@@ -1192,9 +1228,15 @@ pub fn render_print_tile_rgb24(source: &DecodedImage, crop: Rect) -> Result<RgbI
                 alpha => {
                     let a_norm = f32::from(alpha) / 255.0;
                     let inv = 1.0 - a_norm;
-                    rgb.push(linear_to_srgb_byte(srgb_byte_to_linear(r) * a_norm + inv));
-                    rgb.push(linear_to_srgb_byte(srgb_byte_to_linear(g) * a_norm + inv));
-                    rgb.push(linear_to_srgb_byte(srgb_byte_to_linear(b) * a_norm + inv));
+                    rgb.push(crate::color::linear_to_srgb_byte(
+                        linear[usize::from(r)] * a_norm + inv,
+                    ));
+                    rgb.push(crate::color::linear_to_srgb_byte(
+                        linear[usize::from(g)] * a_norm + inv,
+                    ));
+                    rgb.push(crate::color::linear_to_srgb_byte(
+                        linear[usize::from(b)] * a_norm + inv,
+                    ));
                 }
             }
         }
@@ -1205,26 +1247,6 @@ pub fn render_print_tile_rgb24(source: &DecodedImage, crop: Rect) -> Result<RgbI
         height: crop.height,
         rgb,
     })
-}
-
-fn srgb_byte_to_linear(byte: u8) -> f32 {
-    let normalized = f32::from(byte) / 255.0;
-    if normalized <= 0.04045 {
-        normalized / 12.92
-    } else {
-        ((normalized + 0.055) / 1.055).powf(2.4)
-    }
-}
-
-fn linear_to_srgb_byte(linear: f32) -> u8 {
-    let clamped = linear.clamp(0.0, 1.0);
-    let encoded = if clamped <= 0.003_130_8 {
-        clamped * 12.92
-    } else {
-        1.055 * clamped.powf(1.0 / 2.4) - 0.055
-    };
-    let scaled = (encoded * 255.0 + 0.5).clamp(0.0, 255.0);
-    u8::try_from(scaled as i32).unwrap_or(u8::MAX)
 }
 
 /// Pack tightly packed `RGB8` pixels into a top-down 4-byte-aligned `BGR24` Windows DIB scanline buffer.
@@ -1857,5 +1879,34 @@ mod tests {
         }
         let custom = PaperStock::validate_custom_pt(500.0, 350.0).expect("valid custom");
         assert_eq!(custom.portrait_points(), (350.0, 500.0));
+
+        let page = PaperStock::Photo4x6In.page_size(PageOrientation::Landscape);
+        let printable = PrintableRectPt {
+            left_pt: 0.0,
+            top_pt: 0.0,
+            width_pt: page.width_pt,
+            height_pt: page.height_pt,
+        };
+        let high_plan = plan_single_photo(
+            (3000, 2000),
+            page,
+            printable,
+            PageOrientation::Landscape,
+            PrintSizingMode::Fit,
+        )
+        .expect("high ppi");
+        assert_eq!(high_plan.resolution_quality(), PrintResolutionQuality::High);
+        assert!(high_plan.min_effective_ppi >= 499.0);
+
+        let low_plan = plan_single_photo(
+            (600, 400),
+            page,
+            printable,
+            PageOrientation::Landscape,
+            PrintSizingMode::Fit,
+        )
+        .expect("low ppi");
+        assert_eq!(low_plan.resolution_quality(), PrintResolutionQuality::Low);
+        assert!(low_plan.min_effective_ppi < 150.0);
     }
 }

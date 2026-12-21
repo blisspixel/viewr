@@ -162,27 +162,56 @@ fn compress_pdf_tile(tile: &RgbImageBuffer) -> Result<CompressedPdfTile, Error> 
     })
 }
 
+fn deterministic_srgb_icc_profile() -> Option<Vec<u8>> {
+    let mut icc = moxcms::ColorProfile::new_srgb().encode().ok()?;
+    if icc.len() < 128 || &icc[36..40] != b"acsp" {
+        return None;
+    }
+    // Strip creation timestamp (bytes 24..36) and profile ID (bytes 84..100) so PDF bytes
+    // remain completely deterministic and contain no clock metadata.
+    icc[24..36].fill(0);
+    icc[84..100].fill(0);
+    if moxcms::ColorProfile::new_from_slice(&icc).is_err() {
+        return None;
+    }
+    Some(icc)
+}
+
+fn compressed_srgb_icc_profile() -> Option<&'static [u8]> {
+    static ICC_ZLIB: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
+    ICC_ZLIB
+        .get_or_init(|| {
+            let icc = deterministic_srgb_icc_profile()?;
+            zlib_compress(&icc).ok()
+        })
+        .as_deref()
+}
+
 fn write_pdf_document_to<W: Write>(
     writer: W,
     plan: &ResolvedPrintPlan,
     content_bytes: &[u8],
     tiles: &[CompressedPdfTile],
 ) -> Result<W, Error> {
+    let compressed_icc = compressed_srgb_icc_profile();
+    let first_image_id = if compressed_icc.is_some() { 6 } else { 5 };
     let mut xobject_dict = String::new();
     for index in 0..tiles.len() {
-        let object_id = 5 + index;
+        let object_id = first_image_id + index;
         let _ = write!(xobject_dict, "/Im{index} {object_id} 0 R ");
     }
 
     let page_w = format_pdf_number(plan.page_size_pt.width_pt);
     let page_h = format_pdf_number(plan.page_size_pt.height_pt);
     let mut out = CountingWriter::new(writer);
-    let mut offsets = Vec::with_capacity(4 + tiles.len());
+    let mut offsets = Vec::with_capacity(4 + usize::from(compressed_icc.is_some()) + tiles.len());
 
     out.write_bytes(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n")?;
 
     offsets.push(out.written);
-    out.write_bytes(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")?;
+    out.write_bytes(
+        b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R /ViewerPreferences << /PrintScaling /None >> >>\nendobj\n",
+    )?;
 
     offsets.push(out.written);
     out.write_bytes(b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n")?;
@@ -202,12 +231,28 @@ fn write_pdf_document_to<W: Write>(
     out.write_bytes(content_bytes)?;
     out.write_bytes(b"endstream\nendobj\n")?;
 
-    for (index, tile) in tiles.iter().enumerate() {
-        let object_id = 5 + index;
+    let color_space_ref = if let Some(icc_bytes) = compressed_icc {
         offsets.push(out.written);
         out.write_bytes(
             format!(
-                "{object_id} 0 obj\n<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length {} >>\nstream\n",
+                "5 0 obj\n<< /N 3 /Alternate /DeviceRGB /Filter /FlateDecode /Length {} >>\nstream\n",
+                icc_bytes.len()
+            )
+            .as_bytes(),
+        )?;
+        out.write_bytes(icc_bytes)?;
+        out.write_bytes(b"\nendstream\nendobj\n")?;
+        "[/ICCBased 5 0 R]"
+    } else {
+        "/DeviceRGB"
+    };
+
+    for (index, tile) in tiles.iter().enumerate() {
+        let object_id = first_image_id + index;
+        offsets.push(out.written);
+        out.write_bytes(
+            format!(
+                "{object_id} 0 obj\n<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace {color_space_ref} /BitsPerComponent 8 /Filter /FlateDecode /Length {} >>\nstream\n",
                 tile.width,
                 tile.height,
                 tile.compressed.len()
@@ -724,5 +769,43 @@ mod tests {
         let dest = dir.path().join("streamed.pdf");
         write_print_pdf_from_slots(&dest, None, &plan, &slots).expect("stream write");
         assert_eq!(std::fs::read(&dest).expect("read streamed"), expected);
+    }
+
+    #[test]
+    fn pdf_embeds_deterministic_zero_timestamp_srgb_icc_and_no_print_scaling() {
+        let icc = deterministic_srgb_icc_profile().expect("sRGB ICC profile");
+        assert!(icc.len() >= 128);
+        assert_eq!(&icc[24..36], &[0_u8; 12]);
+        assert_eq!(&icc[84..100], &[0_u8; 16]);
+        assert!(moxcms::ColorProfile::new_from_slice(&icc).is_ok());
+
+        let page = PaperStock::Photo4x6In.page_size(PageOrientation::Landscape);
+        let printable = PrintableRectPt {
+            left_pt: 0.0,
+            top_pt: 0.0,
+            width_pt: page.width_pt,
+            height_pt: page.height_pt,
+        };
+        let plan = plan_single_photo(
+            (4, 4),
+            page,
+            printable,
+            PageOrientation::Landscape,
+            PrintSizingMode::Fit,
+        )
+        .expect("plan");
+        let buf = RgbImageBuffer {
+            width: 4,
+            height: 4,
+            rgb: vec![120; 4 * 4 * 3],
+        };
+        let pdf_a = render_print_pdf(&plan, std::slice::from_ref(&buf)).expect("pdf a");
+        let pdf_b = render_print_pdf(&plan, &[buf]).expect("pdf b");
+        assert_eq!(pdf_a, pdf_b);
+
+        let text = String::from_utf8_lossy(&pdf_a);
+        assert!(text.contains("/ViewerPreferences << /PrintScaling /None >>"));
+        assert!(text.contains("/ColorSpace [/ICCBased 5 0 R]"));
+        assert!(text.contains("/N 3 /Alternate /DeviceRGB"));
     }
 }

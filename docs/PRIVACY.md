@@ -31,14 +31,15 @@ code, and where possible it's enforced in CI so it can't quietly regress.
   local to your environment.
 - **Print and exact-point PDF export.** In-memory Resize keeps source pixels
   untouched on disk until you explicitly use Save As. Exporting a print layout
-  to PDF builds a single-page PDF 1.4 containing only exact geometry and
-  zlib-compressed pixels (no filesystem paths, usernames, timestamps, EXIF
-  payloads, or application metadata) and commits atomically beside the chosen
-  destination while refusing symlinks, directories, reserved device names, and
-  the open source file. On Windows, native Print passes only the verified image
-  bitmaps to the printer selected inside Windows's `PrintDlgExW` dialog without
-  retaining printer selection or job history on disk; non-Windows targets offer
-  local PDF export without calling platform print spoolers.
+  to PDF builds a deterministic single-page PDF 1.4 containing only exact
+  geometry, `/PrintScaling /None`, an embedded zero-timestamp sRGB ICC profile,
+  and zlib-compressed pixels (no filesystem paths, usernames, clocks/timestamps,
+  EXIF payloads, or application metadata) and commits atomically beside the
+  chosen destination while refusing symlinks, directories, reserved device names,
+  and the open source file. On Windows, native Print passes only the verified
+  image bitmaps to the printer selected inside Windows's `PrintDlgExW` dialog
+  without retaining printer selection or job history on disk; non-Windows
+  targets offer local PDF export without calling platform print spoolers.
 - **Native dialog and external-app boundary.** Open, Open Folder, Save As path
   choice, and permanent-delete confirmation use native operating-system dialogs.
   When a captured Save As destination already exists, viewr adds an app-owned,

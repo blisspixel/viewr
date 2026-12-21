@@ -661,13 +661,14 @@ generative fill, and an unbounded Poisson solve are outside this focused tool.
 - Enter with `Ctrl/Cmd+Shift+R`, or Edit > Resize while viewing an image outside
   Compare, Collage, or active edits. The modal accepts target width and height
   up to 16,384 pixels per edge and 64 megapixels total, supports an aspect lock
-  toggle, provides 25%, 50%, 100%, and 200% scale presets, and offers `Lanczos3`,
+  toggle, provides 25%, 50%, 75%, and 200% scale presets, and offers `Lanczos3`,
   `Catmull-Rom`, `Triangle`, and `Nearest` resampling filters.
 - Resampling runs off the UI thread through a bounded sliding-window separable
-  resampler with fallible `try_reserve_exact` allocations and cooperative
+  resampler in linear IEC 61966-2-1 light (using the canonical bit-exact LUT in
+  `color`), with fallible `try_reserve_exact` allocations and cooperative
   cancellation when the dialog closes. Semitransparent sources premultiply
-  straight alpha cleanly around non-nearest filters without duplicating the
-  source buffer.
+  straight alpha cleanly in linear light around non-nearest filters without
+  duplicating the source buffer.
 - Applying Resize presents the resized frame in memory, clears pending
   transforms and source animation/page sequences, marks the image edited in
   memory, and never modifies the source file on disk (`Save As` persists a copy).
@@ -689,17 +690,23 @@ generative fill, and an unbounded Poisson solve are outside this focused tool.
   a layout to exceed margins while the tiles alone fit, viewr asks explicitly to
   omit trim marks instead of scaling the photos down.
 - Export PDF writes a pure-Rust single-page PDF 1.4 document with exact
-  `/MediaBox` and image `/XObject` (`FlateDecode` RGB24 over white paper)
-  coordinates, zero paths/timestamps/usernames/metadata, sequential per-tile
-  compression, and no-follow atomic replacement (`write_print_pdf_from_slots`).
-- On Windows, clicking Print opens the native `PrintDlgExW` dialog, preserves
-  printer/device selection (`DEVNAMES` and `DEVMODEW`) across Apply and
-  reconfirmation loops unless paper stock or orientation changes in viewr,
-  runs strict post-dialog `recheck_printer_settings` (blocking unknown or
-  non-100% scaling, N-up, borderless auto-expand, and clipping margins with zero
-  spooled jobs), and streams one GDI DIB tile at a time via `StretchDIBits`.
-  Non-Windows hosts show an explicit PDF-export-ready notice with zero spooler
-  calls until macOS and Linux print backends are implemented and verified.
+  `/MediaBox`, `/ViewerPreferences << /PrintScaling /None >>`, deterministic
+  zero-timestamp sRGB `/ICCBased` color space, and image `/XObject` (`FlateDecode`
+  RGB24 over white paper) coordinates, zero paths/timestamps/usernames/metadata,
+  sequential per-tile compression, effective PPI tracking (with an under-150 PPI
+  soft-detail advisory), and no-follow atomic replacement
+  (`write_print_pdf_from_slots`).
+- On Windows, clicking Print seeds `DEVMODEW` via `PD_RETURNDEFAULT` for the
+  selected stock and orientation before opening `PrintDlgExW`, preserves printer
+  and device selection (`DEVNAMES` and `DEVMODEW`) across Apply and
+  reconfirmation loops unless paper stock or orientation changes in viewr, runs
+  strict post-dialog `recheck_printer_settings` (blocking unknown or non-100%
+  scaling, N-up, borderless auto-expand, and clipping margins with zero spooled
+  jobs), pairs `SetStretchBltMode(HALFTONE)` with `SetBrushOrgEx`, prescales
+  tiles exceeding 2x printer device dimensions in linear `Lanczos3`, and streams
+  one GDI DIB tile at a time via `StretchDIBits`. Non-Windows hosts show an
+  explicit PDF-export-ready notice with zero spooler calls until macOS and
+  Linux print backends are implemented and verified.
 
 ### Default image viewer
 

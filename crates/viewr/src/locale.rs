@@ -5575,6 +5575,12 @@ const MESSAGES: &[Message] = &[
         french: "Une seule photo imprimable est disponible dans ce dossier.",
         german: "In diesem Ordner ist nur ein druckbares Foto verfügbar.",
     },
+    Message {
+        english: "Low source resolution for this print size (under 150 PPI); details may appear soft.",
+        spanish: "Resolución de origen baja para este tamaño de impresión (menos de 150 PPP); los detalles pueden verse suaves.",
+        french: "Résolution source faible pour cette taille d’impression (moins de 150 PPP) ; les détails peuvent paraître doux.",
+        german: "Geringe Quellauflösung für diese Druckgröße (unter 150 PPI); Details können weich wirken.",
+    },
 ];
 
 #[cfg(test)]

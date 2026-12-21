@@ -455,23 +455,16 @@ fn resample_horizontal_row(
     src_scratch: &mut [[f32; 4]],
     dst_row: &mut [[f32; 4]],
 ) {
+    let linear = crate::color::srgb_decode_table();
     for (dst, px) in src_scratch.iter_mut().zip(src_row.as_chunks::<4>().0) {
+        let r = linear[usize::from(px[0])];
+        let g = linear[usize::from(px[1])];
+        let b = linear[usize::from(px[2])];
         if premul {
-            let alpha = f32::from(px[3]);
-            let factor = alpha / 255.0;
-            *dst = [
-                f32::from(px[0]) * factor,
-                f32::from(px[1]) * factor,
-                f32::from(px[2]) * factor,
-                alpha,
-            ];
+            let a = f32::from(px[3]) / 255.0;
+            *dst = [r * a, g * a, b * a, a];
         } else {
-            *dst = [
-                f32::from(px[0]),
-                f32::from(px[1]),
-                f32::from(px[2]),
-                f32::from(px[3]),
-            ];
+            *dst = [r, g, b, 1.0];
         }
     }
     for (ox, range) in h_taps.ranges.iter().enumerate() {
@@ -494,22 +487,22 @@ fn resample_horizontal_row(
 fn write_rgba_row_from_f32(src_row: &[[f32; 4]], dst_row: &mut [u8], premul: bool) {
     for (px, dst) in src_row.iter().zip(dst_row.as_chunks_mut::<4>().0) {
         if premul {
-            let a = px[3].clamp(0.0, 255.0);
-            let a_u8 = a.round() as u8;
+            let a = px[3].clamp(0.0, 1.0);
+            let a_u8 = (a * 255.0).round().clamp(0.0, 255.0) as u8;
             if a_u8 == 0 {
                 dst.copy_from_slice(&[0, 0, 0, 0]);
             } else {
-                let inv_a = 255.0 / a;
-                dst[0] = (px[0] * inv_a).round().clamp(0.0, 255.0) as u8;
-                dst[1] = (px[1] * inv_a).round().clamp(0.0, 255.0) as u8;
-                dst[2] = (px[2] * inv_a).round().clamp(0.0, 255.0) as u8;
+                let inv_a = 1.0 / a;
+                dst[0] = crate::color::linear_to_srgb_byte(px[0] * inv_a);
+                dst[1] = crate::color::linear_to_srgb_byte(px[1] * inv_a);
+                dst[2] = crate::color::linear_to_srgb_byte(px[2] * inv_a);
                 dst[3] = a_u8;
             }
         } else {
-            dst[0] = px[0].round().clamp(0.0, 255.0) as u8;
-            dst[1] = px[1].round().clamp(0.0, 255.0) as u8;
-            dst[2] = px[2].round().clamp(0.0, 255.0) as u8;
-            dst[3] = px[3].round().clamp(0.0, 255.0) as u8;
+            dst[0] = crate::color::linear_to_srgb_byte(px[0]);
+            dst[1] = crate::color::linear_to_srgb_byte(px[1]);
+            dst[2] = crate::color::linear_to_srgb_byte(px[2]);
+            dst[3] = 255;
         }
     }
 }
@@ -2795,5 +2788,69 @@ mod tests {
             })
             .expect("cancel result");
         assert!(cancelled.is_none());
+    }
+
+    #[test]
+    fn resize_image_conserves_physical_luminance_on_checkerboard() {
+        // 2x2 black/white checkerboard downsampled to 1x1 averages 0.5 linear light (~188 sRGB),
+        // preventing the gamma darkening error (~128) of naive gamma-space averaging.
+        let bw = DecodedImage {
+            rgba: vec![
+                0, 0, 0, 255, 255, 255, 255, 255, //
+                255, 255, 255, 255, 0, 0, 0, 255,
+            ],
+            width: 2,
+            height: 2,
+            color_profile: crate::decode::ColorProfileStatus::AssumedSrgb,
+            working_color: WorkingColorEncoding::SRGB_RGBA8,
+            decode_proof: None,
+        };
+        let out_bw = super::resize_image(&bw, 1, 1, super::ResizeFilter::Triangle).unwrap();
+        assert!(
+            (187..=189).contains(&out_bw.rgba[0]),
+            "got {:?}",
+            out_bw.rgba
+        );
+
+        // Red + Green 50/50 mix yields bright yellow [~188, ~188, 0], not muddy olive [128, 128, 0].
+        let rg = DecodedImage {
+            rgba: vec![
+                255, 0, 0, 255, 0, 255, 0, 255, //
+                0, 255, 0, 255, 255, 0, 0, 255,
+            ],
+            width: 2,
+            height: 2,
+            color_profile: crate::decode::ColorProfileStatus::AssumedSrgb,
+            working_color: WorkingColorEncoding::SRGB_RGBA8,
+            decode_proof: None,
+        };
+        let out_rg = super::resize_image(&rg, 1, 1, super::ResizeFilter::Triangle).unwrap();
+        assert!((187..=189).contains(&out_rg.rgba[0]));
+        assert!((187..=189).contains(&out_rg.rgba[1]));
+        assert_eq!(out_rg.rgba[2], 0);
+    }
+
+    #[test]
+    fn resize_image_preserves_constant_srgb_colors_across_filters() {
+        for pixel in [[1_u8, 2, 3, 255], [42, 137, 211, 255], [188, 188, 188, 255]] {
+            let mut rgba = Vec::with_capacity(8 * 8 * 4);
+            for _ in 0..(8 * 8) {
+                rgba.extend_from_slice(&pixel);
+            }
+            let src = DecodedImage {
+                rgba,
+                width: 8,
+                height: 8,
+                color_profile: crate::decode::ColorProfileStatus::AssumedSrgb,
+                working_color: WorkingColorEncoding::SRGB_RGBA8,
+                decode_proof: None,
+            };
+            for filter in super::ResizeFilter::ALL {
+                let out = super::resize_image(&src, 5, 5, filter).unwrap();
+                for actual in out.rgba.as_chunks::<4>().0 {
+                    assert_eq!(*actual, pixel, "filter {filter:?} drifted constant pixel");
+                }
+            }
+        }
     }
 }

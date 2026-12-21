@@ -10831,14 +10831,20 @@ impl App {
                 .iter()
                 .map(|slot| Arc::clone(&slot.image))
                 .collect();
+            let stock = dialog.stock;
+            let orientation = dialog.orientation;
             let saved_devmode = dialog.printer_devmode_bytes.clone();
             let saved_devnames = dialog.printer_devnames_bytes.clone();
             let outcome = windows_print::run_windows_print_dialog_and_submit(
                 parent,
                 &plan,
                 &slots,
-                saved_devmode.as_deref(),
-                saved_devnames.as_deref(),
+                windows_print::Win32PrintSeed {
+                    stock,
+                    orientation,
+                    devmode: saved_devmode.as_deref(),
+                    devnames: saved_devnames.as_deref(),
+                },
                 |snapshot| {
                     let mut preview_copy = PrintDialogState {
                         dialog_id: dialog.dialog_id,
@@ -14922,10 +14928,11 @@ mod windows_print {
     use windows_sys::Win32::Foundation::{GlobalFree, HGLOBAL, HWND};
     use windows_sys::Win32::Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateICW, CreatePen, DEVMODEW, DIB_RGB_COLORS,
-        DM_ORIENTATION, DMORIENT_LANDSCAPE, DeleteDC, DeleteObject, GetDeviceCaps, HALFTONE, HDC,
+        DM_ORIENTATION, DM_PAPERLENGTH, DM_PAPERSIZE, DM_PAPERWIDTH, DM_SCALE, DMORIENT_LANDSCAPE,
+        DMORIENT_PORTRAIT, DMPAPER_USER, DeleteDC, DeleteObject, GetDeviceCaps, HALFTONE, HDC,
         HORZRES, LOGPIXELSX, LOGPIXELSY, LineTo, MoveToEx, PHYSICALHEIGHT, PHYSICALOFFSETX,
-        PHYSICALOFFSETY, PHYSICALWIDTH, PS_SOLID, SRCCOPY, SelectObject, SetStretchBltMode,
-        StretchDIBits, VERTRES,
+        PHYSICALOFFSETY, PHYSICALWIDTH, PS_SOLID, SRCCOPY, SelectObject, SetBrushOrgEx,
+        SetStretchBltMode, StretchDIBits, VERTRES,
     };
     use windows_sys::Win32::Storage::Xps::{
         AbortDoc, DOCINFOW, EndDoc, EndPage, StartDocW, StartPage,
@@ -14935,17 +14942,18 @@ mod windows_print {
     };
     use windows_sys::Win32::UI::Controls::Dialogs::{
         DEVNAMES, PD_ALLPAGES, PD_NOCURRENTPAGE, PD_NOPAGENUMS, PD_NOSELECTION, PD_RESULT_APPLY,
-        PD_RESULT_PRINT, PD_RETURNDC, PD_USEDEVMODECOPIESANDCOLLATE, PRINTDLGEXW, PrintDlgExW,
-        START_PAGE_GENERAL,
+        PD_RESULT_PRINT, PD_RETURNDC, PD_RETURNDEFAULT, PD_USEDEVMODECOPIESANDCOLLATE, PRINTDLGEXW,
+        PrintDlgExW, START_PAGE_GENERAL,
     };
 
     use crate::decode::DecodedImage;
     use crate::print_layout::{
-        DriverScalingStatus, POINTS_PER_INCH, PageOrientation, PageSizePt, PrintDialogAction,
-        PrintValidationError, PrintableRectPt, PrinterGeometrySnapshot, RecheckOutcome,
-        ResolvedPrintPlan, TrimMarksOutcome, classify_win32_driver_scaling,
-        device_point_for_page_point, device_rect_for_page_rect, pack_bgr24_top_down_dib,
-        recheck_printer_settings, render_print_tile_rgb24,
+        DeviceRectPx, DriverScalingStatus, POINTS_PER_INCH, PageOrientation, PageSizePt,
+        PaperStock, PrintDialogAction, PrintValidationError, PrintableRectPt,
+        PrinterGeometrySnapshot, RecheckOutcome, ResolvedPrintPlan, RgbImageBuffer,
+        TrimMarksOutcome, classify_win32_driver_scaling, device_point_for_page_point,
+        device_rect_for_page_rect, pack_bgr24_top_down_dib, recheck_printer_settings,
+        render_print_tile_rgb24,
     };
 
     pub(super) struct SavedPrinterHandles {
@@ -15083,12 +15091,84 @@ mod windows_print {
         Some(out)
     }
 
+    #[derive(Clone, Copy)]
+    pub(super) struct Win32PrintSeed<'a> {
+        pub(super) stock: PaperStock,
+        pub(super) orientation: PageOrientation,
+        pub(super) devmode: Option<&'a [u8]>,
+        pub(super) devnames: Option<&'a [u8]>,
+    }
+
+    pub(super) fn patch_devmode_for_plan(
+        dm: &mut DEVMODEW,
+        stock: PaperStock,
+        orientation: PageOrientation,
+    ) {
+        let orient_code = match orientation {
+            PageOrientation::Portrait => i16::try_from(DMORIENT_PORTRAIT).unwrap_or(1),
+            PageOrientation::Landscape => i16::try_from(DMORIENT_LANDSCAPE).unwrap_or(2),
+        };
+        dm.Anonymous1.Anonymous1.dmOrientation = orient_code;
+        dm.Anonymous1.Anonymous1.dmScale = 100;
+        dm.dmFields |= DM_ORIENTATION | DM_SCALE;
+        if let Some(paper_id) = stock.win32_paper_size_id() {
+            dm.Anonymous1.Anonymous1.dmPaperSize = paper_id;
+            dm.dmFields = (dm.dmFields | DM_PAPERSIZE) & !(DM_PAPERWIDTH | DM_PAPERLENGTH);
+        } else {
+            let (w_mm10, h_mm10) = stock.portrait_tenths_mm();
+            dm.Anonymous1.Anonymous1.dmPaperSize = i16::try_from(DMPAPER_USER).unwrap_or(256);
+            dm.Anonymous1.Anonymous1.dmPaperWidth = w_mm10;
+            dm.Anonymous1.Anonymous1.dmPaperLength = h_mm10;
+            dm.dmFields |= DM_PAPERSIZE | DM_PAPERWIDTH | DM_PAPERLENGTH;
+        }
+    }
+
+    fn seed_default_printer_handles(
+        parent: HWND,
+        stock: PaperStock,
+        orientation: PageOrientation,
+    ) -> Option<SavedPrinterHandles> {
+        // SAFETY: `PRINTDLGEXW` is plain old data; `PD_RETURNDEFAULT` queries default printer handles with no UI.
+        let mut pd: PRINTDLGEXW = unsafe { std::mem::zeroed() };
+        pd.lStructSize = u32::try_from(std::mem::size_of::<PRINTDLGEXW>()).unwrap_or(0);
+        pd.hwndOwner = parent;
+        pd.Flags = PD_RETURNDEFAULT | PD_ALLPAGES | PD_USEDEVMODECOPIESANDCOLLATE;
+        pd.nStartPage = START_PAGE_GENERAL;
+        // SAFETY: `pd` is initialized and valid for the synchronous `PD_RETURNDEFAULT` call.
+        let hr = unsafe { PrintDlgExW(&raw mut pd) };
+        let _dc_guard = PrintDcGuard(pd.hDC);
+        let devmode_guard = HGlobalGuard(pd.hDevMode);
+        let devnames_guard = HGlobalGuard(pd.hDevNames);
+        if hr < 0 {
+            return None;
+        }
+        if !devmode_guard.0.is_null() {
+            // SAFETY: `GlobalSize` checks buffer length before locking `devmode_guard.0`.
+            let size = unsafe { GlobalSize(devmode_guard.0) };
+            if size >= std::mem::size_of::<DEVMODEW>() {
+                // SAFETY: `devmode_guard.0` is non-null and large enough for `DEVMODEW`.
+                let ptr = unsafe { GlobalLock(devmode_guard.0) };
+                if !ptr.is_null() {
+                    let _unlock = GlobalLockGuard(devmode_guard.0);
+                    // SAFETY: `size >= size_of::<DEVMODEW>()` checked above and exclusively locked.
+                    let dm = unsafe { &mut *ptr.cast::<DEVMODEW>() };
+                    if validate_devmode_header(size, dm.dmSize, dm.dmDriverExtra) {
+                        patch_devmode_for_plan(dm, stock, orientation);
+                    }
+                }
+            }
+        }
+        Some(SavedPrinterHandles {
+            devmode: clone_hglobal_bytes(devmode_guard.0),
+            devnames: clone_hglobal_bytes(devnames_guard.0),
+        })
+    }
+
     pub(super) fn run_windows_print_dialog_and_submit<F>(
         parent: HWND,
         plan: &ResolvedPrintPlan,
         slots: &[Arc<DecodedImage>],
-        saved_devmode: Option<&[u8]>,
-        saved_devnames: Option<&[u8]>,
+        seed: Win32PrintSeed<'_>,
         recompute_with_snapshot: F,
     ) -> Win32PrintOutcome
     where
@@ -15099,14 +15179,30 @@ mod windows_print {
                 "native print dialog requires a live window".to_owned(),
             );
         }
+        let seeded = if seed.devmode.is_none() && seed.devnames.is_none() {
+            seed_default_printer_handles(parent, seed.stock, seed.orientation)
+        } else {
+            None
+        };
+        let initial_devmode = seed.devmode.or_else(|| {
+            seeded
+                .as_ref()
+                .and_then(|handles| handles.devmode.as_deref())
+        });
+        let initial_devnames = seed.devnames.or_else(|| {
+            seeded
+                .as_ref()
+                .and_then(|handles| handles.devnames.as_deref())
+        });
+
         // SAFETY: `PRINTDLGEXW` is plain old data; `lStructSize` matches the struct size and `hwndOwner` is live.
         let mut pd: PRINTDLGEXW = unsafe { std::mem::zeroed() };
         pd.lStructSize = u32::try_from(std::mem::size_of::<PRINTDLGEXW>()).unwrap_or(0);
         pd.hwndOwner = parent;
-        if let Some(bytes) = saved_devmode {
+        if let Some(bytes) = initial_devmode {
             pd.hDevMode = alloc_hglobal_from_bytes(bytes);
         }
-        if let Some(bytes) = saved_devnames {
+        if let Some(bytes) = initial_devnames {
             pd.hDevNames = alloc_hglobal_from_bytes(bytes);
         }
         pd.Flags = PD_ALLPAGES
@@ -15358,6 +15454,48 @@ mod windows_print {
         (orientation, scaling)
     }
 
+    fn render_win32_tile_for_device(
+        image: &Arc<DecodedImage>,
+        crop: crate::edit::Rect,
+        dev: DeviceRectPx,
+    ) -> Result<RgbImageBuffer, String> {
+        let dev_w = u32::try_from(dev.width).unwrap_or(0);
+        let dev_h = u32::try_from(dev.height).unwrap_or(0);
+        let prescaled = if dev_w >= 1
+            && dev_h >= 1
+            && dev_w <= crate::edit::MAX_RESIZE_EDGE
+            && dev_h <= crate::edit::MAX_RESIZE_EDGE
+            && u64::from(dev_w) * u64::from(dev_h) <= crate::edit::MAX_RESIZE_PIXELS
+            && (crop.width > dev_w.saturating_mul(2) || crop.height > dev_h.saturating_mul(2))
+        {
+            crate::edit::crop(image, crop).ok().and_then(|cropped| {
+                crate::edit::resize_image(
+                    &cropped,
+                    dev_w,
+                    dev_h,
+                    crate::edit::ResizeFilter::Lanczos3,
+                )
+                .ok()
+            })
+        } else {
+            None
+        };
+        if let Some(scaled) = prescaled.as_ref() {
+            render_print_tile_rgb24(
+                scaled,
+                crate::edit::Rect {
+                    x: 0,
+                    y: 0,
+                    width: scaled.width,
+                    height: scaled.height,
+                },
+            )
+        } else {
+            render_print_tile_rgb24(image, crop)
+        }
+        .map_err(|error| error.to_string())
+    }
+
     fn submit_win32_gdi_job(
         hdc: HDC,
         plan: &ResolvedPrintPlan,
@@ -15393,16 +15531,16 @@ mod windows_print {
         if unsafe { StartPage(hdc) } <= 0 {
             return Err("StartPage failed".to_owned());
         }
-        // SAFETY: `hdc` has an active page.
+        // SAFETY: `hdc` has an active page; reset brush origin right after `HALFTONE` per Win32 GDI rules.
         unsafe {
             let _ = SetStretchBltMode(hdc, HALFTONE);
+            let _ = SetBrushOrgEx(hdc, 0, 0, std::ptr::null_mut());
         }
         let bmi_size = u32::try_from(std::mem::size_of::<BITMAPINFOHEADER>())
             .map_err(|_| "BITMAPINFOHEADER size overflow".to_owned())?;
         for (placement, dev) in plan.tiles.iter().zip(&dev_rects) {
             let image = &slots[placement.slot_index];
-            let rgb = render_print_tile_rgb24(image, placement.source_crop)
-                .map_err(|error| error.to_string())?;
+            let rgb = render_win32_tile_for_device(image, placement.source_crop, *dev)?;
             let dib = pack_bgr24_top_down_dib(&rgb).map_err(|error| error.to_string())?;
             let w_i32 = i32::try_from(rgb.width).map_err(|_| "image width overflow".to_owned())?;
             let h_i32 =
@@ -16621,32 +16759,90 @@ mod test {
             dialog.printer_devnames_bytes.as_deref(),
             Some(&[5, 6, 7, 8][..])
         );
+    }
 
-        #[cfg(target_os = "windows")]
-        {
-            let min_size = std::mem::size_of::<windows_sys::Win32::Graphics::Gdi::DEVMODEW>();
-            let min_u16 = u16::try_from(min_size).expect("DEVMODEW fits u16");
-            assert!(windows_print::validate_devmode_header(min_size, min_u16, 0));
-            assert!(windows_print::validate_devmode_header(
-                min_size + 64,
-                min_u16,
-                64
-            ));
-            assert!(!windows_print::validate_devmode_header(
-                min_size - 1,
-                min_u16,
-                0
-            ));
-            assert!(!windows_print::validate_devmode_header(
-                min_size,
-                min_u16 - 1,
-                0
-            ));
-            assert!(!windows_print::validate_devmode_header(
-                min_size + 32,
-                min_u16,
-                64
-            ));
-        }
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn win32_print_devmode_header_and_patch_respect_bounds_and_stocks() {
+        let min_size = std::mem::size_of::<windows_sys::Win32::Graphics::Gdi::DEVMODEW>();
+        let min_u16 = u16::try_from(min_size).expect("DEVMODEW fits u16");
+        assert!(windows_print::validate_devmode_header(min_size, min_u16, 0));
+        assert!(windows_print::validate_devmode_header(
+            min_size + 64,
+            min_u16,
+            64
+        ));
+        assert!(!windows_print::validate_devmode_header(
+            min_size - 1,
+            min_u16,
+            0
+        ));
+        assert!(!windows_print::validate_devmode_header(
+            min_size,
+            min_u16 - 1,
+            0
+        ));
+        assert!(!windows_print::validate_devmode_header(
+            min_size + 32,
+            min_u16,
+            64
+        ));
+
+        let mut dm: windows_sys::Win32::Graphics::Gdi::DEVMODEW = unsafe { std::mem::zeroed() };
+        dm.dmSize = min_u16;
+        windows_print::patch_devmode_for_plan(
+            &mut dm,
+            crate::print_layout::PaperStock::A4,
+            crate::print_layout::PageOrientation::Landscape,
+        );
+        // SAFETY: printer DEVMODEW uses Anonymous1.Anonymous1 fields.
+        let dev_a4 = unsafe { dm.Anonymous1.Anonymous1 };
+        assert_ne!(
+            dm.dmFields & windows_sys::Win32::Graphics::Gdi::DM_PAPERSIZE,
+            0
+        );
+        assert_eq!(
+            dm.dmFields & windows_sys::Win32::Graphics::Gdi::DM_PAPERWIDTH,
+            0
+        );
+        assert_eq!(dev_a4.dmPaperSize, 9);
+        assert_eq!(dev_a4.dmOrientation, 2);
+        assert_eq!(dev_a4.dmScale, 100);
+
+        windows_print::patch_devmode_for_plan(
+            &mut dm,
+            crate::print_layout::PaperStock::Photo4x6In,
+            crate::print_layout::PageOrientation::Landscape,
+        );
+        // SAFETY: printer DEVMODEW uses Anonymous1.Anonymous1 fields.
+        let dev_4x6 = unsafe { dm.Anonymous1.Anonymous1 };
+        assert_ne!(
+            dm.dmFields & windows_sys::Win32::Graphics::Gdi::DM_PAPERWIDTH,
+            0
+        );
+        assert_eq!(dev_4x6.dmPaperSize, 256);
+        assert_eq!(dev_4x6.dmPaperWidth, 1016);
+        assert_eq!(dev_4x6.dmPaperLength, 1524);
+
+        windows_print::patch_devmode_for_plan(
+            &mut dm,
+            crate::print_layout::PaperStock::Photo10x15Cm,
+            crate::print_layout::PageOrientation::Portrait,
+        );
+        // SAFETY: printer DEVMODEW uses Anonymous1.Anonymous1 fields.
+        let dev_10x15 = unsafe { dm.Anonymous1.Anonymous1 };
+        assert_ne!(
+            dm.dmFields & windows_sys::Win32::Graphics::Gdi::DM_PAPERWIDTH,
+            0
+        );
+        assert_ne!(
+            dm.dmFields & windows_sys::Win32::Graphics::Gdi::DM_PAPERLENGTH,
+            0
+        );
+        assert_eq!(dev_10x15.dmPaperSize, 256);
+        assert_eq!(dev_10x15.dmPaperWidth, 1000);
+        assert_eq!(dev_10x15.dmPaperLength, 1500);
+        assert_eq!(dev_10x15.dmOrientation, 1);
+        assert_eq!(dev_10x15.dmScale, 100);
     }
 }

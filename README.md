@@ -137,8 +137,7 @@ sockets and network activity on Linux, macOS, and Windows are in
 
 ## Project status
 
-v0.8.6 is the tag-ready preview. Its installer links become available when
-publication finishes. It adds actual-size File > Print... preview and
+v0.8.6 is the current preview. It adds actual-size File > Print... preview and
 deterministic `/ICCBased` sRGB PDF export (#397), Composition Guide overlays,
 linear-light Image Resize, Save As format pills, and PDF/dialog hardening.
 Publisher authentication is the next milestone. Open acceptance gaps

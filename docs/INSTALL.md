@@ -159,8 +159,8 @@ cd viewr
 cargo build --release --workspace --locked
 ```
 
-The v0.8.6 tag is the tag-ready preview. The installer links above become
-available after publication.
+The v0.8.6 tag is the published preview. See the [changelog](../CHANGELOG.md)
+for any subsequent changes on main.
 
 The binaries are written to `target/release`. Keep the main executable and worker
 from the same build together. On Linux, the build also needs the normal Wayland/X11

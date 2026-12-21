@@ -160,6 +160,68 @@ pub(crate) enum UiAction {
     Reload,
     /// Open a save as dialog.
     SaveAs,
+    /// Open in-memory Image Resize modal.
+    ShowResize,
+    /// Close Image Resize modal without changing the image.
+    CloseResize,
+    /// Update target Resize width input text.
+    ResizeSetWidthText(String),
+    /// Update target Resize height input text.
+    ResizeSetHeightText(String),
+    /// Toggle aspect ratio lock inside Image Resize modal.
+    ResizeSetLockAspect(bool),
+    /// Apply a quick percentage scale preset inside Image Resize modal.
+    ResizeApplyPercent(u32),
+    /// Choose resampling filter inside Image Resize modal.
+    ResizeSetFilter(crate::edit::ResizeFilter),
+    /// Execute in-memory Image Resize on a background worker.
+    ApplyResize,
+    /// Select composition guide shown inside Crop mode.
+    SetCropGuide(crate::guides::CompositionGuide),
+    /// Select composition guide shown during normal image viewing.
+    SetViewGuide(crate::guides::CompositionGuide),
+    /// Flip / rotate asymmetric composition guide orientation clockwise.
+    FlipGuideOrientation,
+    /// Open actual-size Print preview modal.
+    ShowPrint,
+    /// Close Print preview modal without submitting a job.
+    ClosePrint,
+    /// Toggle single photo vs multiple photos per sheet.
+    PrintSetMultiPhoto(bool),
+    /// Select paper stock preset or custom paper.
+    PrintSetStock(crate::print_layout::PaperStock),
+    /// Update custom paper dimensions text `(width, height)`.
+    PrintSetCustomPaperText(String, String),
+    /// Change page orientation.
+    PrintSetOrientation(crate::print_layout::PageOrientation),
+    /// Change sizing mode (Fit, Fill/crop, Exact size).
+    PrintSetSizing(PrintSizingChoice),
+    /// Change measurement unit (Inches or Millimeters).
+    PrintSetUnit(crate::print_layout::MeasurementUnit),
+    /// Update exact physical dimensions text `(width, height)`.
+    PrintSetExactDimensionsText(String, String),
+    /// Toggle aspect ratio lock in Exact size mode.
+    PrintSetLockAspect(bool),
+    /// Select active tile slot in multi-photo mode.
+    PrintSelectSlot(usize),
+    /// Adjust normalized crop pan offset `(offset_x, offset_y)` for a tile slot.
+    PrintSetSlotOffset(usize, f32, f32),
+    /// Add another copy of the current photo to the sheet.
+    PrintAddCurrentSlot,
+    /// Add the next photo from the open folder to the sheet.
+    PrintAddNextFolderSlot,
+    /// Remove a slot from the multi-photo sheet.
+    PrintRemoveSlot(usize),
+    /// Update multi-photo tile gap text in the active unit.
+    PrintSetGapText(String),
+    /// Toggle optional trim marks on multi-photo sheets.
+    PrintSetTrimMarks(bool),
+    /// Explicitly omit trim marks when they exceed the printable area.
+    PrintOmitTrimMarks,
+    /// Hand off to the native print dialog (with post-dialog recheck).
+    PrintSubmit,
+    /// Export an exact-point lossless PDF locally.
+    PrintExportPdf,
     /// Confirm replacement of the exact captured Save As destination.
     ConfirmSaveOverwrite,
     /// Cancel a pending Save As overwrite without changing the destination.
@@ -354,6 +416,8 @@ pub(crate) struct UiFrameOwned {
     pub show_preferences: bool,
     /// Whether the opt-in file-association guide is open.
     pub show_file_associations: bool,
+    /// Actual-size Print preview dialog state when open.
+    pub print: Option<PrintUiState>,
     /// Persisted default folder ordering.
     pub folder_sort: crate::fs::FolderSort,
     /// Persisted choice and resolved bundled language catalog.
@@ -439,6 +503,20 @@ pub(crate) struct UiFrameOwned {
     pub load_retry_allowed: bool,
     /// An explicit Save As encode is running.
     pub save_busy: bool,
+    /// A print or exact-point PDF export job is running.
+    pub print_busy: bool,
+    /// An off-UI-thread Image Resize job is running.
+    pub resize_busy: bool,
+    /// Session-only Resize modal state, if open.
+    pub resize: Option<ResizeUiState>,
+    /// Composition overlay active while in Crop mode.
+    pub crop_guide: crate::guides::CompositionGuide,
+    /// Composition overlay active during normal viewing.
+    pub view_guide: crate::guides::CompositionGuide,
+    /// Orientation flip state for asymmetric composition overlays.
+    pub guide_orientation: crate::guides::GuideOrientation,
+    /// Displayed image bounding rectangle in logical UI coordinates `[x0, y0, x1, y1]`.
+    pub image_screen_rect: Option<[f32; 4]>,
     /// A clipboard copy of the on-screen image is running.
     pub copy_busy: bool,
     /// An existing captured destination awaits app-owned overwrite consent.
@@ -646,6 +724,8 @@ impl UiFrameOwned {
             is_opening: self.is_opening,
             load_failed: self.load_error.is_some(),
             save_busy: self.save_busy,
+            print_busy: self.print_busy,
+            resize_busy: self.resize_busy,
             copy_busy: self.copy_busy,
             crop_busy: self.crop_busy,
             heal_busy: self.heal_busy,
@@ -677,6 +757,86 @@ impl UiFrameOwned {
             rating_rated_count: self.rating.rated_count,
         })
     }
+}
+
+/// Sizing mode choice displayed in Print preview.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PrintSizingChoice {
+    Fit,
+    FillCrop,
+    ExactSize,
+}
+
+/// Snapshot of the session-only Image Resize modal state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ResizeUiState {
+    pub source_size: (u32, u32),
+    pub width_text: String,
+    pub height_text: String,
+    pub lock_aspect: bool,
+    pub filter: crate::edit::ResizeFilter,
+    pub validation_error: Option<String>,
+    pub busy: bool,
+}
+
+/// Non-persistent status banner shown inside Print preview.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum PrintNotice {
+    #[cfg_attr(not(target_os = "windows"), expect(dead_code))]
+    Applied,
+    #[cfg_attr(not(target_os = "windows"), expect(dead_code))]
+    NeedsReconfirmation {
+        width_pt: f64,
+        height_pt: f64,
+    },
+    #[cfg_attr(not(target_os = "windows"), expect(dead_code))]
+    BlockedMarginsClip {
+        needed_w_pt: f64,
+        needed_h_pt: f64,
+        available_w_pt: f64,
+        available_h_pt: f64,
+    },
+    #[cfg_attr(not(target_os = "windows"), expect(dead_code))]
+    BlockedIncompatibleScaling(crate::print_layout::DriverScalingStatus),
+    #[cfg_attr(target_os = "windows", expect(dead_code))]
+    PlatformNativeUnavailable,
+    Error(String),
+}
+
+/// One photo tile slot in Print preview.
+#[derive(Clone)]
+pub(crate) struct PrintSlotUi {
+    pub name: String,
+    pub source_size: (u32, u32),
+    pub offset_x: f32,
+    pub offset_y: f32,
+    pub texture: Option<egui::TextureHandle>,
+}
+
+/// Snapshot of the session-only Print preview modal state.
+#[derive(Clone)]
+#[allow(clippy::struct_excessive_bools)] // independent UI control states for one frame
+pub(crate) struct PrintUiState {
+    pub multi_photo: bool,
+    pub stock: crate::print_layout::PaperStock,
+    pub custom_width_text: String,
+    pub custom_height_text: String,
+    pub orientation: crate::print_layout::PageOrientation,
+    pub sizing: PrintSizingChoice,
+    pub unit: crate::print_layout::MeasurementUnit,
+    pub width_text: String,
+    pub height_text: String,
+    pub lock_aspect: bool,
+    pub gap_text: String,
+    pub trim_marks: bool,
+    pub slots: Vec<PrintSlotUi>,
+    pub selected_slot: usize,
+    pub can_add_folder_photo: bool,
+    pub plan:
+        Result<crate::print_layout::ResolvedPrintPlan, crate::print_layout::PrintValidationError>,
+    pub numeric_input_invalid: bool,
+    pub notice: Option<PrintNotice>,
+    pub busy: bool,
 }
 
 /// One cell in the progressive bottom filmstrip.
@@ -729,6 +889,46 @@ pub(crate) const fn file_associations_modal_action_allowed(action: &UiAction) ->
 }
 
 #[must_use]
+pub(crate) const fn print_modal_action_allowed(action: &UiAction) -> bool {
+    matches!(
+        action,
+        UiAction::ClosePrint
+            | UiAction::PrintSetMultiPhoto(_)
+            | UiAction::PrintSetStock(_)
+            | UiAction::PrintSetCustomPaperText(_, _)
+            | UiAction::PrintSetOrientation(_)
+            | UiAction::PrintSetSizing(_)
+            | UiAction::PrintSetUnit(_)
+            | UiAction::PrintSetExactDimensionsText(_, _)
+            | UiAction::PrintSetLockAspect(_)
+            | UiAction::PrintSelectSlot(_)
+            | UiAction::PrintSetSlotOffset(_, _, _)
+            | UiAction::PrintAddCurrentSlot
+            | UiAction::PrintAddNextFolderSlot
+            | UiAction::PrintRemoveSlot(_)
+            | UiAction::PrintSetGapText(_)
+            | UiAction::PrintSetTrimMarks(_)
+            | UiAction::PrintOmitTrimMarks
+            | UiAction::PrintSubmit
+            | UiAction::PrintExportPdf
+    )
+}
+
+#[must_use]
+pub(crate) const fn resize_modal_action_allowed(action: &UiAction) -> bool {
+    matches!(
+        action,
+        UiAction::CloseResize
+            | UiAction::ResizeSetWidthText(_)
+            | UiAction::ResizeSetHeightText(_)
+            | UiAction::ResizeSetLockAspect(_)
+            | UiAction::ResizeApplyPercent(_)
+            | UiAction::ResizeSetFilter(_)
+            | UiAction::ApplyResize
+    )
+}
+
+#[must_use]
 pub(crate) const fn preferences_modal_action_allowed(action: &UiAction) -> bool {
     matches!(
         action,
@@ -744,6 +944,8 @@ pub(crate) const fn preferences_modal_action_allowed(action: &UiAction) -> bool 
 enum ModalKind {
     SaveOverwrite,
     RatingDisclosure,
+    Print,
+    Resize,
     Update,
     About,
     KeyboardShortcuts,
@@ -756,6 +958,10 @@ fn active_modal(frame: &UiFrameOwned) -> Option<ModalKind> {
         Some(ModalKind::SaveOverwrite)
     } else if frame.rating.pending_disclosure.is_some() {
         Some(ModalKind::RatingDisclosure)
+    } else if frame.print.is_some() {
+        Some(ModalKind::Print)
+    } else if frame.resize.is_some() {
+        Some(ModalKind::Resize)
     } else if frame.show_update {
         Some(ModalKind::Update)
     } else if frame.show_about {
@@ -915,6 +1121,10 @@ fn actions_owned_by_modal(mut actions: Vec<UiAction>, frame: &UiFrameOwned) -> V
         actions.retain(save_overwrite_action_allowed);
     } else if frame.rating.pending_disclosure.is_some() {
         actions.retain(rating_disclosure_action_allowed);
+    } else if frame.print.is_some() {
+        actions.retain(print_modal_action_allowed);
+    } else if frame.resize.is_some() {
+        actions.retain(resize_modal_action_allowed);
     } else if frame.show_update {
         actions.retain(update_modal_action_allowed);
     } else if frame.show_about {
@@ -958,6 +1168,10 @@ pub(crate) fn render(ui: &mut egui::Ui, frame: &UiFrameOwned) -> Vec<UiAction> {
         render_save_overwrite_confirmation(ui, &mut actions, frame);
     } else if frame.rating.pending_disclosure.is_some() {
         render_rating_disclosure(ui, &mut actions, frame);
+    } else if let Some(print) = frame.print.as_ref() {
+        render_print_modal(ui, &mut actions, frame, print);
+    } else if let Some(resize) = frame.resize.as_ref() {
+        render_resize_modal(ui, &mut actions, frame, resize);
     } else if frame.show_update {
         render_update(ui, &mut actions, frame);
     } else if frame.show_about {
@@ -1060,6 +1274,8 @@ fn render_background(
     apply_cursor(ui, frame);
     if frame.is_cropping {
         render_crop_overlay(ui, frame, chrome, actions);
+    } else if frame.view_guide != crate::guides::CompositionGuide::Off {
+        render_view_composition_guide(ui, frame, colors);
     }
 }
 
@@ -2852,6 +3068,7 @@ fn file_menu(
                 ui.close();
             }
             save_path_menu_item(ui, actions, frame, chrome);
+            print_menu_item(ui, actions, frame, chrome);
             ui.separator();
             if ui.button(frame.text(tr!("Preferences..."))).clicked() {
                 actions.push(UiAction::ShowPreferences);
@@ -2892,6 +3109,25 @@ fn save_path_menu_item(
             "Type a destination when no file chooser is available. The original stays unchanged."
         )));
     });
+}
+
+fn print_menu_item(
+    ui: &mut egui::Ui,
+    actions: &mut Vec<UiAction>,
+    frame: &UiFrameOwned,
+    chrome: ChromeViewModel,
+) {
+    let print_btn = add_shortcut_button(
+        ui,
+        chrome.is_enabled(ChromeControl::Print),
+        frame.text(tr!("Print...")),
+        &format!("{PRIMARY_MODIFIER}+P"),
+    )
+    .on_hover_text(frame.text(tr!("Open Print preview for the current photo.")));
+    if print_btn.clicked() {
+        actions.push(UiAction::ShowPrint);
+        ui.close();
+    }
 }
 
 fn exit_menu_item(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, language: Language) {
@@ -3012,6 +3248,7 @@ fn edit_menu(
                 ui.close();
             }
             spot_heal_menu_items(ui, actions, frame, chrome);
+            resize_menu_item(ui, actions, frame, chrome);
             ui.separator();
             if add_shortcut_button(
                 ui,
@@ -3065,6 +3302,27 @@ fn edit_menu(
         },
     )
     .response
+}
+
+fn resize_menu_item(
+    ui: &mut egui::Ui,
+    actions: &mut Vec<UiAction>,
+    frame: &UiFrameOwned,
+    chrome: ChromeViewModel,
+) {
+    let shortcut = format!("{PRIMARY_MODIFIER}+Shift+R");
+    if add_shortcut_button(
+        ui,
+        chrome.is_enabled(ChromeControl::Resize),
+        frame.text(tr!("Resize...")),
+        &shortcut,
+    )
+    .on_hover_text(frame.text(tr!("Resize the displayed photo in memory.")))
+    .clicked()
+    {
+        actions.push(UiAction::ShowResize);
+        ui.close();
+    }
 }
 
 fn rating_menu(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, chrome: ChromeViewModel) {
@@ -3451,6 +3709,12 @@ fn view_menu(
             view_zoom_menu(ui, actions, chrome, frame.cap_fit_at_actual_size);
             view_sequence_menu(ui, actions, frame);
             ui.separator();
+            ui.add_enabled_ui(chrome.is_enabled(ChromeControl::ViewImage), |ui| {
+                ui.menu_button(frame.text(tr!("Composition Guide")), |ui| {
+                    composition_guide_menu(ui, actions, frame);
+                });
+            });
+            ui.separator();
             view_overview_menu_items(ui, actions, frame, chrome);
             ui.separator();
             let mut advance = frame.advance_after_rating;
@@ -3509,6 +3773,45 @@ fn view_menu(
         },
     )
     .response
+}
+
+fn composition_guide_menu(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, frame: &UiFrameOwned) {
+    ui.set_min_width(220.0);
+    let current = if frame.is_cropping {
+        frame.crop_guide
+    } else {
+        frame.view_guide
+    };
+    for guide in crate::guides::CompositionGuide::ALL {
+        let label = frame.text(guide.label());
+        let response = ui.radio(current == guide, label);
+        response.widget_info(|| {
+            WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), current == guide, label)
+        });
+        if response.clicked() {
+            actions.push(if frame.is_cropping {
+                UiAction::SetCropGuide(guide)
+            } else {
+                UiAction::SetViewGuide(guide)
+            });
+            ui.close();
+        }
+    }
+    ui.separator();
+    if add_shortcut_button(
+        ui,
+        current.supports_orientation(),
+        frame.text(tr!("Flip / Rotate Guide")),
+        "Shift+K",
+    )
+    .on_hover_text(frame.text(tr!(
+        "Flip the active composition guide orientation clockwise (Shift+K)"
+    )))
+    .clicked()
+    {
+        actions.push(UiAction::FlipGuideOrientation);
+        ui.close();
+    }
 }
 
 fn folder_sort_menu(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, frame: &UiFrameOwned) {
@@ -4830,6 +5133,1107 @@ fn render_rating_disclosure_body(
     );
 }
 
+fn format_print_pair(
+    language: Language,
+    unit: crate::print_layout::MeasurementUnit,
+    width_pt: f64,
+    height_pt: f64,
+) -> String {
+    let w = language.format_decimal(unit.from_points(width_pt), 2);
+    let h = language.format_decimal(unit.from_points(height_pt), 2);
+    let unit_label = language.text(unit.suffix());
+    format!("{w} x {h} {unit_label}")
+}
+
+fn render_print_modal(
+    ui: &mut egui::Ui,
+    actions: &mut Vec<UiAction>,
+    frame: &UiFrameOwned,
+    print: &PrintUiState,
+) {
+    let colors = chrome_colors(ui);
+    let mut close_clicked = false;
+    let focus_cancel = claim_initial_modal_focus(ui.ctx());
+    let response = chrome_modal("print_preview")
+        .backdrop_color(Color32::from_black_alpha(140))
+        .frame(
+            Frame::new()
+                .fill(colors.panel)
+                .stroke(Stroke::new(1.0, colors.border))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::same(16)),
+        )
+        .show(ui.ctx(), |ui| {
+            let max_w = (ui.ctx().content_rect().width() - 32.0).clamp(320.0, 580.0);
+            ui.set_max_width(max_w);
+            let body_height = (ui.ctx().content_rect().height() - 104.0).clamp(160.0, 580.0);
+            ScrollArea::vertical()
+                .id_salt("print_preview_body")
+                .max_height(body_height)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.heading(
+                        RichText::new(frame.text(tr!("Print preview")))
+                            .size(20.0)
+                            .color(colors.text),
+                    );
+                    ui.label(
+                        RichText::new(frame.text(tr!(
+                            "Preview physical photo size and margins before sending a print job or saving a PDF."
+                        )))
+                        .size(12.0)
+                        .color(colors.muted),
+                    );
+                    ui.add_space(8.0);
+                    render_print_preview_canvas(ui, print, colors);
+                    ui.add_space(8.0);
+                    render_print_status_banners(ui, actions, frame, print, colors);
+                    render_print_controls(ui, actions, frame, print, colors);
+                    ui.add_space(6.0);
+                    render_print_geometry_readouts(ui, frame, print, colors);
+                });
+            ui.add_space(10.0);
+            render_print_footer(
+                ui,
+                actions,
+                frame,
+                print,
+                colors,
+                focus_cancel,
+                &mut close_clicked,
+            );
+        });
+    mark_as_modal_dialog(
+        &response.response,
+        frame.text(tr!(
+            "Print preview. Choose paper size, orientation, fit or exact physical dimensions, and verify margins before printing or exporting PDF."
+        )),
+    );
+    if close_clicked || response.should_close() {
+        actions.push(UiAction::ClosePrint);
+    }
+}
+
+fn render_resize_modal(
+    ui: &mut egui::Ui,
+    actions: &mut Vec<UiAction>,
+    frame: &UiFrameOwned,
+    resize: &ResizeUiState,
+) {
+    let colors = chrome_colors(ui);
+    let mut close_clicked = false;
+    let focus_cancel = claim_initial_modal_focus(ui.ctx());
+    let response = chrome_modal("resize_image")
+        .backdrop_color(Color32::from_black_alpha(140))
+        .frame(
+            Frame::new()
+                .fill(colors.panel)
+                .stroke(Stroke::new(1.0, colors.border))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::same(16)),
+        )
+        .show(ui.ctx(), |ui| {
+            let max_w = (ui.ctx().content_rect().width() - 32.0).clamp(300.0, 440.0);
+            ui.set_max_width(max_w);
+            let body_height = (ui.ctx().content_rect().height() - 104.0).clamp(140.0, 440.0);
+            ScrollArea::vertical()
+                .id_salt("resize_image_body")
+                .max_height(body_height)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    render_resize_body(ui, actions, frame, resize, colors);
+                });
+            ui.add_space(10.0);
+            render_resize_footer(
+                ui,
+                actions,
+                frame,
+                resize,
+                colors,
+                focus_cancel,
+                &mut close_clicked,
+            );
+        });
+    mark_as_modal_dialog(
+        &response.response,
+        frame.text(tr!("Resize the displayed photo in memory.")),
+    );
+    if close_clicked || response.should_close() {
+        actions.push(UiAction::CloseResize);
+    }
+}
+
+fn render_resize_body(
+    ui: &mut egui::Ui,
+    actions: &mut Vec<UiAction>,
+    frame: &UiFrameOwned,
+    resize: &ResizeUiState,
+    colors: ChromeColors,
+) {
+    ui.heading(
+        RichText::new(frame.text(tr!("Resize Image")))
+            .size(20.0)
+            .color(colors.text),
+    );
+    let orig = frame
+        .language
+        .fill(
+            tr!("Original size: {width} x {height} px"),
+            &[
+                ("width", &resize.source_size.0.to_string()),
+                ("height", &resize.source_size.1.to_string()),
+            ],
+        )
+        .into_string();
+    ui.label(RichText::new(orig).size(12.0).color(colors.muted));
+    ui.add_space(8.0);
+    render_resize_dimensions_inputs(ui, actions, frame, resize, colors);
+    render_resize_presets_and_filter(ui, actions, frame, resize, colors);
+    if let Some(error) = resize.validation_error.as_deref() {
+        ui.add_space(4.0);
+        render_print_notice_box(ui, colors, error, None);
+    }
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new(frame.text(tr!(
+            "Resizing stays in memory. Use Save As to keep the resized copy."
+        )))
+        .size(11.5)
+        .color(colors.muted),
+    );
+}
+
+fn render_resize_dimensions_inputs(
+    ui: &mut egui::Ui,
+    actions: &mut Vec<UiAction>,
+    frame: &UiFrameOwned,
+    resize: &ResizeUiState,
+    colors: ChromeColors,
+) {
+    let mut width_text = resize.width_text.clone();
+    let mut height_text = resize.height_text.clone();
+    let mut lock_aspect = resize.lock_aspect;
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(frame.text(tr!("Width"))).color(colors.muted));
+        if ui
+            .add(
+                egui::TextEdit::singleline(&mut width_text)
+                    .id_salt("resize_width_input")
+                    .desired_width(68.0),
+            )
+            .changed()
+        {
+            actions.push(UiAction::ResizeSetWidthText(width_text));
+        }
+        ui.label(RichText::new(frame.text(tr!("Height"))).color(colors.muted));
+        if ui
+            .add(
+                egui::TextEdit::singleline(&mut height_text)
+                    .id_salt("resize_height_input")
+                    .desired_width(68.0),
+            )
+            .changed()
+        {
+            actions.push(UiAction::ResizeSetHeightText(height_text));
+        }
+    });
+    if ui
+        .checkbox(&mut lock_aspect, frame.text(tr!("Lock aspect ratio")))
+        .changed()
+    {
+        actions.push(UiAction::ResizeSetLockAspect(lock_aspect));
+    }
+}
+
+fn render_resize_presets_and_filter(
+    ui: &mut egui::Ui,
+    actions: &mut Vec<UiAction>,
+    frame: &UiFrameOwned,
+    resize: &ResizeUiState,
+    colors: ChromeColors,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(frame.text(tr!("Scale"))).color(colors.muted));
+        for pct in [25_u32, 50, 75, 200] {
+            if ui.button(format!("{pct}%")).clicked() {
+                actions.push(UiAction::ResizeApplyPercent(pct));
+            }
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(frame.text(tr!("Resampling filter"))).color(colors.muted));
+        for filter in crate::edit::ResizeFilter::ALL {
+            if ui
+                .radio(resize.filter == filter, frame.text(filter.label()))
+                .clicked()
+            {
+                actions.push(UiAction::ResizeSetFilter(filter));
+            }
+        }
+    });
+}
+
+fn render_resize_footer(
+    ui: &mut egui::Ui,
+    actions: &mut Vec<UiAction>,
+    frame: &UiFrameOwned,
+    resize: &ResizeUiState,
+    colors: ChromeColors,
+    focus_cancel: bool,
+    close_clicked: &mut bool,
+) {
+    ui.horizontal_wrapped(|ui| {
+        let can_apply = resize.validation_error.is_none() && !resize.busy;
+        let apply_label = if resize.busy {
+            frame.text(tr!("Resizing..."))
+        } else {
+            frame.text(tr!("Apply Resize"))
+        };
+        let apply = ui.add_enabled(
+            can_apply,
+            egui::Button::new(RichText::new(apply_label).color(colors.accent_ink))
+                .fill(colors.accent),
+        );
+        if apply.clicked() {
+            actions.push(UiAction::ApplyResize);
+        }
+        let cancel = ui.button(frame.text(tr!("Cancel")));
+        if focus_cancel {
+            cancel.request_focus();
+        }
+        if cancel.clicked() {
+            *close_clicked = true;
+        }
+    });
+}
+
+fn render_print_footer(
+    ui: &mut egui::Ui,
+    actions: &mut Vec<UiAction>,
+    frame: &UiFrameOwned,
+    print: &PrintUiState,
+    colors: ChromeColors,
+    focus_cancel: bool,
+    close_clicked: &mut bool,
+) {
+    let valid_plan = print.plan.is_ok() && !print.numeric_input_invalid && !print.busy;
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let print_btn = ui.add_enabled(
+            valid_plan,
+            egui::Button::new(
+                RichText::new(frame.text(tr!("Print")))
+                    .strong()
+                    .color(colors.accent_ink),
+            )
+            .fill(colors.accent)
+            .min_size(Vec2::new(72.0, 34.0)),
+        );
+        if print_btn.clicked() {
+            actions.push(UiAction::PrintSubmit);
+        }
+        let pdf_label = if print.busy {
+            frame.text(tr!("Exporting PDF..."))
+        } else {
+            frame.text(tr!("Export PDF..."))
+        };
+        if ui
+            .add_enabled(
+                valid_plan,
+                egui::Button::new(pdf_label).min_size(Vec2::new(96.0, 34.0)),
+            )
+            .clicked()
+        {
+            actions.push(UiAction::PrintExportPdf);
+        }
+        let cancel =
+            ui.add(egui::Button::new(frame.text(tr!("Cancel"))).min_size(Vec2::new(72.0, 34.0)));
+        if focus_cancel {
+            cancel.request_focus();
+        }
+        if cancel.clicked() {
+            *close_clicked = true;
+        }
+    });
+}
+
+fn render_print_preview_canvas(ui: &mut egui::Ui, print: &PrintUiState, colors: ChromeColors) {
+    let preview_width = ui.available_width().max(200.0);
+    let preview_height = 176.0_f32;
+    let (outer_rect, _) =
+        ui.allocate_exact_size(Vec2::new(preview_width, preview_height), Sense::hover());
+    let painter = ui.painter_at(outer_rect);
+    painter.rect_filled(outer_rect, CornerRadius::same(6), colors.raised);
+    painter.rect_stroke(
+        outer_rect,
+        CornerRadius::same(6),
+        Stroke::new(1.0, colors.border),
+        egui::StrokeKind::Inside,
+    );
+
+    let (page_pt, printable_pt) = match &print.plan {
+        Ok(plan) => (plan.page_size_pt, plan.printable_rect_pt),
+        Err(_) => (
+            print.stock.page_size(print.orientation),
+            print.stock.default_printable_rect(print.orientation),
+        ),
+    };
+    let pad = 12.0_f32;
+    let inner_w = (outer_rect.width() - 2.0 * pad).max(40.0);
+    let inner_h = (outer_rect.height() - 2.0 * pad).max(40.0);
+    let scale = (inner_w / (page_pt.width_pt as f32).max(1.0))
+        .min(inner_h / (page_pt.height_pt as f32).max(1.0));
+    let sheet_size = Vec2::new(
+        (page_pt.width_pt as f32) * scale,
+        (page_pt.height_pt as f32) * scale,
+    );
+    let sheet_rect = Rect::from_center_size(outer_rect.center(), sheet_size);
+    painter.rect_filled(sheet_rect, CornerRadius::ZERO, Color32::WHITE);
+    painter.rect_stroke(
+        sheet_rect,
+        CornerRadius::ZERO,
+        Stroke::new(1.0, Color32::from_gray(110)),
+        egui::StrokeKind::Outside,
+    );
+
+    let printable_screen = Rect::from_min_size(
+        Pos2::new(
+            sheet_rect.min.x + (printable_pt.left_pt as f32) * scale,
+            sheet_rect.min.y + (printable_pt.top_pt as f32) * scale,
+        ),
+        Vec2::new(
+            (printable_pt.width_pt as f32) * scale,
+            (printable_pt.height_pt as f32) * scale,
+        ),
+    );
+    painter.rect_stroke(
+        printable_screen,
+        CornerRadius::ZERO,
+        Stroke::new(1.0, with_alpha(colors.accent, 180)),
+        egui::StrokeKind::Inside,
+    );
+
+    let Ok(plan) = &print.plan else {
+        return;
+    };
+    render_print_preview_tiles(&painter, print, plan, sheet_rect, scale, colors);
+}
+
+fn render_print_preview_tiles(
+    painter: &egui::Painter,
+    print: &PrintUiState,
+    plan: &crate::print_layout::ResolvedPrintPlan,
+    sheet_rect: Rect,
+    scale: f32,
+    colors: ChromeColors,
+) {
+    for tile in &plan.tiles {
+        let tile_rect = Rect::from_min_size(
+            Pos2::new(
+                sheet_rect.min.x + (tile.dest_pt.x_pt as f32) * scale,
+                sheet_rect.min.y + (tile.dest_pt.y_pt as f32) * scale,
+            ),
+            Vec2::new(
+                (tile.dest_pt.width_pt as f32) * scale,
+                (tile.dest_pt.height_pt as f32) * scale,
+            ),
+        );
+        if let Some(slot) = print.slots.get(tile.slot_index) {
+            if let Some(texture) = slot.texture.as_ref()
+                && slot.source_size.0 > 0
+                && slot.source_size.1 > 0
+            {
+                let sw = slot.source_size.0 as f32;
+                let sh = slot.source_size.1 as f32;
+                let uv = Rect::from_min_max(
+                    Pos2::new(
+                        tile.source_crop.x as f32 / sw,
+                        tile.source_crop.y as f32 / sh,
+                    ),
+                    Pos2::new(
+                        (tile.source_crop.x + tile.source_crop.width) as f32 / sw,
+                        (tile.source_crop.y + tile.source_crop.height) as f32 / sh,
+                    ),
+                );
+                painter.image(texture.id(), tile_rect, uv, Color32::WHITE);
+            } else {
+                painter.rect_filled(tile_rect, CornerRadius::ZERO, with_alpha(colors.accent, 90));
+            }
+            if print.multi_photo && tile.slot_index == print.selected_slot {
+                painter.rect_stroke(
+                    tile_rect,
+                    CornerRadius::ZERO,
+                    Stroke::new(2.0, colors.accent),
+                    egui::StrokeKind::Outside,
+                );
+            }
+        }
+    }
+    if plan.trim_marks_outcome == crate::print_layout::TrimMarksOutcome::Fit {
+        for line in &plan.trim_mark_lines {
+            let p0 = Pos2::new(
+                sheet_rect.min.x + (line.x0_pt as f32) * scale,
+                sheet_rect.min.y + (line.y0_pt as f32) * scale,
+            );
+            let p1 = Pos2::new(
+                sheet_rect.min.x + (line.x1_pt as f32) * scale,
+                sheet_rect.min.y + (line.y1_pt as f32) * scale,
+            );
+            painter.line_segment([p0, p1], Stroke::new(1.0, Color32::BLACK));
+        }
+    }
+}
+
+fn render_print_status_banners(
+    ui: &mut egui::Ui,
+    actions: &mut Vec<UiAction>,
+    frame: &UiFrameOwned,
+    print: &PrintUiState,
+    colors: ChromeColors,
+) {
+    let language = frame.language;
+    if print.numeric_input_invalid {
+        render_print_notice_box(
+            ui,
+            colors,
+            language.text(tr!("Dimensions must be positive numbers.")),
+            None,
+        );
+    }
+    if let Err(crate::print_layout::PrintValidationError::ExceedsPrintableArea {
+        needed_width_pt,
+        needed_height_pt,
+        available_width_pt,
+        available_height_pt,
+    }) = print.plan
+    {
+        let needed = format_print_pair(language, print.unit, needed_width_pt, needed_height_pt);
+        let available = format_print_pair(
+            language,
+            print.unit,
+            available_width_pt,
+            available_height_pt,
+        );
+        let msg = language
+            .fill(
+                tr!(
+                    "Chosen dimensions ({needed}) exceed the printable area ({available}). Choose smaller dimensions or a larger paper size; viewr will not shrink or stretch exact prints."
+                ),
+                &[("needed", &needed), ("available", &available)],
+            )
+            .into_string();
+        render_print_notice_box(ui, colors, &msg, None);
+    } else if let Ok(plan) = &print.plan {
+        if let Some(alt) = plan.no_shrink_alternative {
+            let msg = match alt {
+                crate::print_layout::NoShrinkAlternative::TwoRowL => language.text(tr!(
+                    "Arranged in a no-shrink two-row L layout so every photo keeps its exact physical size."
+                )),
+                crate::print_layout::NoShrinkAlternative::SingleColumn
+                | crate::print_layout::NoShrinkAlternative::Grid { .. } => language.text(tr!(
+                    "Arranged in a no-shrink multi-photo layout so every photo keeps its exact physical size."
+                )),
+            };
+            render_print_notice_box(ui, colors, msg, None);
+        }
+        if plan.trim_marks_outcome == crate::print_layout::TrimMarksOutcome::CannotFitOfferOmit {
+            let msg = language.text(tr!(
+                "Images fit at exact size, but trim marks extend past the printable area. Omit trim marks to keep the exact photo sizes."
+            ));
+            let omit_label = language.text(tr!("Omit trim marks"));
+            render_print_notice_box(
+                ui,
+                colors,
+                msg,
+                Some((omit_label, UiAction::PrintOmitTrimMarks, actions)),
+            );
+        }
+        if plan.resolution_quality() == crate::print_layout::PrintResolutionQuality::Low {
+            render_print_notice_box(
+                ui,
+                colors,
+                language.text(tr!(
+                    "Low source resolution for this print size (under 150 PPI); details may appear soft."
+                )),
+                None,
+            );
+        }
+    }
+    if let Some(notice) = &print.notice {
+        let text = format_print_notice(language, print.unit, notice);
+        render_print_notice_box(ui, colors, &text, None);
+    } else if !cfg!(target_os = "windows") {
+        render_print_notice_box(
+            ui,
+            colors,
+            language.text(tr!(
+                "Native system printing is not yet qualified on this platform. Use Export PDF... to create an exact-point PDF locally."
+            )),
+            None,
+        );
+    }
+}
+
+fn format_print_notice(
+    language: Language,
+    unit: crate::print_layout::MeasurementUnit,
+    notice: &PrintNotice,
+) -> String {
+    match notice {
+        PrintNotice::Applied => language
+            .text(tr!(
+                "Printer settings applied to the preview. No print job was sent."
+            ))
+            .to_owned(),
+        PrintNotice::NeedsReconfirmation {
+            width_pt,
+            height_pt,
+        } => {
+            let w = language.format_decimal(unit.from_points(*width_pt), 2);
+            let h = language.format_decimal(unit.from_points(*height_pt), 2);
+            let unit_label = language.text(unit.suffix());
+            language
+                .fill(
+                    tr!(
+                        "Printer settings changed ({width} x {height} {unit}). Review the updated preview, then select Print to confirm."
+                    ),
+                    &[("width", &w), ("height", &h), ("unit", unit_label)],
+                )
+                .into_string()
+        }
+        PrintNotice::BlockedMarginsClip {
+            needed_w_pt,
+            needed_h_pt,
+            available_w_pt,
+            available_h_pt,
+        } => {
+            let needed = format_print_pair(language, unit, *needed_w_pt, *needed_h_pt);
+            let available = format_print_pair(language, unit, *available_w_pt, *available_h_pt);
+            language
+                .fill(
+                    tr!(
+                        "Printer margins clip the exact print layout ({needed} needed, {available} printable). Adjust the size or paper before printing."
+                    ),
+                    &[("needed", &needed), ("available", &available)],
+                )
+                .into_string()
+        }
+        PrintNotice::BlockedIncompatibleScaling(scaling) => {
+            let detail = match scaling {
+                crate::print_layout::DriverScalingStatus::ScaledPercent(percent) => language
+                    .fill(
+                        tr!("driver scaling at {percent}%"),
+                        &[("percent", &percent.to_string())],
+                    )
+                    .into_string(),
+                crate::print_layout::DriverScalingStatus::BorderlessAutoExpand => {
+                    language.text(tr!("borderless auto-expansion")).to_owned()
+                }
+                crate::print_layout::DriverScalingStatus::Unknown
+                | crate::print_layout::DriverScalingStatus::Exact100Percent => {
+                    language.text(tr!("unknown driver scaling")).to_owned()
+                }
+            };
+            language
+                .fill(
+                    tr!(
+                        "Exact physical size is unverified because the printer driver reported {detail}. Export an exact-point PDF or choose 100% unscaled output."
+                    ),
+                    &[("detail", &detail)],
+                )
+                .into_string()
+        }
+        PrintNotice::PlatformNativeUnavailable => language
+            .text(tr!(
+                "Native system printing is not yet qualified on this platform. Use Export PDF... to create an exact-point PDF locally."
+            ))
+            .to_owned(),
+        PrintNotice::Error(error) => language
+            .fill(tr!("Print failed: {error}"), &[("error", error)])
+            .into_string(),
+    }
+}
+
+fn render_print_notice_box(
+    ui: &mut egui::Ui,
+    colors: ChromeColors,
+    text: &str,
+    action: Option<(&str, UiAction, &mut Vec<UiAction>)>,
+) {
+    Frame::new()
+        .fill(colors.raised)
+        .stroke(Stroke::new(1.0, colors.border))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::same(8))
+        .show(ui, |ui| {
+            ui.add(egui::Label::new(RichText::new(text).size(12.0).color(colors.text)).wrap());
+            if let Some((label, pending_action, actions)) = action
+                && ui.button(label).clicked()
+            {
+                actions.push(pending_action);
+            }
+        });
+    ui.add_space(4.0);
+}
+
+fn render_print_controls(
+    ui: &mut egui::Ui,
+    actions: &mut Vec<UiAction>,
+    frame: &UiFrameOwned,
+    print: &PrintUiState,
+    colors: ChromeColors,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(frame.text(tr!("Layout"))).color(colors.muted));
+        if ui
+            .radio(!print.multi_photo, frame.text(tr!("Single photo")))
+            .clicked()
+        {
+            actions.push(UiAction::PrintSetMultiPhoto(false));
+        }
+        if ui
+            .radio(
+                print.multi_photo,
+                frame.text(tr!("Multiple photos per sheet")),
+            )
+            .clicked()
+        {
+            actions.push(UiAction::PrintSetMultiPhoto(true));
+        }
+    });
+    render_print_paper_controls(ui, actions, frame, print, colors);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(frame.text(tr!("Orientation"))).color(colors.muted));
+        if ui
+            .radio(
+                print.orientation == crate::print_layout::PageOrientation::Portrait,
+                frame.text(tr!("Portrait")),
+            )
+            .clicked()
+        {
+            actions.push(UiAction::PrintSetOrientation(
+                crate::print_layout::PageOrientation::Portrait,
+            ));
+        }
+        if ui
+            .radio(
+                print.orientation == crate::print_layout::PageOrientation::Landscape,
+                frame.text(tr!("Landscape")),
+            )
+            .clicked()
+        {
+            actions.push(UiAction::PrintSetOrientation(
+                crate::print_layout::PageOrientation::Landscape,
+            ));
+        }
+        ui.separator();
+        ui.label(RichText::new(frame.text(tr!("Units"))).color(colors.muted));
+        if ui
+            .radio(
+                print.unit == crate::print_layout::MeasurementUnit::Inches,
+                frame.text(tr!("Inches")),
+            )
+            .clicked()
+        {
+            actions.push(UiAction::PrintSetUnit(
+                crate::print_layout::MeasurementUnit::Inches,
+            ));
+        }
+        if ui
+            .radio(
+                print.unit == crate::print_layout::MeasurementUnit::Millimeters,
+                frame.text(tr!("Millimeters")),
+            )
+            .clicked()
+        {
+            actions.push(UiAction::PrintSetUnit(
+                crate::print_layout::MeasurementUnit::Millimeters,
+            ));
+        }
+    });
+    render_print_sizing_controls(ui, actions, frame, print, colors);
+    if print.multi_photo {
+        render_print_multi_controls(ui, actions, frame, print, colors);
+    }
+}
+
+fn render_print_paper_controls(
+    ui: &mut egui::Ui,
+    actions: &mut Vec<UiAction>,
+    frame: &UiFrameOwned,
+    print: &PrintUiState,
+    colors: ChromeColors,
+) {
+    let is_custom = matches!(print.stock, crate::print_layout::PaperStock::Custom { .. });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(frame.text(tr!("Paper size"))).color(colors.muted));
+        for preset in crate::print_layout::PaperStock::PRESETS {
+            if ui
+                .selectable_label(print.stock == preset, frame.text(preset.catalog_label()))
+                .clicked()
+            {
+                actions.push(UiAction::PrintSetStock(preset));
+            }
+        }
+        if ui
+            .selectable_label(is_custom, frame.text(tr!("Custom paper")))
+            .clicked()
+        {
+            let (def_w, def_h) = print.stock.portrait_points();
+            let custom_width_pt = print
+                .custom_width_text
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .map_or(def_w, |v| print.unit.to_points(v));
+            let custom_height_pt = print
+                .custom_height_text
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .map_or(def_h, |v| print.unit.to_points(v));
+            actions.push(UiAction::PrintSetStock(
+                crate::print_layout::PaperStock::Custom {
+                    width_pt: custom_width_pt,
+                    height_pt: custom_height_pt,
+                },
+            ));
+        }
+    });
+    if is_custom {
+        let mut custom_width_text = print.custom_width_text.clone();
+        let mut custom_height_text = print.custom_height_text.clone();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(frame.text(tr!("Width"))).color(colors.muted));
+            let w_edit = ui.add(
+                egui::TextEdit::singleline(&mut custom_width_text)
+                    .id_salt("print_custom_paper_width_input")
+                    .desired_width(56.0),
+            );
+            ui.label(frame.text(print.unit.suffix()));
+            ui.label(RichText::new(frame.text(tr!("Height"))).color(colors.muted));
+            let h_edit = ui.add(
+                egui::TextEdit::singleline(&mut custom_height_text)
+                    .id_salt("print_custom_paper_height_input")
+                    .desired_width(56.0),
+            );
+            ui.label(frame.text(print.unit.suffix()));
+            if w_edit.changed() || h_edit.changed() {
+                actions.push(UiAction::PrintSetCustomPaperText(
+                    custom_width_text,
+                    custom_height_text,
+                ));
+            }
+        });
+    }
+}
+
+fn render_print_sizing_controls(
+    ui: &mut egui::Ui,
+    actions: &mut Vec<UiAction>,
+    frame: &UiFrameOwned,
+    print: &PrintUiState,
+    colors: ChromeColors,
+) {
+    if !print.multi_photo {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(frame.text(tr!("Sizing"))).color(colors.muted));
+            if ui
+                .radio(
+                    print.sizing == PrintSizingChoice::Fit,
+                    frame.text(tr!("Fit")),
+                )
+                .clicked()
+            {
+                actions.push(UiAction::PrintSetSizing(PrintSizingChoice::Fit));
+            }
+            if ui
+                .radio(
+                    print.sizing == PrintSizingChoice::FillCrop,
+                    frame.text(tr!("Fill / crop")),
+                )
+                .clicked()
+            {
+                actions.push(UiAction::PrintSetSizing(PrintSizingChoice::FillCrop));
+            }
+            if ui
+                .radio(
+                    print.sizing == PrintSizingChoice::ExactSize,
+                    frame.text(tr!("Exact size")),
+                )
+                .clicked()
+            {
+                actions.push(UiAction::PrintSetSizing(PrintSizingChoice::ExactSize));
+            }
+        });
+    }
+    if print.multi_photo || print.sizing == PrintSizingChoice::ExactSize {
+        let mut width_text = print.width_text.clone();
+        let mut height_text = print.height_text.clone();
+        let mut lock_aspect = print.lock_aspect && !print.multi_photo;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(frame.text(tr!("Width"))).color(colors.muted));
+            let w_edit = ui.add(
+                egui::TextEdit::singleline(&mut width_text)
+                    .id_salt("print_width_input")
+                    .desired_width(56.0),
+            );
+            ui.label(frame.text(print.unit.suffix()));
+            if !lock_aspect {
+                ui.label(RichText::new(frame.text(tr!("Height"))).color(colors.muted));
+                let h_edit = ui.add(
+                    egui::TextEdit::singleline(&mut height_text)
+                        .id_salt("print_height_input")
+                        .desired_width(56.0),
+                );
+                ui.label(frame.text(print.unit.suffix()));
+                if h_edit.changed() {
+                    actions.push(UiAction::PrintSetExactDimensionsText(
+                        width_text.clone(),
+                        height_text.clone(),
+                    ));
+                }
+            }
+            if w_edit.changed() {
+                actions.push(UiAction::PrintSetExactDimensionsText(
+                    width_text,
+                    height_text,
+                ));
+            }
+            if !print.multi_photo
+                && ui
+                    .checkbox(&mut lock_aspect, frame.text(tr!("Lock aspect ratio")))
+                    .changed()
+            {
+                actions.push(UiAction::PrintSetLockAspect(lock_aspect));
+            }
+        });
+    }
+    if (print.sizing != PrintSizingChoice::Fit || print.multi_photo)
+        && let Some(slot) = print.slots.get(print.selected_slot)
+    {
+        let mut ox = slot.offset_x;
+        let mut oy = slot.offset_y;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(frame.text(tr!("Crop offset X"))).color(colors.muted));
+            let rx = ui.add(egui::Slider::new(&mut ox, -1.0..=1.0).show_value(false));
+            ui.label(RichText::new(frame.text(tr!("Crop offset Y"))).color(colors.muted));
+            let ry = ui.add(egui::Slider::new(&mut oy, -1.0..=1.0).show_value(false));
+            if rx.changed() || ry.changed() {
+                actions.push(UiAction::PrintSetSlotOffset(print.selected_slot, ox, oy));
+            }
+        });
+    }
+}
+
+fn render_print_multi_controls(
+    ui: &mut egui::Ui,
+    actions: &mut Vec<UiAction>,
+    frame: &UiFrameOwned,
+    print: &PrintUiState,
+    colors: ChromeColors,
+) {
+    let mut gap_text = print.gap_text.clone();
+    let mut trim_marks = print.trim_marks;
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(frame.text(tr!("Gap"))).color(colors.muted));
+        if ui
+            .add(
+                egui::TextEdit::singleline(&mut gap_text)
+                    .id_salt("print_gap_input")
+                    .desired_width(48.0),
+            )
+            .changed()
+        {
+            actions.push(UiAction::PrintSetGapText(gap_text));
+        }
+        ui.label(frame.text(print.unit.suffix()));
+        if ui
+            .checkbox(&mut trim_marks, frame.text(tr!("Trim marks")))
+            .changed()
+        {
+            actions.push(UiAction::PrintSetTrimMarks(trim_marks));
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(frame.text(tr!("Photos on sheet"))).color(colors.muted));
+        if ui
+            .add_enabled(
+                print.slots.len() < crate::print_layout::MAX_MULTI_PHOTO_TILES,
+                egui::Button::new(frame.text(tr!("Add current photo"))),
+            )
+            .clicked()
+        {
+            actions.push(UiAction::PrintAddCurrentSlot);
+        }
+        if ui
+            .add_enabled(
+                print.can_add_folder_photo
+                    && print.slots.len() < crate::print_layout::MAX_MULTI_PHOTO_TILES,
+                egui::Button::new(frame.text(tr!("Add folder photo"))),
+            )
+            .clicked()
+        {
+            actions.push(UiAction::PrintAddNextFolderSlot);
+        }
+        if ui
+            .add_enabled(
+                print.slots.len() > 1,
+                egui::Button::new(frame.text(tr!("Remove slot"))),
+            )
+            .clicked()
+        {
+            actions.push(UiAction::PrintRemoveSlot(print.selected_slot));
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        for (index, slot) in print.slots.iter().enumerate() {
+            let label = frame
+                .language
+                .fill(
+                    tr!("Slot {slot}: {name}"),
+                    &[("slot", &(index + 1).to_string()), ("name", &slot.name)],
+                )
+                .into_string();
+            if ui
+                .selectable_label(index == print.selected_slot, label)
+                .clicked()
+            {
+                actions.push(UiAction::PrintSelectSlot(index));
+            }
+        }
+    });
+}
+
+fn render_print_geometry_readouts(
+    ui: &mut egui::Ui,
+    frame: &UiFrameOwned,
+    print: &PrintUiState,
+    colors: ChromeColors,
+) {
+    let language = frame.language;
+    let unit = print.unit;
+    let unit_label = language.text(unit.suffix());
+    let (page, printable, first_tile, min_ppi) = match &print.plan {
+        Ok(plan) => (
+            plan.page_size_pt,
+            plan.printable_rect_pt,
+            plan.tiles.first().copied(),
+            Some(plan.min_effective_ppi),
+        ),
+        Err(_) => (
+            print.stock.page_size(print.orientation),
+            print.stock.default_printable_rect(print.orientation),
+            None,
+            None,
+        ),
+    };
+    let page_line = language
+        .fill(
+            tr!("Page: {width} x {height} {unit} ({pts_w} x {pts_h} pt)"),
+            &[
+                (
+                    "width",
+                    &language.format_decimal(unit.from_points(page.width_pt), 2),
+                ),
+                (
+                    "height",
+                    &language.format_decimal(unit.from_points(page.height_pt), 2),
+                ),
+                ("unit", unit_label),
+                ("pts_w", &language.format_decimal(page.width_pt, 1)),
+                ("pts_h", &language.format_decimal(page.height_pt, 1)),
+            ],
+        )
+        .into_string();
+    let printable_line = language
+        .fill(
+            tr!("Printable area: {width} x {height} {unit}"),
+            &[
+                (
+                    "width",
+                    &language.format_decimal(unit.from_points(printable.width_pt), 2),
+                ),
+                (
+                    "height",
+                    &language.format_decimal(unit.from_points(printable.height_pt), 2),
+                ),
+                ("unit", unit_label),
+            ],
+        )
+        .into_string();
+    let margins_line = language
+        .fill(
+            tr!("Margins: L {left}, T {top}, R {right}, B {bottom} {unit}"),
+            &[
+                (
+                    "left",
+                    &language.format_decimal(unit.from_points(printable.left_pt), 2),
+                ),
+                (
+                    "top",
+                    &language.format_decimal(unit.from_points(printable.top_pt), 2),
+                ),
+                (
+                    "right",
+                    &language.format_decimal(unit.from_points(printable.right_margin_pt(page)), 2),
+                ),
+                (
+                    "bottom",
+                    &language.format_decimal(unit.from_points(printable.bottom_margin_pt(page)), 2),
+                ),
+                ("unit", unit_label),
+            ],
+        )
+        .into_string();
+    ui.label(RichText::new(page_line).size(11.5).color(colors.muted));
+    ui.label(RichText::new(printable_line).size(11.5).color(colors.muted));
+    ui.label(RichText::new(margins_line).size(11.5).color(colors.muted));
+    if let Some(tile) = first_tile {
+        render_print_tile_readout(ui, language, unit, tile, min_ppi, colors);
+    }
+}
+
+fn render_print_tile_readout(
+    ui: &mut egui::Ui,
+    language: Language,
+    unit: crate::print_layout::MeasurementUnit,
+    tile: crate::print_layout::PrintTilePlacement,
+    min_ppi: Option<f64>,
+    colors: ChromeColors,
+) {
+    let unit_label = language.text(unit.suffix());
+    let photo_line = language
+        .fill(
+            tr!("Printed photo: {width} x {height} {unit} ({pts_w} x {pts_h} pt)"),
+            &[
+                (
+                    "width",
+                    &language.format_decimal(unit.from_points(tile.dest_pt.width_pt), 2),
+                ),
+                (
+                    "height",
+                    &language.format_decimal(unit.from_points(tile.dest_pt.height_pt), 2),
+                ),
+                ("unit", unit_label),
+                ("pts_w", &language.format_decimal(tile.dest_pt.width_pt, 1)),
+                ("pts_h", &language.format_decimal(tile.dest_pt.height_pt, 1)),
+            ],
+        )
+        .into_string();
+    let effective_ppi = min_ppi.unwrap_or_else(|| tile.effective_ppi_x.min(tile.effective_ppi_y));
+    let dpi = effective_ppi.round() as i64;
+    let dpi_line = language
+        .fill(
+            tr!("Source resolution: {dpi} PPI"),
+            &[("dpi", &dpi.to_string())],
+        )
+        .into_string();
+    ui.label(RichText::new(photo_line).size(11.5).color(colors.text));
+    ui.label(RichText::new(dpi_line).size(11.5).color(colors.muted));
+}
+
 fn rating_disclosure_accessible_description(
     language: Language,
     title: &str,
@@ -5379,6 +6783,32 @@ fn render_save_path_entry(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, frame:
             mark_as_polite_status(&response);
         });
     }
+    ui.horizontal_wrapped(|ui| {
+        for (label, ext) in [
+            ("JPEG", "jpg"),
+            ("PNG", "png"),
+            ("WebP", "webp"),
+            ("BMP", "bmp"),
+            ("TIFF", "tif"),
+            ("QOI", "qoi"),
+        ] {
+            let base = frame.save_path_text.trim();
+            let active = std::path::Path::new(base)
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| {
+                    e.eq_ignore_ascii_case(ext)
+                        || (ext == "jpg" && e.eq_ignore_ascii_case("jpeg"))
+                        || (ext == "tif" && e.eq_ignore_ascii_case("tiff"))
+                });
+            if !base.is_empty() && ui.selectable_label(active, label).clicked() {
+                let updated = std::path::Path::new(base).with_extension(ext);
+                actions.push(UiAction::SetSavePathText(
+                    updated.to_string_lossy().into_owned(),
+                ));
+            }
+        }
+    });
 }
 
 const HEAL_SLIDER_FOCUSED_KEY: &str = "heal_slider_focused";
@@ -6960,6 +8390,7 @@ fn render_crop_toolbar(
                                 );
                                 ui.separator();
                                 crop_ratio_picker(ui, frame, actions);
+                                crop_guide_controls(ui, frame, actions);
                                 let can_swap = match frame.crop_ratio {
                                     crate::crop::CropRatio::Free => false,
                                     crate::crop::CropRatio::Original => frame
@@ -6980,28 +8411,7 @@ fn render_crop_toolbar(
                                 {
                                     actions.push(UiAction::SwapCropRatio);
                                 }
-                                ui.separator();
-                                let apply = ui.add_enabled(
-                                    chrome.is_enabled(ChromeControl::ApplyCrop),
-                                    egui::Button::new(
-                                        RichText::new(frame.text(tr!("Apply")))
-                                            .color(colors.accent_ink),
-                                    )
-                                    .fill(colors.accent),
-                                );
-                                apply.ctx.accesskit_node_builder(apply.id, |node| {
-                                    node.set_keyboard_shortcut("Enter");
-                                });
-                                if apply.clicked() {
-                                    actions.push(UiAction::ApplyCrop);
-                                }
-                                let cancel = ui.button(frame.text(tr!("Cancel")));
-                                cancel.ctx.accesskit_node_builder(cancel.id, |node| {
-                                    node.set_keyboard_shortcut("Esc");
-                                });
-                                if cancel.clicked() {
-                                    actions.push(UiAction::CancelCrop);
-                                }
+                                crop_toolbar_commit_buttons(ui, frame, chrome, actions, colors);
                             });
                             ui.separator();
                             let move_hint = if cfg!(target_os = "macos") {
@@ -7029,6 +8439,68 @@ fn render_crop_toolbar(
 
 fn fixed_ratio_label(language: Language, width: &str, height: &str) -> String {
     crate::image_info::fixed_ratio_text(language, width, height)
+}
+
+fn crop_toolbar_commit_buttons(
+    ui: &mut egui::Ui,
+    frame: &UiFrameOwned,
+    chrome: ChromeViewModel,
+    actions: &mut Vec<UiAction>,
+    colors: ChromeColors,
+) {
+    ui.separator();
+    let apply = ui.add_enabled(
+        chrome.is_enabled(ChromeControl::ApplyCrop),
+        egui::Button::new(RichText::new(frame.text(tr!("Apply"))).color(colors.accent_ink))
+            .fill(colors.accent),
+    );
+    apply.ctx.accesskit_node_builder(apply.id, |node| {
+        node.set_keyboard_shortcut("Enter");
+    });
+    if apply.clicked() {
+        actions.push(UiAction::ApplyCrop);
+    }
+    let cancel = ui.button(frame.text(tr!("Cancel")));
+    cancel.ctx.accesskit_node_builder(cancel.id, |node| {
+        node.set_keyboard_shortcut("Esc");
+    });
+    if cancel.clicked() {
+        actions.push(UiAction::CancelCrop);
+    }
+}
+
+fn crop_guide_controls(ui: &mut egui::Ui, frame: &UiFrameOwned, actions: &mut Vec<UiAction>) {
+    let label = frame
+        .language
+        .fill(
+            tr!("Guide: {guide}"),
+            &[("guide", frame.text(frame.crop_guide.label()))],
+        )
+        .into_string();
+    ui.menu_button(label, |ui| {
+        ui.set_min_width(180.0);
+        for guide in crate::guides::CompositionGuide::ALL {
+            let entry = frame.text(guide.label());
+            if ui.radio(frame.crop_guide == guide, entry).clicked() {
+                actions.push(UiAction::SetCropGuide(guide));
+                ui.close();
+            }
+        }
+    })
+    .response
+    .on_hover_text(frame.text(tr!(
+        "Choose an overlay guide for framing or cropping (K to cycle, Shift+K to flip)"
+    )));
+    if frame.crop_guide.supports_orientation()
+        && ui
+            .button(frame.text(tr!("Flip guide")))
+            .on_hover_text(frame.text(tr!(
+                "Flip the active composition guide orientation clockwise (Shift+K)"
+            )))
+            .clicked()
+    {
+        actions.push(UiAction::FlipGuideOrientation);
+    }
 }
 
 fn crop_ratio_menu_label(frame: &UiFrameOwned) -> String {
@@ -7263,19 +8735,13 @@ fn render_crop_selection(ui: &mut egui::Ui, frame: &UiFrameOwned, actions: &mut 
             Stroke::new(1.5, colors.text),
             egui::StrokeKind::Outside,
         );
-        for fraction in [1.0 / 3.0, 2.0 / 3.0] {
-            let x = egui::lerp(rect.left()..=rect.right(), fraction);
-            let y = egui::lerp(rect.top()..=rect.bottom(), fraction);
-            let grid_stroke = Stroke::new(1.0, with_alpha(colors.text, 130));
-            painter.line_segment(
-                [Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())],
-                grid_stroke,
-            );
-            painter.line_segment(
-                [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
-                grid_stroke,
-            );
-        }
+        paint_composition_guide(
+            &painter,
+            rect,
+            frame.crop_guide,
+            frame.guide_orientation,
+            colors,
+        );
 
         render_crop_handles(
             ui,
@@ -7302,6 +8768,66 @@ fn render_crop_selection(ui: &mut egui::Ui, frame: &UiFrameOwned, actions: &mut 
                 },
                 actions,
             );
+        }
+    }
+}
+
+fn render_view_composition_guide(ui: &mut egui::Ui, frame: &UiFrameOwned, colors: ChromeColors) {
+    let Some([x0, y0, x1, y1]) = frame.image_screen_rect else {
+        return;
+    };
+    let rect = Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1));
+    if rect.width() <= 1.0 || rect.height() <= 1.0 {
+        return;
+    }
+    let image_viewport = image_viewport_rect(ui.ctx(), frame);
+    let painter = ui
+        .ctx()
+        .layer_painter(egui::LayerId::new(
+            egui::Order::Background,
+            egui::Id::unique("view_guide_overlay"),
+        ))
+        .with_clip_rect(image_viewport);
+    paint_composition_guide(
+        &painter,
+        rect,
+        frame.view_guide,
+        frame.guide_orientation,
+        colors,
+    );
+}
+
+fn paint_composition_guide(
+    painter: &egui::Painter,
+    rect: Rect,
+    guide: crate::guides::CompositionGuide,
+    orientation: crate::guides::GuideOrientation,
+    colors: ChromeColors,
+) {
+    let geometry =
+        crate::guides::compute_guide_geometry(guide, orientation, rect.width(), rect.height());
+    let map = |pt: [f32; 2]| Pos2::new(rect.min.x + pt[0], rect.min.y + pt[1]);
+    let halo = Stroke::new(2.2, with_alpha(colors.panel, 110));
+    let subtle_halo = Stroke::new(1.6, with_alpha(colors.panel, 70));
+    let primary = Stroke::new(1.1, with_alpha(colors.text, 185));
+    let subtle = Stroke::new(0.85, with_alpha(colors.text, 110));
+    for (a, b) in geometry.subtle_lines {
+        let p0 = map(a);
+        let p1 = map(b);
+        painter.line_segment([p0, p1], subtle_halo);
+        painter.line_segment([p0, p1], subtle);
+    }
+    for (a, b) in geometry.primary_lines {
+        let p0 = map(a);
+        let p1 = map(b);
+        painter.line_segment([p0, p1], halo);
+        painter.line_segment([p0, p1], primary);
+    }
+    for curve in geometry.curves {
+        let mapped: Vec<Pos2> = curve.into_iter().map(map).collect();
+        if mapped.len() >= 2 {
+            painter.add(egui::Shape::line(mapped.clone(), halo));
+            painter.add(egui::Shape::line(mapped, primary));
         }
     }
 }
@@ -7699,6 +9225,23 @@ mod tests {
         }
     }
 
+    fn accessibility_test_filmstrip() -> Vec<FilmstripItem> {
+        vec![
+            FilmstripItem {
+                index: 0,
+                position: 1,
+                name: "current.png".to_owned(),
+                texture: None,
+            },
+            FilmstripItem {
+                index: 1,
+                position: 2,
+                name: "second.png".to_owned(),
+                texture: None,
+            },
+        ]
+    }
+
     fn accessibility_test_frame() -> UiFrameOwned {
         UiFrameOwned {
             dock: accessibility_test_dock(),
@@ -7714,6 +9257,7 @@ mod tests {
             show_update: false,
             show_preferences: false,
             show_file_associations: false,
+            print: None,
             folder_sort: crate::fs::FolderSort::Latest,
             language_preference: crate::locale::Preference::System,
             language: crate::locale::Language::English,
@@ -7757,6 +9301,13 @@ mod tests {
             decoder_detail: None,
             load_retry_allowed: true,
             save_busy: false,
+            print_busy: false,
+            resize_busy: false,
+            resize: None,
+            crop_guide: crate::guides::CompositionGuide::RuleOfThirds,
+            view_guide: crate::guides::CompositionGuide::Off,
+            guide_orientation: crate::guides::GuideOrientation::default(),
+            image_screen_rect: None,
             copy_busy: false,
             save_overwrite_pending: false,
             save_recovery_unsettled: false,
@@ -7774,20 +9325,7 @@ mod tests {
             toast: None,
             mosaic: None,
             compare: None,
-            filmstrip: vec![
-                FilmstripItem {
-                    index: 0,
-                    position: 1,
-                    name: "current.png".to_owned(),
-                    texture: None,
-                },
-                FilmstripItem {
-                    index: 1,
-                    position: 2,
-                    name: "second.png".to_owned(),
-                    texture: None,
-                },
-            ],
+            filmstrip: accessibility_test_filmstrip(),
             crop_screen: None,
             crop_uv: None,
             crop_swaps_axes: false,
@@ -8528,6 +10066,10 @@ mod tests {
         let _ = UiAction::CloseFileAssociations;
         let _ = UiAction::ShowAbout;
         let _ = UiAction::CloseAbout;
+        let _ = UiAction::ShowPrint;
+        let _ = UiAction::ClosePrint;
+        let _ = UiAction::PrintSubmit;
+        let _ = UiAction::PrintExportPdf;
         let _ = UiAction::ShowUpdate;
         let _ = UiAction::CloseUpdate;
     }
@@ -13078,6 +14620,65 @@ mod tests {
         );
     }
 
+    fn pseudo_resize_frame(frame: &mut UiFrameOwned) {
+        frame.resize = Some(super::ResizeUiState {
+            source_size: (1920, 1080),
+            width_text: "960".to_owned(),
+            height_text: "540".to_owned(),
+            lock_aspect: true,
+            filter: crate::edit::ResizeFilter::Lanczos3,
+            validation_error: None,
+            busy: false,
+        });
+    }
+
+    fn pseudo_print_preview_frame(frame: &mut UiFrameOwned) {
+        let stock = crate::print_layout::PaperStock::Photo4x6In;
+        let orientation = crate::print_layout::PageOrientation::Landscape;
+        let page = stock.page_size(orientation);
+        let printable = stock.default_printable_rect(orientation);
+        let plan = crate::print_layout::plan_single_photo(
+            (1920, 1080),
+            page,
+            printable,
+            orientation,
+            crate::print_layout::PrintSizingMode::ExactSize {
+                width_pt: 1.8 * crate::print_layout::POINTS_PER_INCH,
+                height_pt: 1.8 * crate::print_layout::POINTS_PER_INCH,
+                lock_aspect: false,
+                offset_x: 0.0,
+                offset_y: 0.0,
+            },
+        );
+        frame.print = Some(super::PrintUiState {
+            multi_photo: false,
+            stock,
+            custom_width_text: "4.0".to_owned(),
+            custom_height_text: "6.0".to_owned(),
+            orientation,
+            sizing: super::PrintSizingChoice::ExactSize,
+            unit: crate::print_layout::MeasurementUnit::Inches,
+            width_text: "1.8".to_owned(),
+            height_text: "1.8".to_owned(),
+            lock_aspect: false,
+            gap_text: "0.1".to_owned(),
+            trim_marks: false,
+            slots: vec![super::PrintSlotUi {
+                name: "current.png".to_owned(),
+                source_size: (1920, 1080),
+                offset_x: 0.0,
+                offset_y: 0.0,
+                texture: None,
+            }],
+            selected_slot: 0,
+            can_add_folder_photo: true,
+            plan,
+            numeric_input_invalid: false,
+            notice: None,
+            busy: false,
+        });
+    }
+
     /// Every interface state the pseudo-language test renders, by name.
     fn pseudo_language_scenarios() -> Vec<(&'static str, UiFrameOwned)> {
         fn variant(mutate: impl FnOnce(&mut UiFrameOwned)) -> UiFrameOwned {
@@ -13177,6 +14778,8 @@ mod tests {
                     frame.load_error = Some("truncated".to_owned());
                 }),
             ),
+            ("print preview", variant(pseudo_print_preview_frame)),
+            ("resize image", variant(pseudo_resize_frame)),
         ]
     }
 
@@ -15082,7 +16685,7 @@ mod tests {
         for language in languages {
             let close_label = language.text(tr!("Close"));
             let cancel_label = language.text(tr!("Cancel"));
-            for modal_case in 0..7 {
+            for modal_case in 0..9 {
                 let context = egui::Context::default();
                 context.enable_accesskit();
                 let mut frame = accessibility_test_frame();
@@ -15118,6 +16721,14 @@ mod tests {
                                 crate::ratings::Rating::new(4).unwrap(),
                             ));
                         frame.pending_rating_disclosure_name = Some("photo.jpg".to_owned());
+                        cancel_label
+                    }
+                    7 => {
+                        pseudo_print_preview_frame(&mut frame);
+                        cancel_label
+                    }
+                    8 => {
+                        pseudo_resize_frame(&mut frame);
                         cancel_label
                     }
                     _ => unreachable!(),

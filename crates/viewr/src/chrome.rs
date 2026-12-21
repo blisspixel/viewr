@@ -536,6 +536,8 @@ pub(crate) struct ChromeInput {
     pub is_opening: bool,
     pub load_failed: bool,
     pub save_busy: bool,
+    pub print_busy: bool,
+    pub resize_busy: bool,
     /// A clipboard copy is running, so animation playback stays with frame step.
     pub copy_busy: bool,
     pub crop_busy: bool,
@@ -574,6 +576,8 @@ pub(crate) enum ChromeControl {
     Reload,
     OpenWith,
     SaveAs,
+    Print,
+    Resize,
     MoveToTrash,
     PermanentDelete,
     UndoTrash,
@@ -601,6 +605,8 @@ impl ChromeControl {
         Self::Reload,
         Self::OpenWith,
         Self::SaveAs,
+        Self::Print,
+        Self::Resize,
         Self::MoveToTrash,
         Self::PermanentDelete,
         Self::UndoTrash,
@@ -755,6 +761,7 @@ impl ChromeViewModel {
                     && !self.input.rating_write_busy
                     && !self.input.save_busy
                     && !self.input.crop_busy
+                    && !self.input.resize_busy
                     && !self.input.is_cropping
                     && !self.input.heal_busy
                     && !self.input.heal_painting
@@ -764,7 +771,9 @@ impl ChromeViewModel {
             ChromeControl::Reload => {
                 current && !self.input.heal_painting && !self.input.rating_discovery_busy
             }
-            ChromeControl::PermanentDelete => self.exclusive_current_action_ready(),
+            ChromeControl::PermanentDelete | ChromeControl::Resize => {
+                self.exclusive_current_action_ready()
+            }
             ChromeControl::EditTransform => self.transform_action_ready(),
             ChromeControl::OpenWith => {
                 self.exclusive_current_action_ready()
@@ -778,6 +787,13 @@ impl ChromeViewModel {
                     && !self.input.heal_painting
                     && !self.input.is_cropping
                     && !self.input.save_recovery_unsettled
+            }
+            ChromeControl::Print => {
+                current
+                    && !self.input.print_busy
+                    && !self.input.dock.heal_active
+                    && !self.input.heal_painting
+                    && !self.input.is_cropping
             }
             ChromeControl::MoveToTrash => {
                 self.trash_submission_ready() && !self.input.restore_recovery_unsettled
@@ -808,6 +824,7 @@ impl ChromeViewModel {
                     && !self.input.heal_busy
                     && !self.input.heal_painting
                     && !self.input.crop_busy
+                    && !self.input.resize_busy
                     && !self.input.crop_recovery_unsettled
             }
             ChromeControl::RatingMenu => !self.input.rating_write_busy,
@@ -1070,6 +1087,7 @@ impl ChromeViewModel {
 
     const fn browse_action_ready(self) -> bool {
         !self.input.crop_busy
+            && !self.input.resize_busy
             && !self.input.save_busy
             && !self.input.heal_busy
             && !self.input.heal_painting
@@ -1109,6 +1127,7 @@ impl ChromeViewModel {
             && !self.input.is_loading
             && !self.input.load_failed
             && !self.input.crop_busy
+            && !self.input.resize_busy
             && !self.input.save_busy
             && !self.input.heal_busy
             && !self.input.heal_painting
@@ -1131,7 +1150,9 @@ impl ChromeViewModel {
     const fn exclusive_work_clear(self) -> bool {
         !self.input.is_loading
             && !self.input.crop_busy
+            && !self.input.resize_busy
             && !self.input.save_busy
+            && !self.input.print_busy
             && !self.input.heal_busy
             && !self.input.heal_painting
             && !self.input.curation_busy
@@ -1159,7 +1180,9 @@ impl ChromeViewModel {
             && !self.input.is_loading
             && !self.input.load_failed
             && !self.input.crop_busy
+            && !self.input.resize_busy
             && !self.input.save_busy
+            && !self.input.print_busy
             && !self.input.curation_busy
             && !self.input.rating_write_busy
     }
@@ -1167,7 +1190,9 @@ impl ChromeViewModel {
     const fn curation_action_ready(self) -> bool {
         !self.input.is_loading
             && !self.input.crop_busy
+            && !self.input.resize_busy
             && !self.input.save_busy
+            && !self.input.print_busy
             && !self.input.heal_busy
             && !self.input.is_cropping
             && !self.input.dock.heal_active
@@ -1182,7 +1207,9 @@ impl ChromeViewModel {
             && !self.input.heal_busy
             && !self.input.heal_painting
             && !self.input.crop_busy
+            && !self.input.resize_busy
             && !self.input.save_busy
+            && !self.input.print_busy
             && !self.input.curation_busy
             && !self.input.source_verification_busy
             && !self.input.folder_scan_busy
@@ -1698,6 +1725,8 @@ mod tests {
             is_opening: false,
             load_failed: false,
             save_busy: false,
+            print_busy: false,
+            resize_busy: false,
             copy_busy: false,
             crop_busy: false,
             heal_busy: false,
@@ -1731,7 +1760,7 @@ mod tests {
     #[test]
     fn ready_state_defines_every_control_without_windowing() {
         let model = ChromeViewModel::new(ready_input());
-        assert_eq!(ChromeControl::ALL.len(), 22);
+        assert_eq!(ChromeControl::ALL.len(), 24);
         for &control in ChromeControl::ALL {
             let expected = control != ChromeControl::ApplyCrop;
             assert_eq!(model.is_enabled(control), expected, "{control:?}");
@@ -1786,6 +1815,8 @@ mod tests {
                 ChromeControl::Reload,
                 ChromeControl::OpenWith,
                 ChromeControl::SaveAs,
+                ChromeControl::Print,
+                ChromeControl::Resize,
                 ChromeControl::MoveToTrash,
                 ChromeControl::PermanentDelete,
                 ChromeControl::Crop,
@@ -1810,6 +1841,7 @@ mod tests {
         let model = ChromeViewModel::new(input);
         assert!(model.is_enabled(ChromeControl::UndoEdit));
         assert!(model.is_enabled(ChromeControl::RedoEdit));
+        assert!(!model.is_enabled(ChromeControl::Print));
 
         for blocker in 0..6 {
             let mut input = ready_input();

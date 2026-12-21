@@ -5,6 +5,18 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+- Add `File > Print...` (`Ctrl/Cmd+P`) with actual-size physical print preview (#397):
+  - Support `Fit`, `Fill-crop` (draggable focal offset inside the print box), and `Exact size` modes in inches or millimeters without shrinking images silently.
+  - Keep `4 x 6 in` and `10 x 15 cm` distinct alongside `Letter`, `A4`, and validated `Custom` paper stocks in Portrait and Landscape orientations.
+  - Support multi-photo no-shrink sheet layout with up to 12 photos (including folder additions that skip deferred camera RAW files), configurable gap spacing, and optional trim marks with explicit omit prompts instead of silent downscaling.
+  - Compute effective physical PPI (`PrintResolutionQuality`) across tiles with a low-resolution advisory below 150 PPI.
+  - Export exact-point single-page PDF 1.4 files (`FlateDecode` RGB24 composited over white paper) with `/ViewerPreferences << /PrintScaling /None >>`, deterministic zero-timestamp `/ICCBased` sRGB color space, sequential tile compression, zero path/username/clock emission, and handle-bound atomic file replacement (`write_print_pdf_from_slots`).
+  - On Windows, seed `DEVMODEW` via `PD_RETURNDEFAULT` for the selected stock/orientation, integrate native `PrintDlgExW` and `StretchDIBits` (`HALFTONE` + `SetBrushOrgEx`) with linear `Lanczos3` prescaling for tiles exceeding 2x device resolution, persist `DEVMODEW` / `DEVNAMES` across Apply and reconfirmation prompts, validate `dmSize + dmDriverExtra`, and reject non-100%, N-up, borderless auto-expand, or clipping settings before submitting any spool job. Non-Windows builds show an honest PDF-export-ready notice.
+- Add shared composition guide overlays (`Off`, `Rule of Thirds`, `Golden Ratio`, `Golden Spiral`, `Golden Triangles`, `Diagonals`, `Center Crosshair`) in View and Crop mode, cycled with `K` and flipped across 4 orientations with `Shift+K` while keeping `O` for Open file.
+- Add non-destructive in-memory `Edit > Resize...` (`Ctrl/Cmd+Shift+R`) up to 16,384 px per edge / 64 MP with locked aspect ratio, percent presets (`25%`, `50%`, `75%`, `200%`), four resampling filters (`Lanczos3`, `Catmull-Rom`, `Triangle`, `Nearest`), linear-light IEC 61966-2-1 resampling with bit-exact sRGB LUT round-tripping and transparent straight-alpha premultiplication, bounded sliding-window memory streaming, and cooperative cancellation when closed.
+- Add Save As format extension pills (`JPEG`, `PNG`, `WebP`, `BMP`, `TIFF`, `QOI`) beside File > Save Path and matching native Save As chooser filters.
+- Harden modal/job gating across Print, Resize, Crop, Spot Heal, Save As, rating assignment, and `OpenFile` events, discarding superseded background print-slot decodes and canceled resize results cleanly.
+
 ## 0.8.5 - 2026-12-17
 
 - Fix macOS portable installs missing the decode worker when launched through the command symlink. Doctor and image decoding now look beside the resolved viewer. The macOS update check requires the worker IPC probe to pass through the installed command.

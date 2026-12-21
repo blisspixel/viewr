@@ -202,8 +202,9 @@ pub(crate) fn route_consumed_keyboard_key_with_modifiers(
             let character = character.as_str();
             matches!(character, "+" | "=" | "-" | "_" | "/" | "?" | "[" | "]")
                 || (primary_modifier && matches!(character, "0" | "1"))
+                || (primary_modifier && character.eq_ignore_ascii_case("p"))
                 || [
-                    "o", "t", "g", "i", "r", "l", "h", "v", "s", "c", "j", "u", "f", "z", "y",
+                    "k", "o", "t", "g", "i", "r", "l", "h", "v", "s", "c", "j", "u", "f", "z", "y",
                 ]
                 .iter()
                 .any(|shortcut| character.eq_ignore_ascii_case(shortcut))
@@ -443,6 +444,25 @@ mod tests {
             false,
             false,
             false,
+        ));
+        assert!(!route_consumed_keyboard_key(
+            &Key::Character("p".into()),
+            false,
+            false,
+            false,
+        ));
+        assert!(route_consumed_keyboard_key_with_modifiers(
+            &Key::Character("p".into()),
+            EscapeContext {
+                context_menu_open: false,
+                is_cropping: false,
+                is_healing: false,
+                is_compare: false,
+                is_mosaic: false,
+                empty_rating_filter: false,
+                is_fullscreen: false,
+            },
+            true,
         ));
         assert!(single_key_shortcut_allowed(ModifiersState::default()));
         assert!(single_key_shortcut_allowed(ModifiersState::SHIFT));
@@ -966,6 +986,16 @@ mod tests {
         }
         assert!(!super::route_consumed_keyboard_key_with_modifiers(
             &Key::Character("5".into()),
+            context,
+            true
+        ));
+        assert!(super::route_consumed_keyboard_key_with_modifiers(
+            &Key::Character("k".into()),
+            context,
+            false
+        ));
+        assert!(super::route_consumed_keyboard_key_with_modifiers(
+            &Key::Character("p".into()),
             context,
             true
         ));

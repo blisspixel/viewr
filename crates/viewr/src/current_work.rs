@@ -36,9 +36,11 @@ pub(crate) enum BlockedAction {
     OpenAnotherImage,
     OpenInAnotherApp,
     PermanentlyDelete,
+    PrintImage,
     RedoEdit,
     RefreshHealSource,
     ReloadFile,
+    ResizeImage,
     RestoreFromTrash,
     RetryImageLoad,
     RotateImage,
@@ -64,9 +66,11 @@ impl BlockedAction {
             Self::OpenAnotherImage => "before opening another image",
             Self::OpenInAnotherApp => "before opening the source in another app",
             Self::PermanentlyDelete => "before permanently deleting this file",
+            Self::PrintImage => "before printing",
             Self::RedoEdit => "before redoing an edit",
             Self::RefreshHealSource => "before refreshing the heal source",
             Self::ReloadFile => "before reloading this file",
+            Self::ResizeImage => "before resizing this image",
             Self::RestoreFromTrash => "before restoring files from Trash",
             Self::RetryImageLoad => "before retrying the image load",
             Self::RotateImage => "before rotating the image",
@@ -87,7 +91,9 @@ pub(crate) enum CurrentWork {
     FolderScan,
     ImagePreparation,
     Crop,
+    Resize,
     Save,
+    Print,
     SpotHeal,
     RatingWrite,
 }
@@ -294,7 +300,9 @@ const fn work_source(blocker: CurrentWork) -> &'static str {
         CurrentWork::FolderScan => "the folder scan",
         CurrentWork::ImagePreparation => "image preparation",
         CurrentWork::Crop => "the crop",
+        CurrentWork::Resize => "resizing",
         CurrentWork::Save => "Save As",
+        CurrentWork::Print => "printing",
         CurrentWork::SpotHeal => "Spot Heal",
         CurrentWork::RatingWrite => "the rating update",
     }
@@ -329,7 +337,7 @@ mod tests {
     /// Assertions state the English sentence, so the seam is called with it.
     const EN: Language = Language::English;
     const TRANSLATED: [Language; 3] = [Language::Spanish, Language::French, Language::German];
-    const ACTIONS: [BlockedAction; 22] = [
+    const ACTIONS: [BlockedAction; 24] = [
         BlockedAction::ApplyCrop,
         BlockedAction::Browse,
         BlockedAction::ChangeCrop,
@@ -342,9 +350,11 @@ mod tests {
         BlockedAction::OpenAnotherImage,
         BlockedAction::OpenInAnotherApp,
         BlockedAction::PermanentlyDelete,
+        BlockedAction::PrintImage,
         BlockedAction::RedoEdit,
         BlockedAction::RefreshHealSource,
         BlockedAction::ReloadFile,
+        BlockedAction::ResizeImage,
         BlockedAction::RestoreFromTrash,
         BlockedAction::RetryImageLoad,
         BlockedAction::RotateImage,
@@ -353,7 +363,7 @@ mod tests {
         BlockedAction::Trash,
         BlockedAction::UndoEdit,
     ];
-    const WORKS: [CurrentWork; 10] = [
+    const WORKS: [CurrentWork; 12] = [
         CurrentWork::TrashMove,
         CurrentWork::PermanentDelete,
         CurrentWork::TrashRestore,
@@ -361,7 +371,9 @@ mod tests {
         CurrentWork::FolderScan,
         CurrentWork::ImagePreparation,
         CurrentWork::Crop,
+        CurrentWork::Resize,
         CurrentWork::Save,
+        CurrentWork::Print,
         CurrentWork::SpotHeal,
         CurrentWork::RatingWrite,
     ];

@@ -129,6 +129,10 @@ pub(crate) const ABOUT_SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 action: "Save As",
             },
             ShortcutSpec {
+                keys: "{primary}+P",
+                action: "Print",
+            },
+            ShortcutSpec {
                 keys: "{primary}+Q",
                 action: "Exit",
             },
@@ -210,6 +214,10 @@ pub(crate) const ABOUT_SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 keys: "T G I",
                 action: "Panels",
             },
+            ShortcutSpec {
+                keys: "K / Shift+K",
+                action: "Cycle / flip composition guide",
+            },
         ],
     },
     ShortcutGroup {
@@ -226,6 +234,10 @@ pub(crate) const ABOUT_SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             ShortcutSpec {
                 keys: "C / J",
                 action: "Crop / Spot Heal",
+            },
+            ShortcutSpec {
+                keys: "{primary}+Shift+R",
+                action: "Resize image",
             },
             ShortcutSpec {
                 keys: "Arrows / Shift+Arrows",
@@ -665,7 +677,9 @@ mod tests {
                 "Fit or actual size" => "Actual size",
                 "Tools, folder previews, image information" => "Panels",
                 "Rate or clear rating" => "Clear or set rating",
+                "Composition guide overlay" => "Cycle / flip composition guide",
                 "Reload after an external edit" => "Reload file",
+                "Print or export PDF" => "Print",
                 "Move current image to Trash" => "Move to Trash",
                 "Undo the latest recoverable Trash action" => "Undo Trash",
                 "Browse with the mouse" => "Back / Forward buttons browse images",

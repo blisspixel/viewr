@@ -155,7 +155,7 @@ pub(crate) fn prepare_image_preview(
     let source_height = f64::from(image.height);
     let target_width = f64::from(spec.width);
     let target_height = f64::from(spec.height);
-    let linear = srgb_decode_table();
+    let linear = crate::color::srgb_decode_table();
 
     for target_y in 0..spec.height {
         if is_cancelled() {
@@ -205,9 +205,9 @@ pub(crate) fn prepare_image_preview(
             .map_err(|_| Error::Gpu("image preview output offset overflowed".into()))?;
             let output = &mut rgba[output_offset..output_offset + 4];
             if alpha_sum > 0.0 {
-                output[0] = linear_to_srgb_byte(red_sum / alpha_sum);
-                output[1] = linear_to_srgb_byte(green_sum / alpha_sum);
-                output[2] = linear_to_srgb_byte(blue_sum / alpha_sum);
+                output[0] = crate::color::linear_to_srgb_byte(red_sum / alpha_sum);
+                output[1] = crate::color::linear_to_srgb_byte(green_sum / alpha_sum);
+                output[2] = crate::color::linear_to_srgb_byte(blue_sum / alpha_sum);
             }
             output[3] = unit_to_byte(alpha_sum / total_weight.max(f32::EPSILON));
         }
@@ -341,7 +341,7 @@ pub(crate) fn premultiply_linear_rgba8(straight_srgb: &[u8]) -> Result<Vec<u8>, 
             Error::Gpu(format!("could not allocate premultiplied display: {error}"))
         })?;
     out.resize(straight_srgb.len(), 0);
-    let linear = srgb_decode_table();
+    let linear = crate::color::srgb_decode_table();
     for (src, dst) in straight_srgb
         .as_chunks::<4>()
         .0
@@ -355,41 +355,6 @@ pub(crate) fn premultiply_linear_rgba8(straight_srgb: &[u8]) -> Result<Vec<u8>, 
         dst[3] = src[3];
     }
     Ok(out)
-}
-
-fn srgb_decode_table() -> &'static [f32; 256] {
-    static TABLE: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
-    TABLE.get_or_init(|| {
-        std::array::from_fn(|index| {
-            let encoded = index as f32 / 255.0;
-            if encoded <= 0.040_45 {
-                encoded / 12.92
-            } else {
-                ((encoded + 0.055) / 1.055).powf(2.4)
-            }
-        })
-    })
-}
-
-fn linear_to_srgb_byte(linear: f32) -> u8 {
-    const STEPS: usize = 4096;
-    static TABLE: std::sync::OnceLock<[u8; STEPS + 1]> = std::sync::OnceLock::new();
-    let table = TABLE.get_or_init(|| {
-        std::array::from_fn(|index| {
-            let linear = index as f32 / STEPS as f32;
-            let encoded = if linear <= 0.003_130_8 {
-                linear * 12.92
-            } else {
-                1.055 * linear.powf(1.0 / 2.4) - 0.055
-            };
-            unit_to_byte(encoded)
-        })
-    });
-    let index = (linear.clamp(0.0, 1.0) * STEPS as f32).round();
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    {
-        table[index as usize]
-    }
 }
 
 fn unit_to_byte(value: f32) -> u8 {

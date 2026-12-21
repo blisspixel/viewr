@@ -347,11 +347,57 @@ pub(crate) fn parse_bounded_icc_profile(bytes: &[u8]) -> Option<moxcms::ColorPro
     moxcms::ColorProfile::new_from_slice_with_options(bytes, options).ok()
 }
 
+/// Canonical IEC 61966-2-1 sRGB byte-to-linear LUT (`0..=255 -> 0.0..=1.0`).
+#[must_use]
+pub(crate) fn srgb_decode_table() -> &'static [f32; 256] {
+    static TABLE: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        std::array::from_fn(|index| {
+            let encoded = index as f32 / 255.0;
+            if encoded <= 0.040_45 {
+                encoded / 12.92
+            } else {
+                ((encoded + 0.055) / 1.055).powf(2.4)
+            }
+        })
+    })
+}
+
+/// Convert a linear light component `[0.0, 1.0]` back to an IEC 61966-2-1 sRGB byte.
+///
+/// Uses a 16,384-step L1-cache-resident table so every byte in `0..=255` round-trips bit-exactly.
+#[must_use]
+pub(crate) fn linear_to_srgb_byte(linear: f32) -> u8 {
+    const STEPS: usize = 16_384;
+    static TABLE: std::sync::OnceLock<[u8; STEPS + 1]> = std::sync::OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        std::array::from_fn(|index| {
+            let value = index as f32 / STEPS as f32;
+            let encoded = if value <= 0.003_130_8 {
+                value * 12.92
+            } else {
+                1.055 * value.powf(1.0 / 2.4) - 0.055
+            };
+            let rounded = (encoded * 255.0).round().clamp(0.0, 255.0);
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            {
+                rounded as u8
+            }
+        })
+    });
+    let index = (linear.clamp(0.0, 1.0) * STEPS as f32).round();
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    {
+        table[index as usize]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         OutputColorSpace, OutputColorTransform, WorkingColorEncoding, WorkingColorSpace,
-        WorkingPixelFormat, parse_bounded_icc_profile, validate_icc_profile_structure,
+        WorkingPixelFormat, linear_to_srgb_byte, parse_bounded_icc_profile, srgb_decode_table,
+        validate_icc_profile_structure,
     };
 
     fn synthetic_icc_with_tags(tags: &[([u8; 4], &[u8])]) -> Vec<u8> {
@@ -523,5 +569,17 @@ mod tests {
         assert_eq!(transform.destination(), OutputColorSpace::Srgb);
         assert!(transform.accepts(WorkingColorEncoding::SRGB_RGBA8));
         assert!(!transform.accepts(WorkingColorEncoding::DISPLAY_P3_RGBA8));
+    }
+
+    #[test]
+    fn srgb_linear_roundtrip_is_bit_exact_for_all_256_levels() {
+        let decode = srgb_decode_table();
+        for byte in 0..=255_u8 {
+            assert_eq!(
+                linear_to_srgb_byte(decode[usize::from(byte)]),
+                byte,
+                "sRGB byte {byte} did not round-trip bit-exactly through linear light"
+            );
+        }
     }
 }

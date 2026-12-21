@@ -201,6 +201,576 @@ pub(crate) fn clipboard_image(
     })
 }
 
+/// Largest edge length accepted for an interactive in-memory Resize.
+pub const MAX_RESIZE_EDGE: u32 = 16_384;
+
+/// Largest pixel count accepted for an interactive in-memory Resize (64 megapixels).
+pub const MAX_RESIZE_PIXELS: u64 = 64 * 1024 * 1024;
+
+/// Resampling filter choices for in-memory image Resize.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ResizeFilter {
+    /// High-detail sharpness for downscaling and photographs.
+    #[default]
+    Lanczos3,
+    /// Smooth cubic interpolation with balanced edge contrast.
+    CatmullRom,
+    /// Linear filtering with minimal ringing.
+    Triangle,
+    /// Nearest-neighbor pixel sampling for crisp pixel art.
+    Nearest,
+}
+
+impl ResizeFilter {
+    /// Every supported resampling filter in display order.
+    pub const ALL: [Self; 4] = [
+        Self::Lanczos3,
+        Self::CatmullRom,
+        Self::Triangle,
+        Self::Nearest,
+    ];
+
+    /// Cataloged English label for controls.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Lanczos3 => "Lanczos3",
+            Self::CatmullRom => "Catmull-Rom",
+            Self::Triangle => "Triangle",
+            Self::Nearest => "Nearest",
+        }
+    }
+
+    const fn support(self) -> f32 {
+        match self {
+            Self::Lanczos3 => 3.0,
+            Self::CatmullRom => 2.0,
+            Self::Triangle => 1.0,
+            Self::Nearest => 0.0,
+        }
+    }
+
+    fn kernel(self, x: f32) -> f32 {
+        match self {
+            Self::Triangle => {
+                let a = x.abs();
+                if a < 1.0 { 1.0 - a } else { 0.0 }
+            }
+            Self::CatmullRom => {
+                let a = x.abs();
+                if a < 1.0 {
+                    (1.5 * a * a * a) - (2.5 * a * a) + 1.0
+                } else if a < 2.0 {
+                    (-0.5 * a * a * a) + (2.5 * a * a) - (4.0 * a) + 2.0
+                } else {
+                    0.0
+                }
+            }
+            Self::Lanczos3 => {
+                let a = x.abs();
+                if a >= 3.0 {
+                    0.0
+                } else if a < 1e-6 {
+                    1.0
+                } else {
+                    let px = std::f32::consts::PI * x;
+                    let px3 = px / 3.0;
+                    (px.sin() / px) * (px3.sin() / px3)
+                }
+            }
+            Self::Nearest => 0.0,
+        }
+    }
+}
+
+/// Validate target width and height before allocating a resized pixel buffer.
+///
+/// # Errors
+/// Returns [`Error::Encode`] when either edge is zero or exceeds [`MAX_RESIZE_EDGE`],
+/// or when total pixels exceed [`MAX_RESIZE_PIXELS`].
+pub fn validate_resize_dimensions(width: u32, height: u32) -> Result<(), Error> {
+    if width == 0 || height == 0 {
+        return Err(Error::Encode(
+            "resize width and height must be greater than zero".to_owned(),
+        ));
+    }
+    if width > MAX_RESIZE_EDGE || height > MAX_RESIZE_EDGE {
+        return Err(Error::Encode(format!(
+            "resize dimensions exceed {MAX_RESIZE_EDGE} px limit"
+        )));
+    }
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels > MAX_RESIZE_PIXELS {
+        return Err(Error::Encode(
+            "resize dimensions exceed 64 megapixel limit".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Compute aspect-locked target height for a desired `new_width`.
+#[must_use]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "clamped to 1..=MAX_RESIZE_EDGE before cast"
+)]
+pub fn linked_resize_height(src_width: u32, src_height: u32, new_width: u32) -> u32 {
+    if src_width == 0 || src_height == 0 || new_width == 0 {
+        return src_height.clamp(1, MAX_RESIZE_EDGE);
+    }
+    let num = u64::from(new_width) * u64::from(src_height) + u64::from(src_width) / 2;
+    (num / u64::from(src_width)).clamp(1, u64::from(MAX_RESIZE_EDGE)) as u32
+}
+
+/// Compute aspect-locked target width for a desired `new_height`.
+#[must_use]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "clamped to 1..=MAX_RESIZE_EDGE before cast"
+)]
+pub fn linked_resize_width(src_width: u32, src_height: u32, new_height: u32) -> u32 {
+    if src_width == 0 || src_height == 0 || new_height == 0 {
+        return src_width.clamp(1, MAX_RESIZE_EDGE);
+    }
+    let num = u64::from(new_height) * u64::from(src_width) + u64::from(src_height) / 2;
+    (num / u64::from(src_height)).clamp(1, u64::from(MAX_RESIZE_EDGE)) as u32
+}
+
+/// Compute rounded dimensions for an integer percentage scale factor.
+#[must_use]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "clamped to 1..=MAX_RESIZE_EDGE before cast"
+)]
+pub fn scaled_resize_dimensions(src_width: u32, src_height: u32, percent: u32) -> (u32, u32) {
+    let pct = u64::from(percent.max(1));
+    let width = ((u64::from(src_width) * pct + 50) / 100).clamp(1, u64::from(MAX_RESIZE_EDGE));
+    let height = ((u64::from(src_height) * pct + 50) / 100).clamp(1, u64::from(MAX_RESIZE_EDGE));
+    (width as u32, height as u32)
+}
+
+struct AxisTapRange {
+    start: usize,
+    end: usize,
+    weights_offset: usize,
+}
+
+struct AxisTaps {
+    ranges: Vec<AxisTapRange>,
+    weights: Vec<f32>,
+}
+
+impl AxisTaps {
+    fn build(src_len: u32, dst_len: u32, filter: ResizeFilter) -> Result<Self, Error> {
+        let dst_usize = usize::try_from(dst_len)
+            .map_err(|_| Error::Encode("resize axis exceeds address space".to_owned()))?;
+        let src_i64 = i64::from(src_len);
+        let ratio = (src_len as f32) / (dst_len as f32);
+        let sratio = ratio.max(1.0);
+        let filter_support = filter.support() * sratio;
+
+        let mut ranges = Vec::new();
+        ranges
+            .try_reserve_exact(dst_usize)
+            .map_err(|error| Error::Encode(format!("could not allocate resize taps: {error}")))?;
+        #[allow(clippy::cast_sign_loss)]
+        let est_span = ((2.0 * filter_support).ceil() as usize).saturating_add(2);
+        let est_weights = dst_usize
+            .checked_mul(est_span)
+            .unwrap_or(dst_usize)
+            .min(4 * 1024 * 1024);
+        let mut weights = Vec::new();
+        weights.try_reserve_exact(est_weights).map_err(|error| {
+            Error::Encode(format!("could not allocate resize weights: {error}"))
+        })?;
+
+        for out_i in 0..dst_usize {
+            let center = (out_i as f32 + 0.5) * ratio;
+            let left_i64 = ((center - filter_support).floor() as i64).clamp(0, src_i64 - 1);
+            let right_i64 = ((center + filter_support).ceil() as i64).clamp(left_i64 + 1, src_i64);
+            #[allow(clippy::cast_sign_loss)]
+            let left = left_i64 as usize;
+            #[allow(clippy::cast_sign_loss)]
+            let right = right_i64 as usize;
+            let weights_offset = weights.len();
+            let mut sum = 0.0_f32;
+            for in_i in left..right {
+                let weight = filter.kernel((in_i as f32 + 0.5 - center) / sratio);
+                weights.push(weight);
+                sum += weight;
+            }
+            if sum.abs() > 1e-12 {
+                let inv = 1.0 / sum;
+                for weight in &mut weights[weights_offset..] {
+                    *weight *= inv;
+                }
+            } else if let Some(first) = weights.get_mut(weights_offset) {
+                *first = 1.0;
+                for weight in &mut weights[weights_offset + 1..] {
+                    *weight = 0.0;
+                }
+            }
+            ranges.push(AxisTapRange {
+                start: left,
+                end: right,
+                weights_offset,
+            });
+        }
+        Ok(Self { ranges, weights })
+    }
+
+    fn max_active_ranges(&self) -> usize {
+        // Ranges advance monotonically in `start` and `end`, so a two-pointer scan
+        // finds the peak simultaneous output rows touching any single input row.
+        let mut active_start = 0_usize;
+        let mut max_overlap = 1_usize;
+        for (idx, range) in self.ranges.iter().enumerate() {
+            while active_start < idx && self.ranges[active_start].end <= range.start {
+                active_start += 1;
+            }
+            max_overlap = max_overlap.max(idx - active_start + 1);
+        }
+        max_overlap
+    }
+
+    fn row_weights(&self, row: usize) -> &[f32] {
+        let range = &self.ranges[row];
+        let count = range.end - range.start;
+        &self.weights[range.weights_offset..range.weights_offset + count]
+    }
+}
+
+fn try_alloc_f32_rows(count: usize) -> Result<Vec<[f32; 4]>, Error> {
+    let mut vec = Vec::new();
+    vec.try_reserve_exact(count)
+        .map_err(|error| Error::Encode(format!("could not allocate resize workspace: {error}")))?;
+    vec.resize(count, [0.0; 4]);
+    Ok(vec)
+}
+
+fn resample_horizontal_row(
+    src_row: &[u8],
+    premul: bool,
+    h_taps: &AxisTaps,
+    src_scratch: &mut [[f32; 4]],
+    dst_row: &mut [[f32; 4]],
+) {
+    let linear = crate::color::srgb_decode_table();
+    for (dst, px) in src_scratch.iter_mut().zip(src_row.as_chunks::<4>().0) {
+        let r = linear[usize::from(px[0])];
+        let g = linear[usize::from(px[1])];
+        let b = linear[usize::from(px[2])];
+        if premul {
+            let a = f32::from(px[3]) / 255.0;
+            *dst = [r * a, g * a, b * a, a];
+        } else {
+            *dst = [r, g, b, 1.0];
+        }
+    }
+    for (ox, range) in h_taps.ranges.iter().enumerate() {
+        let weights = h_taps.row_weights(ox);
+        let mut acc = [0.0_f32; 4];
+        for (px, &w) in src_scratch[range.start..range.end]
+            .iter()
+            .zip(weights.iter())
+        {
+            acc[0] += px[0] * w;
+            acc[1] += px[1] * w;
+            acc[2] += px[2] * w;
+            acc[3] += px[3] * w;
+        }
+        dst_row[ox] = acc;
+    }
+}
+
+#[allow(clippy::cast_sign_loss)]
+fn write_rgba_row_from_f32(src_row: &[[f32; 4]], dst_row: &mut [u8], premul: bool) {
+    for (px, dst) in src_row.iter().zip(dst_row.as_chunks_mut::<4>().0) {
+        if premul {
+            let a = px[3].clamp(0.0, 1.0);
+            let a_u8 = (a * 255.0).round().clamp(0.0, 255.0) as u8;
+            if a_u8 == 0 {
+                dst.copy_from_slice(&[0, 0, 0, 0]);
+            } else {
+                let inv_a = 1.0 / a;
+                dst[0] = crate::color::linear_to_srgb_byte(px[0] * inv_a);
+                dst[1] = crate::color::linear_to_srgb_byte(px[1] * inv_a);
+                dst[2] = crate::color::linear_to_srgb_byte(px[2] * inv_a);
+                dst[3] = a_u8;
+            }
+        } else {
+            dst[0] = crate::color::linear_to_srgb_byte(px[0]);
+            dst[1] = crate::color::linear_to_srgb_byte(px[1]);
+            dst[2] = crate::color::linear_to_srgb_byte(px[2]);
+            dst[3] = 255;
+        }
+    }
+}
+
+fn resize_nearest_into(
+    src: &DecodedImage,
+    target_width: u32,
+    target_height: u32,
+    dst: &mut [u8],
+    is_cancelled: &mut impl FnMut() -> bool,
+) -> Result<bool, Error> {
+    let dst_w = target_width as usize;
+    let src_row_bytes = rgba_len(src.width, 1)?;
+    let dst_row_bytes = rgba_len(target_width, 1)?;
+    let mut x_map = Vec::new();
+    x_map
+        .try_reserve_exact(dst_w)
+        .map_err(|error| Error::Encode(format!("could not allocate resize map: {error}")))?;
+    for ox in 0..dst_w {
+        let sx = ((ox as u64 * 2 + 1) * u64::from(src.width) / (u64::from(target_width) * 2))
+            .min(u64::from(src.width - 1)) as usize;
+        x_map.push(sx * 4);
+    }
+    for oy in 0..target_height as usize {
+        if is_cancelled() {
+            return Ok(false);
+        }
+        let sy = ((oy as u64 * 2 + 1) * u64::from(src.height) / (u64::from(target_height) * 2))
+            .min(u64::from(src.height - 1)) as usize;
+        let src_start = sy * src_row_bytes;
+        let src_row = &src.rgba[src_start..src_start + src_row_bytes];
+        let dst_start = oy * dst_row_bytes;
+        let dst_row = &mut dst[dst_start..dst_start + dst_row_bytes];
+        for (&sx_off, dst_px) in x_map.iter().zip(dst_row.as_chunks_mut::<4>().0) {
+            dst_px.copy_from_slice(&src_row[sx_off..sx_off + 4]);
+        }
+    }
+    Ok(true)
+}
+
+fn resize_vertical_upscale(
+    src: &DecodedImage,
+    dst: &mut [u8],
+    h_taps: &AxisTaps,
+    v_taps: &AxisTaps,
+    premul: bool,
+    is_cancelled: &mut impl FnMut() -> bool,
+) -> Result<bool, Error> {
+    let src_w = src.width as usize;
+    let dst_w = h_taps.ranges.len();
+    let src_row_bytes = rgba_len(src.width, 1)?;
+    let dst_row_bytes = dst_w * 4;
+    let ring_rows = v_taps
+        .ranges
+        .iter()
+        .map(|r| r.end - r.start)
+        .max()
+        .unwrap_or(1);
+    let mut ring = try_alloc_f32_rows(ring_rows.saturating_mul(dst_w))?;
+    let mut ring_indices = vec![usize::MAX; ring_rows];
+    let mut src_scratch = try_alloc_f32_rows(src_w)?;
+    let mut out_row = try_alloc_f32_rows(dst_w)?;
+
+    for (oy, v_range) in v_taps.ranges.iter().enumerate() {
+        if is_cancelled() {
+            return Ok(false);
+        }
+        out_row.fill([0.0; 4]);
+        let weights = v_taps.row_weights(oy);
+        for (iy, &w) in (v_range.start..v_range.end).zip(weights.iter()) {
+            let slot = iy % ring_rows;
+            let row_slice = &mut ring[slot * dst_w..(slot + 1) * dst_w];
+            if ring_indices[slot] != iy {
+                let src_start = iy * src_row_bytes;
+                resample_horizontal_row(
+                    &src.rgba[src_start..src_start + src_row_bytes],
+                    premul,
+                    h_taps,
+                    &mut src_scratch,
+                    row_slice,
+                );
+                ring_indices[slot] = iy;
+            }
+            for (acc, px) in out_row.iter_mut().zip(row_slice.iter()) {
+                acc[0] += px[0] * w;
+                acc[1] += px[1] * w;
+                acc[2] += px[2] * w;
+                acc[3] += px[3] * w;
+            }
+        }
+        let dst_start = oy * dst_row_bytes;
+        write_rgba_row_from_f32(
+            &out_row,
+            &mut dst[dst_start..dst_start + dst_row_bytes],
+            premul,
+        );
+    }
+    Ok(true)
+}
+
+fn resize_vertical_downscale(
+    src: &DecodedImage,
+    dst: &mut [u8],
+    h_taps: &AxisTaps,
+    v_taps: &AxisTaps,
+    premul: bool,
+    is_cancelled: &mut impl FnMut() -> bool,
+) -> Result<bool, Error> {
+    let src_w = src.width as usize;
+    let dst_w = h_taps.ranges.len();
+    let dst_h = v_taps.ranges.len();
+    let src_row_bytes = rgba_len(src.width, 1)?;
+    let dst_row_bytes = dst_w * 4;
+    let ring_rows = v_taps.max_active_ranges();
+    let mut ring = try_alloc_f32_rows(ring_rows.saturating_mul(dst_w))?;
+    let mut src_scratch = try_alloc_f32_rows(src_w)?;
+    let mut horiz_row = try_alloc_f32_rows(dst_w)?;
+    let mut next_to_finalize = 0_usize;
+    let mut next_to_activate = 0_usize;
+
+    for iy in 0..src.height as usize {
+        if is_cancelled() {
+            return Ok(false);
+        }
+        while next_to_finalize < dst_h && v_taps.ranges[next_to_finalize].end <= iy {
+            let slot = next_to_finalize % ring_rows;
+            let acc_slice = &mut ring[slot * dst_w..(slot + 1) * dst_w];
+            let dst_start = next_to_finalize * dst_row_bytes;
+            write_rgba_row_from_f32(
+                acc_slice,
+                &mut dst[dst_start..dst_start + dst_row_bytes],
+                premul,
+            );
+            acc_slice.fill([0.0; 4]);
+            next_to_finalize += 1;
+        }
+        while next_to_activate < dst_h && v_taps.ranges[next_to_activate].start <= iy {
+            next_to_activate += 1;
+        }
+        let src_start = iy * src_row_bytes;
+        resample_horizontal_row(
+            &src.rgba[src_start..src_start + src_row_bytes],
+            premul,
+            h_taps,
+            &mut src_scratch,
+            &mut horiz_row,
+        );
+        for oy in next_to_finalize..next_to_activate {
+            let range = &v_taps.ranges[oy];
+            let w = v_taps.row_weights(oy)[iy - range.start];
+            let slot = oy % ring_rows;
+            let acc_slice = &mut ring[slot * dst_w..(slot + 1) * dst_w];
+            for (acc, px) in acc_slice.iter_mut().zip(horiz_row.iter()) {
+                acc[0] += px[0] * w;
+                acc[1] += px[1] * w;
+                acc[2] += px[2] * w;
+                acc[3] += px[3] * w;
+            }
+        }
+    }
+
+    while next_to_finalize < dst_h {
+        let slot = next_to_finalize % ring_rows;
+        let acc_slice = &ring[slot * dst_w..(slot + 1) * dst_w];
+        let dst_start = next_to_finalize * dst_row_bytes;
+        write_rgba_row_from_f32(
+            acc_slice,
+            &mut dst[dst_start..dst_start + dst_row_bytes],
+            premul,
+        );
+        next_to_finalize += 1;
+    }
+    Ok(true)
+}
+
+/// Resize `src` in memory to `target_width x target_height` using `filter`.
+///
+/// Semitransparent images are premultiplied around filtering (except Nearest)
+/// so transparent edges do not bleed black halos into neighboring colors.
+///
+/// # Errors
+/// Returns [`Error::Encode`] when `src` is not sRGB RGBA8, its byte length does
+/// not match its dimensions, or target dimensions fail [`validate_resize_dimensions`].
+pub fn resize_image(
+    src: &DecodedImage,
+    target_width: u32,
+    target_height: u32,
+    filter: ResizeFilter,
+) -> Result<DecodedImage, Error> {
+    resize_image_while(src, target_width, target_height, filter, || false)?
+        .ok_or_else(|| Error::Encode("image resize was cancelled unexpectedly".to_owned()))
+}
+
+pub(crate) fn resize_image_while(
+    src: &DecodedImage,
+    target_width: u32,
+    target_height: u32,
+    filter: ResizeFilter,
+    mut is_cancelled: impl FnMut() -> bool,
+) -> Result<Option<DecodedImage>, Error> {
+    if src.working_color != WorkingColorEncoding::SRGB_RGBA8 {
+        return Err(Error::Encode(
+            "resize does not support this working color encoding".into(),
+        ));
+    }
+    let source_len = rgba_len(src.width, src.height)?;
+    if src.rgba.len() != source_len {
+        return Err(Error::Encode(
+            "pixel buffer does not match dimensions".to_owned(),
+        ));
+    }
+    validate_resize_dimensions(target_width, target_height)?;
+    if is_cancelled() {
+        return Ok(None);
+    }
+    let output_len = rgba_len(target_width, target_height)?;
+    let mut dst = Vec::new();
+    dst.try_reserve_exact(output_len)
+        .map_err(|error| Error::Encode(format!("could not allocate resized image: {error}")))?;
+    dst.resize(output_len, 0);
+
+    let same_size = src.width == target_width && src.height == target_height;
+    if same_size {
+        let row_bytes = rgba_len(src.width, 1)?;
+        for (src_row, dst_row) in src
+            .rgba
+            .chunks_exact(row_bytes)
+            .zip(dst.chunks_exact_mut(row_bytes))
+        {
+            if is_cancelled() {
+                return Ok(None);
+            }
+            dst_row.copy_from_slice(src_row);
+        }
+    } else if filter == ResizeFilter::Nearest {
+        if !resize_nearest_into(
+            src,
+            target_width,
+            target_height,
+            &mut dst,
+            &mut is_cancelled,
+        )? {
+            return Ok(None);
+        }
+    } else {
+        let premul = crate::image_info::rgba_has_transparency(&src.rgba);
+        let h_taps = AxisTaps::build(src.width, target_width, filter)?;
+        let v_taps = AxisTaps::build(src.height, target_height, filter)?;
+        let completed = if target_height >= src.height {
+            resize_vertical_upscale(src, &mut dst, &h_taps, &v_taps, premul, &mut is_cancelled)?
+        } else {
+            resize_vertical_downscale(src, &mut dst, &h_taps, &v_taps, premul, &mut is_cancelled)?
+        };
+        if !completed {
+            return Ok(None);
+        }
+    }
+
+    Ok(Some(DecodedImage {
+        rgba: dst,
+        width: target_width,
+        height: target_height,
+        color_profile: src.color_profile,
+        working_color: src.working_color,
+        decode_proof: if same_size { src.decode_proof } else { None },
+    }))
+}
+
 impl Rect {
     /// Return this rectangle clipped so it lies entirely within a `bounds`
     /// (width, height) image. The origin is clamped first, then the extent, so
@@ -2101,5 +2671,186 @@ mod tests {
         assert_eq!(tag_u16(&metadata, 0x0112), vec![1]);
         assert_eq!(tag_u32(&metadata, 0x0100), vec![320]);
         assert_eq!(tag_u32(&metadata, 0x0101), vec![240]);
+    }
+
+    #[test]
+    fn resize_image_validates_bounds_and_preserves_transparent_edges() {
+        let mut rgba = Vec::with_capacity(4 * 4 * 4);
+        for y in 0..4 {
+            for x in 0..4 {
+                if x < 2 {
+                    rgba.extend_from_slice(&[220, 40, 20, 255]);
+                } else {
+                    rgba.extend_from_slice(&[0, 0, 0, 0]);
+                }
+                let _ = y;
+            }
+        }
+        let img = DecodedImage {
+            rgba,
+            width: 4,
+            height: 4,
+            color_profile: crate::decode::ColorProfileStatus::AssumedSrgb,
+            working_color: WorkingColorEncoding::SRGB_RGBA8,
+            decode_proof: None,
+        };
+        let unchanged = super::resize_image(&img, 4, 4, super::ResizeFilter::Lanczos3).unwrap();
+        assert_eq!((unchanged.width, unchanged.height), (4, 4));
+        assert_eq!(unchanged.rgba, img.rgba);
+        assert!(super::resize_image(&img, 0, 4, super::ResizeFilter::Triangle).is_err());
+        assert!(super::resize_image(&img, 16_385, 4, super::ResizeFilter::Triangle).is_err());
+        assert!(super::resize_image(&img, 16_384, 16_384, super::ResizeFilter::Triangle).is_err());
+
+        let scaled = super::resize_image(&img, 2, 2, super::ResizeFilter::Triangle).unwrap();
+        assert_eq!((scaled.width, scaled.height), (2, 2));
+        // Straight color at the transparent boundary must stay un-darkened red,
+        // without black halos from transparent `[0, 0, 0, 0]` neighbors.
+        assert!(scaled.rgba[0] >= 215, "red={}", scaled.rgba[0]);
+        assert!(scaled.rgba[3] > 200, "alpha={}", scaled.rgba[3]);
+        // Transparent-side boundary pixel with non-zero alpha also retains pure red hue.
+        if scaled.rgba[7] > 0 {
+            assert!(scaled.rgba[4] >= 210, "edge red={}", scaled.rgba[4]);
+        }
+    }
+
+    #[test]
+    fn linked_and_scaled_resize_dimensions_respect_aspect_and_limits() {
+        assert_eq!(super::linked_resize_height(1920, 1080, 960), 540);
+        assert_eq!(super::linked_resize_width(1920, 1080, 540), 960);
+        assert_eq!(super::scaled_resize_dimensions(1920, 1080, 50), (960, 540));
+        assert_eq!(
+            super::scaled_resize_dimensions(1920, 1080, 200),
+            (3840, 2160)
+        );
+        assert_eq!(
+            super::scaled_resize_dimensions(10_000, 10_000, 200),
+            (16_384, 16_384)
+        );
+    }
+
+    #[test]
+    fn save_with_options_exports_all_supported_common_formats() {
+        use image::GenericImageView as _;
+        let workspace = TempWorkspace::new("edit-export").unwrap();
+        let source = workspace.path().join("source.png");
+        let img = DecodedImage {
+            rgba: vec![
+                200, 100, 50, 255, 20, 180, 90, 255, 50, 90, 210, 255, 255, 255, 0, 255,
+            ],
+            width: 2,
+            height: 2,
+            color_profile: crate::decode::ColorProfileStatus::AssumedSrgb,
+            working_color: WorkingColorEncoding::SRGB_RGBA8,
+            decode_proof: None,
+        };
+        save(&img, &source).unwrap();
+
+        for ext in ["jpg", "png", "webp", "bmp", "tif", "qoi"] {
+            let dest = workspace.path().join(format!("export.{ext}"));
+            let disposition =
+                save_with_options(&img, &dest, Some(&source), SaveOptions::strip()).unwrap();
+            assert_eq!(disposition, MetadataDisposition::Stripped);
+            let decoded = image::open(&dest).expect("exported image should decode");
+            assert_eq!(decoded.dimensions(), (2, 2));
+        }
+    }
+
+    #[test]
+    fn resize_image_handles_asymmetric_panoramas_with_bounded_memory_and_cancels() {
+        // An intermediate full Rgba32FImage for 65_535 -> 16_384 would try to allocate
+        // ~4 GiB infallibly in image::imageops::resize; the streaming resampler keeps
+        // intermediate storage bounded to a handful of rows.
+        let width = 65_535;
+        let mut rgba = Vec::with_capacity(width as usize * 4);
+        for x in 0..width {
+            let v = (x % 251) as u8;
+            rgba.extend_from_slice(&[v, 180, 90, 255]);
+        }
+        let wide = DecodedImage {
+            rgba,
+            width,
+            height: 1,
+            color_profile: crate::decode::ColorProfileStatus::AssumedSrgb,
+            working_color: WorkingColorEncoding::SRGB_RGBA8,
+            decode_proof: None,
+        };
+        let tall = super::resize_image(&wide, 1, 16_384, super::ResizeFilter::Lanczos3)
+            .expect("asymmetric panorama resize must succeed without OOM");
+        assert_eq!((tall.width, tall.height), (1, 16_384));
+        assert_eq!(tall.rgba.len(), 16_384 * 4);
+        assert_eq!(tall.rgba[3], 255);
+
+        let mut polls = 0_u32;
+        let cancelled =
+            super::resize_image_while(&wide, 32, 32, super::ResizeFilter::CatmullRom, || {
+                polls += 1;
+                polls >= 2
+            })
+            .expect("cancel result");
+        assert!(cancelled.is_none());
+    }
+
+    #[test]
+    fn resize_image_conserves_physical_luminance_on_checkerboard() {
+        // 2x2 black/white checkerboard downsampled to 1x1 averages 0.5 linear light (~188 sRGB),
+        // preventing the gamma darkening error (~128) of naive gamma-space averaging.
+        let bw = DecodedImage {
+            rgba: vec![
+                0, 0, 0, 255, 255, 255, 255, 255, //
+                255, 255, 255, 255, 0, 0, 0, 255,
+            ],
+            width: 2,
+            height: 2,
+            color_profile: crate::decode::ColorProfileStatus::AssumedSrgb,
+            working_color: WorkingColorEncoding::SRGB_RGBA8,
+            decode_proof: None,
+        };
+        let out_bw = super::resize_image(&bw, 1, 1, super::ResizeFilter::Triangle).unwrap();
+        assert!(
+            (187..=189).contains(&out_bw.rgba[0]),
+            "got {:?}",
+            out_bw.rgba
+        );
+
+        // Red + Green 50/50 mix yields bright yellow [~188, ~188, 0], not muddy olive [128, 128, 0].
+        let rg = DecodedImage {
+            rgba: vec![
+                255, 0, 0, 255, 0, 255, 0, 255, //
+                0, 255, 0, 255, 255, 0, 0, 255,
+            ],
+            width: 2,
+            height: 2,
+            color_profile: crate::decode::ColorProfileStatus::AssumedSrgb,
+            working_color: WorkingColorEncoding::SRGB_RGBA8,
+            decode_proof: None,
+        };
+        let out_rg = super::resize_image(&rg, 1, 1, super::ResizeFilter::Triangle).unwrap();
+        assert!((187..=189).contains(&out_rg.rgba[0]));
+        assert!((187..=189).contains(&out_rg.rgba[1]));
+        assert_eq!(out_rg.rgba[2], 0);
+    }
+
+    #[test]
+    fn resize_image_preserves_constant_srgb_colors_across_filters() {
+        for pixel in [[1_u8, 2, 3, 255], [42, 137, 211, 255], [188, 188, 188, 255]] {
+            let mut rgba = Vec::with_capacity(8 * 8 * 4);
+            for _ in 0..(8 * 8) {
+                rgba.extend_from_slice(&pixel);
+            }
+            let src = DecodedImage {
+                rgba,
+                width: 8,
+                height: 8,
+                color_profile: crate::decode::ColorProfileStatus::AssumedSrgb,
+                working_color: WorkingColorEncoding::SRGB_RGBA8,
+                decode_proof: None,
+            };
+            for filter in super::ResizeFilter::ALL {
+                let out = super::resize_image(&src, 5, 5, filter).unwrap();
+                for actual in out.rgba.as_chunks::<4>().0 {
+                    assert_eq!(*actual, pixel, "filter {filter:?} drifted constant pixel");
+                }
+            }
+        }
     }
 }

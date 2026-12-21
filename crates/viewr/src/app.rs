@@ -342,6 +342,17 @@ fn run_internal(
         show_update: false,
         show_preferences: false,
         show_file_associations: false,
+        print_dialog: None,
+        resize_dialog: None,
+        resize_job: None,
+        crop_guide: crate::guides::CompositionGuide::RuleOfThirds,
+        view_guide: crate::guides::CompositionGuide::Off,
+        guide_orientation: crate::guides::GuideOrientation::default(),
+        next_dialog_id: 1,
+        print_slot_generation: Arc::new(std::sync::atomic::AtomicU64::new(1)),
+        print_export_job: None,
+        print_slot_job: None,
+        close_after_print_export: false,
         open_path_text: String::new(),
         open_path_error: None,
         save_path_text: String::new(),
@@ -1268,6 +1279,401 @@ enum CopyPublish {
     Failed,
 }
 
+struct PrintSlotData {
+    name: String,
+    image: Arc<DecodedImage>,
+    offset_x: f32,
+    offset_y: f32,
+    texture: Option<egui::TextureHandle>,
+}
+
+struct PrintDialogState {
+    dialog_id: u64,
+    source_path: Option<PathBuf>,
+    multi_photo: bool,
+    stock: crate::print_layout::PaperStock,
+    custom_width_text: String,
+    custom_height_text: String,
+    orientation: crate::print_layout::PageOrientation,
+    sizing: crate::ui::PrintSizingChoice,
+    unit: crate::print_layout::MeasurementUnit,
+    width_text: String,
+    height_text: String,
+    lock_aspect: bool,
+    gap_text: String,
+    trim_marks: bool,
+    slots: Vec<PrintSlotData>,
+    selected_slot: usize,
+    next_folder_offset: usize,
+    printer_page_size_pt: Option<crate::print_layout::PageSizePt>,
+    printer_printable_rect_pt: Option<crate::print_layout::PrintableRectPt>,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    printer_devmode_bytes: Option<Vec<u8>>,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    printer_devnames_bytes: Option<Vec<u8>>,
+    notice: Option<crate::ui::PrintNotice>,
+}
+
+struct PrintSlotJobContext {
+    path: PathBuf,
+    dialog_id: u64,
+}
+
+struct ResizeJobContext {
+    path: PathBuf,
+    generation: u64,
+    dialog_id: u64,
+}
+
+struct ResizeDialogState {
+    dialog_id: u64,
+    cancel: Arc<AtomicBool>,
+    source_size: (u32, u32),
+    width_text: String,
+    height_text: String,
+    lock_aspect: bool,
+    filter: crate::edit::ResizeFilter,
+}
+
+impl ResizeDialogState {
+    fn new(dialog_id: u64, source_size: (u32, u32)) -> Self {
+        Self {
+            dialog_id,
+            cancel: Arc::new(AtomicBool::new(false)),
+            source_size,
+            width_text: source_size.0.to_string(),
+            height_text: source_size.1.to_string(),
+            lock_aspect: true,
+            filter: crate::edit::ResizeFilter::Lanczos3,
+        }
+    }
+
+    fn parsed_target(&self, language: crate::locale::Language) -> Result<(u32, u32), String> {
+        let invalid = || {
+            language
+                .fill(
+                    tr!("Enter integer pixel dimensions from 1 to {max}."),
+                    &[("max", &crate::edit::MAX_RESIZE_EDGE.to_string())],
+                )
+                .into_string()
+        };
+        let Ok(width) = self.width_text.trim().parse::<u32>() else {
+            return Err(invalid());
+        };
+        let Ok(height) = self.height_text.trim().parse::<u32>() else {
+            return Err(invalid());
+        };
+        if width == 0
+            || height == 0
+            || width > crate::edit::MAX_RESIZE_EDGE
+            || height > crate::edit::MAX_RESIZE_EDGE
+        {
+            return Err(invalid());
+        }
+        if u64::from(width) * u64::from(height) > crate::edit::MAX_RESIZE_PIXELS {
+            return Err(language
+                .text(tr!("Target dimensions cannot exceed 64 megapixels."))
+                .to_owned());
+        }
+        Ok((width, height))
+    }
+
+    fn to_ui(&self, language: crate::locale::Language, busy: bool) -> crate::ui::ResizeUiState {
+        crate::ui::ResizeUiState {
+            source_size: self.source_size,
+            width_text: self.width_text.clone(),
+            height_text: self.height_text.clone(),
+            lock_aspect: self.lock_aspect,
+            filter: self.filter,
+            validation_error: self.parsed_target(language).err(),
+            busy,
+        }
+    }
+}
+
+impl PrintDialogState {
+    fn new(
+        dialog_id: u64,
+        source_path: Option<PathBuf>,
+        name: String,
+        image: Arc<DecodedImage>,
+        texture: Option<egui::TextureHandle>,
+    ) -> Self {
+        let stock = crate::print_layout::PaperStock::Photo4x6In;
+        let orientation = if image.height > image.width {
+            crate::print_layout::PageOrientation::Portrait
+        } else {
+            crate::print_layout::PageOrientation::Landscape
+        };
+        let unit = stock.preferred_unit();
+        Self {
+            dialog_id,
+            source_path,
+            multi_photo: false,
+            stock,
+            custom_width_text: "4.0".to_owned(),
+            custom_height_text: "6.0".to_owned(),
+            orientation,
+            sizing: crate::ui::PrintSizingChoice::Fit,
+            unit,
+            width_text: "1.8".to_owned(),
+            height_text: "1.8".to_owned(),
+            lock_aspect: false,
+            gap_text: "0.1".to_owned(),
+            trim_marks: false,
+            slots: vec![PrintSlotData {
+                name,
+                image,
+                offset_x: 0.0,
+                offset_y: 0.0,
+                texture,
+            }],
+            selected_slot: 0,
+            next_folder_offset: 1,
+            printer_page_size_pt: None,
+            printer_printable_rect_pt: None,
+            printer_devmode_bytes: None,
+            printer_devnames_bytes: None,
+            notice: None,
+        }
+    }
+
+    fn effective_page_and_printable(
+        &self,
+    ) -> (
+        crate::print_layout::PageSizePt,
+        crate::print_layout::PrintableRectPt,
+    ) {
+        if let (Some(page), Some(printable)) =
+            (self.printer_page_size_pt, self.printer_printable_rect_pt)
+        {
+            (page, printable)
+        } else {
+            (
+                self.stock.page_size(self.orientation),
+                self.stock.default_printable_rect(self.orientation),
+            )
+        }
+    }
+
+    fn parse_positive(text: &str) -> Option<f64> {
+        let normalized = text.trim().replace(',', ".");
+        let value = normalized.parse::<f64>().ok()?;
+        (value.is_finite() && value > 0.0).then_some(value)
+    }
+
+    fn parse_nonnegative(text: &str) -> Option<f64> {
+        let normalized = text.trim().replace(',', ".");
+        let value = normalized.parse::<f64>().ok()?;
+        (value.is_finite() && value >= 0.0).then_some(value)
+    }
+
+    fn compute_plan(
+        &self,
+    ) -> (
+        Result<crate::print_layout::ResolvedPrintPlan, crate::print_layout::PrintValidationError>,
+        bool,
+    ) {
+        if matches!(self.stock, crate::print_layout::PaperStock::Custom { .. }) {
+            let valid = Self::parse_positive(&self.custom_width_text)
+                .zip(Self::parse_positive(&self.custom_height_text))
+                .and_then(|(cw, ch)| {
+                    crate::print_layout::PaperStock::validate_custom_pt(
+                        self.unit.to_points(cw),
+                        self.unit.to_points(ch),
+                    )
+                    .ok()
+                });
+            if valid.is_none() {
+                return (
+                    Err(crate::print_layout::PrintValidationError::InvalidExactDimensions),
+                    true,
+                );
+            }
+        }
+        let (page, printable) = self.effective_page_and_printable();
+        if self.multi_photo {
+            return self.compute_multi_photo_plan(page, printable);
+        }
+
+        let Some(first) = self.slots.first() else {
+            return (
+                Err(crate::print_layout::PrintValidationError::InvalidSourceImage),
+                false,
+            );
+        };
+        let mode = match self.sizing {
+            crate::ui::PrintSizingChoice::Fit => crate::print_layout::PrintSizingMode::Fit,
+            crate::ui::PrintSizingChoice::FillCrop => {
+                crate::print_layout::PrintSizingMode::FillCrop {
+                    offset_x: first.offset_x,
+                    offset_y: first.offset_y,
+                }
+            }
+            crate::ui::PrintSizingChoice::ExactSize => {
+                let Some(w_val) = Self::parse_positive(&self.width_text) else {
+                    return (
+                        Err(crate::print_layout::PrintValidationError::InvalidExactDimensions),
+                        true,
+                    );
+                };
+                let h_val = if self.lock_aspect {
+                    w_val
+                } else if let Some(h) = Self::parse_positive(&self.height_text) {
+                    h
+                } else {
+                    return (
+                        Err(crate::print_layout::PrintValidationError::InvalidExactDimensions),
+                        true,
+                    );
+                };
+                let width_pt = self.unit.to_points(w_val);
+                let height_pt = self.unit.to_points(h_val);
+                if !width_pt.is_finite()
+                    || !height_pt.is_finite()
+                    || width_pt > crate::print_layout::MAX_PAPER_EDGE_PT
+                    || height_pt > crate::print_layout::MAX_PAPER_EDGE_PT
+                {
+                    return (
+                        Err(crate::print_layout::PrintValidationError::InvalidExactDimensions),
+                        true,
+                    );
+                }
+                crate::print_layout::PrintSizingMode::ExactSize {
+                    width_pt,
+                    height_pt,
+                    lock_aspect: self.lock_aspect,
+                    offset_x: first.offset_x,
+                    offset_y: first.offset_y,
+                }
+            }
+        };
+        let plan = crate::print_layout::plan_single_photo(
+            (first.image.width, first.image.height),
+            page,
+            printable,
+            self.orientation,
+            mode,
+        );
+        (plan, false)
+    }
+
+    fn compute_multi_photo_plan(
+        &self,
+        page: crate::print_layout::PageSizePt,
+        printable: crate::print_layout::PrintableRectPt,
+    ) -> (
+        Result<crate::print_layout::ResolvedPrintPlan, crate::print_layout::PrintValidationError>,
+        bool,
+    ) {
+        let Some(exact_width) = Self::parse_positive(&self.width_text) else {
+            return (
+                Err(crate::print_layout::PrintValidationError::InvalidExactDimensions),
+                true,
+            );
+        };
+        let Some(exact_height) = Self::parse_positive(&self.height_text) else {
+            return (
+                Err(crate::print_layout::PrintValidationError::InvalidExactDimensions),
+                true,
+            );
+        };
+        let tile_width_pt = self.unit.to_points(exact_width);
+        let tile_height_pt = self.unit.to_points(exact_height);
+        if !tile_width_pt.is_finite()
+            || !tile_height_pt.is_finite()
+            || tile_width_pt > crate::print_layout::MAX_PAPER_EDGE_PT
+            || tile_height_pt > crate::print_layout::MAX_PAPER_EDGE_PT
+        {
+            return (
+                Err(crate::print_layout::PrintValidationError::InvalidExactDimensions),
+                true,
+            );
+        }
+        let Some(gap_val) = Self::parse_nonnegative(&self.gap_text) else {
+            return (
+                Err(crate::print_layout::PrintValidationError::InvalidExactDimensions),
+                true,
+            );
+        };
+        let gap_pt = self.unit.to_points(gap_val);
+        if !gap_pt.is_finite() || gap_pt > crate::print_layout::MAX_PAPER_EDGE_PT {
+            return (
+                Err(crate::print_layout::PrintValidationError::InvalidExactDimensions),
+                true,
+            );
+        }
+        let slots = self
+            .slots
+            .iter()
+            .map(|slot| crate::print_layout::MultiPhotoSlotSpec {
+                source_size: (slot.image.width, slot.image.height),
+                offset_x: slot.offset_x,
+                offset_y: slot.offset_y,
+            })
+            .collect();
+        let plan = crate::print_layout::plan_multi_photo_sheet(
+            &crate::print_layout::MultiPhotoSheetConfig {
+                page_size_pt: page,
+                printable_rect_pt: printable,
+                orientation: self.orientation,
+                tile_width_pt,
+                tile_height_pt,
+                gap_pt,
+                trim_marks: self.trim_marks,
+                slots,
+            },
+        );
+        (plan, false)
+    }
+
+    fn to_ui(&self, playlist: Option<&Playlist>, busy: bool) -> crate::ui::PrintUiState {
+        let (plan, numeric_input_invalid) = self.compute_plan();
+        let can_add_folder_photo = playlist.is_some_and(|list| {
+            list.visible_projection()
+                .iter()
+                .filter(|&&idx| {
+                    list.files
+                        .get(idx)
+                        .is_some_and(|p| !crate::fs::is_deferred_camera_raw(p))
+                })
+                .count()
+                > 1
+        });
+        crate::ui::PrintUiState {
+            multi_photo: self.multi_photo,
+            stock: self.stock,
+            custom_width_text: self.custom_width_text.clone(),
+            custom_height_text: self.custom_height_text.clone(),
+            orientation: self.orientation,
+            sizing: self.sizing,
+            unit: self.unit,
+            width_text: self.width_text.clone(),
+            height_text: self.height_text.clone(),
+            lock_aspect: self.lock_aspect,
+            gap_text: self.gap_text.clone(),
+            trim_marks: self.trim_marks,
+            slots: self
+                .slots
+                .iter()
+                .map(|slot| crate::ui::PrintSlotUi {
+                    name: slot.name.clone(),
+                    source_size: (slot.image.width, slot.image.height),
+                    offset_x: slot.offset_x,
+                    offset_y: slot.offset_y,
+                    texture: slot.texture.clone(),
+                })
+                .collect(),
+            selected_slot: self.selected_slot.min(self.slots.len().saturating_sub(1)),
+            can_add_folder_photo,
+            plan,
+            numeric_input_invalid,
+            notice: self.notice.clone(),
+            busy,
+        }
+    }
+}
+
 /// The whole application state. Deliberately small.
 #[allow(clippy::struct_excessive_bools)] // independent UI/session mode bits
 struct App {
@@ -1359,6 +1765,16 @@ struct App {
     pending_save: Option<PendingSave>,
     /// At most one explicit Save As encode with bounded completion ownership.
     save_job: Option<OneShotJob<(), SaveResult>>,
+    /// At most one exact-point PDF export job with bounded completion ownership.
+    print_export_job: Option<OneShotJob<(), Result<(), String>>>,
+    /// Monotonic id counter for session-only modal background jobs.
+    next_dialog_id: u64,
+    /// Shared cancellation token bumped whenever Print preview closes.
+    print_slot_generation: Arc<std::sync::atomic::AtomicU64>,
+    /// Optional background decode for appending a folder image to Print preview.
+    print_slot_job: Option<OneShotJob<PrintSlotJobContext, Result<LoadedImage, String>>>,
+    /// A normal close request waiting for an explicit Print PDF export to finish.
+    close_after_print_export: bool,
     /// At most one clipboard copy of the on-screen image.
     copy_job: Option<ClipboardJob>,
     /// A normal close request waiting for Save As to reach a terminal state.
@@ -1416,6 +1832,18 @@ struct App {
     show_preferences: bool,
     /// Whether the accessible opt-in file-association guide is open.
     show_file_associations: bool,
+    /// Session-only actual-size Print preview modal state.
+    print_dialog: Option<PrintDialogState>,
+    /// Session-only in-memory Image Resize modal state.
+    resize_dialog: Option<ResizeDialogState>,
+    /// At most one off-UI-thread Image Resize worker.
+    resize_job: Option<OneShotJob<ResizeJobContext, Result<DecodedImage, String>>>,
+    /// Composition guide overlay active during Crop mode.
+    crop_guide: crate::guides::CompositionGuide,
+    /// Composition guide overlay active during normal viewing.
+    view_guide: crate::guides::CompositionGuide,
+    /// Flip / rotation orientation shared across asymmetric composition guides.
+    guide_orientation: crate::guides::GuideOrientation,
     /// Session-only path entry and recovery feedback, never persisted.
     open_path_text: String,
     open_path_error: Option<Localized>,
@@ -2336,6 +2764,8 @@ impl App {
     fn has_blocking_modal_for_rating(&self) -> bool {
         self.pending_save.is_some()
             || self.pending_rating_write.is_some()
+            || self.print_dialog.is_some()
+            || self.resize_dialog.is_some()
             || self.show_about
             || self.show_update
             || self.show_preferences
@@ -2991,6 +3421,10 @@ impl App {
             ));
             return;
         }
+        if kind == PresentationKind::Resized {
+            self.show_toast(self.language.localize(crate::ui::PREVIEW_RECOVERY_STATUS));
+            return;
+        }
         self.preview_load_retry_blocked = true;
         self.session
             .note_status(self.language.text(crate::ui::PREVIEW_RECOVERY_STATUS));
@@ -3107,6 +3541,22 @@ impl App {
             self.external_edit_pending,
             PresentedFrameTransition::Present(kind),
         );
+        self.finish_presentation_kind(path, kind, crop_recovery);
+        self.start_coherence_watch();
+        self.sync_active_overview_after_presentation(path);
+        if !full_resolution {
+            self.show_toast(self.language.localize(tr!(
+                "Full image shown as a GPU-limited preview; export remains full resolution"
+            )));
+        }
+    }
+
+    fn finish_presentation_kind(
+        &mut self,
+        path: &Path,
+        kind: PresentationKind,
+        crop_recovery: Option<CropRecovery>,
+    ) {
         match kind {
             PresentationKind::Loaded => {
                 self.cancel_save_overwrite_for_source_change();
@@ -3127,13 +3577,19 @@ impl App {
                 }
                 self.show_toast(self.language.localize(tr!("Crop applied")));
             }
-        }
-        self.start_coherence_watch();
-        self.sync_active_overview_after_presentation(path);
-        if !full_resolution {
-            self.show_toast(self.language.localize(tr!(
-                "Full image shown as a GPU-limited preview; export remains full resolution"
-            )));
+            PresentationKind::Resized => {
+                self.discard_animation_for_pixel_edit();
+                self.transform.rotation_steps = 0;
+                self.transform.flip_h = false;
+                self.transform.flip_v = false;
+                self.fit_to_view();
+                self.unsaved_crop = true;
+                self.heal.reset_for_image();
+                self.show_toast(
+                    self.language
+                        .localize(tr!("Image resized in memory. Use Save As to keep a copy.")),
+                );
+            }
         }
     }
 
@@ -4625,7 +5081,7 @@ impl App {
             loading: self.session.is_loading() || self.preview_job.is_some(),
             saving: self.save_transaction_active(),
             healing: self.heal.is_busy() || self.heal.painting,
-            cropping: self.crop_job.is_some(),
+            cropping: self.crop_job.is_some() || self.resize_job.is_some(),
             curating: self.curation_worker.is_some(),
             rating: self.rating_write_worker.is_some() || self.rating_scan_worker.is_some(),
         };
@@ -5077,6 +5533,11 @@ impl App {
                 self.language
                     .localize(tr!("Finishing the rating update before closing...")),
             );
+            return;
+        }
+        if self.print_export_job.is_some() {
+            self.close_after_print_export = true;
+            self.show_toast(self.language.localize(tr!("Exporting PDF...")));
             return;
         }
         match close_disposition(self.save_job.is_some(), self.curation_worker.is_some()) {
@@ -6799,6 +7260,7 @@ impl App {
         self.show_update = false;
         self.show_preferences = false;
         self.show_file_associations = false;
+        self.print_dialog = None;
         self.request_redraw();
     }
 
@@ -6811,6 +7273,8 @@ impl App {
         }
         match key {
             "o" | "O" => self.open_image_dialog(),
+            "k" | "K" if self.modifiers.shift_key() => self.flip_composition_guide(),
+            "k" | "K" => self.cycle_composition_guide(),
             "t" | "T" => {
                 self.show_tools_panel = !self.show_tools_panel;
                 self.request_redraw();
@@ -7429,7 +7893,7 @@ impl App {
         true
     }
 
-    fn active_work(&self, allowance: ActiveModeAllowance) -> [Option<CurrentWork>; 8] {
+    fn active_work(&self, allowance: ActiveModeAllowance) -> [Option<CurrentWork>; 10] {
         let source_verification = self
             .open_with_job
             .is_some()
@@ -7454,7 +7918,10 @@ impl App {
                 self.crop_in_progress(),
                 allowance,
             ),
+            self.resize_job.is_some().then_some(CurrentWork::Resize),
             self.save_transaction_active().then_some(CurrentWork::Save),
+            (self.print_export_job.is_some() || self.print_slot_job.is_some())
+                .then_some(CurrentWork::Print),
             self.rating_write_worker
                 .is_some()
                 .then_some(CurrentWork::RatingWrite),
@@ -8413,6 +8880,13 @@ impl App {
         let rect = self.transform.crop_rect?;
         let (x0, y0) = self.uv_to_screen(rect[0], rect[1])?;
         let (x1, y1) = self.uv_to_screen(rect[2], rect[3])?;
+        Some([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)])
+    }
+
+    fn image_screen_rect(&self) -> Option<[f32; 4]> {
+        let _ = self.current_image.as_ref()?;
+        let (x0, y0) = self.uv_to_screen(0.0, 0.0)?;
+        let (x1, y1) = self.uv_to_screen(1.0, 1.0)?;
         Some([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)])
     }
 
@@ -9596,7 +10070,9 @@ impl App {
             .add_filter("JPEG", &["jpg", "jpeg"])
             .add_filter("PNG", &["png"])
             .add_filter("WebP", &["webp"])
-            .add_filter("BMP", &["bmp"]);
+            .add_filter("BMP", &["bmp"])
+            .add_filter("TIFF", &["tif", "tiff"])
+            .add_filter("QOI", &["qoi"]);
         if let Some(parent) = save_path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -9688,6 +10164,9 @@ impl App {
                 .then_some(SaveStartBlocker::Preview),
             (self.heal.is_busy() || self.heal.painting).then_some(SaveStartBlocker::SpotHeal),
             self.crop_job.is_some().then_some(SaveStartBlocker::Crop),
+            self.resize_job
+                .is_some()
+                .then_some(SaveStartBlocker::Resize),
             self.transform
                 .is_cropping
                 .then_some(SaveStartBlocker::CropSelection),
@@ -9917,6 +10396,588 @@ impl App {
                 self.language
                     .localize(tr!("Save canceled. No file was changed.")),
             );
+        }
+    }
+
+    fn open_print_preview(&mut self) {
+        if self.block_action_while_busy(BlockedAction::PrintImage) {
+            return;
+        }
+        if self.session.is_loading() || self.session.load_error.is_some() {
+            return;
+        }
+        let Some(image) = self.current_image.as_ref().map(Arc::clone) else {
+            return;
+        };
+        let source_path = self.current_loaded_path().map(Path::to_owned);
+        let name = source_path
+            .as_deref()
+            .map_or_else(String::new, prefetch::privacy_safe_file_name);
+        let transform = crate::edit::PixelTransform::new(
+            self.transform.rotation_steps,
+            self.transform.flip_h,
+            self.transform.flip_v,
+        );
+        let oriented = if transform.is_identity() {
+            image
+        } else {
+            match transform.apply(image.as_ref()) {
+                Ok(transformed) => Arc::new(transformed),
+                Err(error) => {
+                    self.show_toast(self.language.fill(
+                        tr!("Print failed: {error}"),
+                        &[("error", &error.to_string())],
+                    ));
+                    return;
+                }
+            }
+        };
+        let texture = self.make_print_slot_texture(&oriented, "print_slot_0");
+        self.show_about = false;
+        self.show_keyboard_shortcuts = false;
+        self.show_update = false;
+        self.show_preferences = false;
+        self.show_file_associations = false;
+        self.context_menu_pos = None;
+        let dialog_id = self.allocate_dialog_id();
+        self.print_dialog = Some(PrintDialogState::new(
+            dialog_id,
+            source_path,
+            name,
+            oriented,
+            texture,
+        ));
+        self.request_redraw();
+    }
+
+    fn allocate_dialog_id(&mut self) -> u64 {
+        self.next_dialog_id = self.next_dialog_id.saturating_add(1);
+        self.next_dialog_id
+    }
+
+    fn close_print_dialog(&mut self) {
+        self.print_dialog = None;
+        self.print_slot_generation.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn close_resize_dialog(&mut self) {
+        if let Some(dialog) = self.resize_dialog.take() {
+            dialog.cancel.store(true, Ordering::Release);
+        }
+    }
+
+    fn make_print_slot_texture(
+        &self,
+        image: &DecodedImage,
+        texture_name: &str,
+    ) -> Option<egui::TextureHandle> {
+        let renderer = self.renderer.as_ref()?;
+        let preview_pixels = if let Some(spec) =
+            crate::gpu_image::preview_spec((image.width, image.height), 1024, 1024 * 1024)
+        {
+            match crate::gpu_image::prepare_image_preview(image, spec, || false) {
+                Ok(Some(preview)) => Some(preview.into_decoded_image(image.color_profile)),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let src = preview_pixels.as_ref().unwrap_or(image);
+        let color_image = egui::ColorImage::from_rgba_unmultiplied(
+            [src.width as usize, src.height as usize],
+            &src.rgba,
+        );
+        Some(renderer.egui_ctx.load_texture(
+            texture_name,
+            color_image,
+            egui::TextureOptions::LINEAR,
+        ))
+    }
+
+    fn add_next_folder_print_slot(&mut self) {
+        if self.print_slot_job.is_some() {
+            return;
+        }
+        let Some(dialog) = self.print_dialog.as_mut() else {
+            return;
+        };
+        if dialog.slots.len() >= crate::print_layout::MAX_MULTI_PHOTO_TILES {
+            return;
+        }
+        let dialog_id = dialog.dialog_id;
+        let Some(playlist) = self.playlist.as_ref() else {
+            return;
+        };
+        let Some(path) = next_printable_folder_path(playlist, &mut dialog.next_folder_offset)
+        else {
+            self.show_status_toast(
+                self.language
+                    .localize(tr!("Only one printable photo is available in this folder.")),
+            );
+            return;
+        };
+        let name = prefetch::privacy_safe_file_name(&path);
+        let current_slot_count = dialog.slots.len();
+        if let Some(cached) = self.prefetch.get_shared(&path) {
+            let slot_id = format!("print_slot_{current_slot_count}");
+            let texture = self.make_print_slot_texture(&cached, &slot_id);
+            if let Some(dialog) = self.print_dialog.as_mut()
+                && dialog.dialog_id == dialog_id
+            {
+                dialog.slots.push(PrintSlotData {
+                    name,
+                    image: cached,
+                    offset_x: 0.0,
+                    offset_y: 0.0,
+                    texture,
+                });
+                dialog.selected_slot = dialog.slots.len().saturating_sub(1);
+            }
+            self.request_redraw();
+            return;
+        }
+        let provenance = playlist.scan_provenance(&path);
+        let slot_generation = Arc::clone(&self.print_slot_generation);
+        let expected_gen = slot_generation.load(Ordering::Acquire);
+        let event_proxy = self.event_proxy.clone();
+        let (completion, job) = OneShotJob::new(
+            PrintSlotJobContext {
+                path: path.clone(),
+                dialog_id,
+            },
+            move || {
+                let _ = event_proxy.send_event(UserEvent::Wake);
+            },
+        );
+        let spawn = std::thread::Builder::new()
+            .name("viewr-print-slot".into())
+            .spawn(move || {
+                let res = match provenance {
+                    Some(prov) => DecodedImage::load_scanned_if_current(
+                        &path,
+                        prov,
+                        &slot_generation,
+                        expected_gen,
+                    ),
+                    None => DecodedImage::load_if_current(&path, &slot_generation, expected_gen),
+                };
+                let mapped = match res {
+                    Ok(Some(loaded)) => Ok(loaded),
+                    Ok(None) => Err(String::from("cancelled")),
+                    Err(error) => Err(error.to_string()),
+                };
+                let _ = completion.complete(mapped);
+            });
+        if spawn.is_ok() {
+            self.print_slot_job = Some(job);
+        }
+    }
+
+    fn poll_print_slot_result(&mut self) {
+        let Some(job) = self.print_slot_job.as_ref() else {
+            return;
+        };
+        let polled = job.poll();
+        if matches!(polled, JobPoll::Pending) {
+            return;
+        }
+        let context = self
+            .print_slot_job
+            .take()
+            .expect("print slot job exists")
+            .into_context();
+        if self
+            .print_dialog
+            .as_ref()
+            .is_none_or(|dialog| dialog.dialog_id != context.dialog_id)
+        {
+            return;
+        }
+        match polled {
+            JobPoll::Ready(Ok(loaded)) => {
+                let name = prefetch::privacy_safe_file_name(&context.path);
+                let slot_len = self
+                    .print_dialog
+                    .as_ref()
+                    .map_or(0, |dialog| dialog.slots.len());
+                if slot_len < crate::print_layout::MAX_MULTI_PHOTO_TILES {
+                    let texture = self
+                        .make_print_slot_texture(&loaded.image, &format!("print_slot_{slot_len}"));
+                    if let Some(dialog) = self.print_dialog.as_mut() {
+                        dialog.slots.push(PrintSlotData {
+                            name,
+                            image: loaded.image,
+                            offset_x: 0.0,
+                            offset_y: 0.0,
+                            texture,
+                        });
+                        dialog.selected_slot = dialog.slots.len().saturating_sub(1);
+                    }
+                    self.request_redraw();
+                }
+            }
+            JobPoll::Ready(Err(error)) if error != "cancelled" => {
+                self.show_status_toast(self.language.fill(
+                    tr!("Could not add folder photo: {error}"),
+                    &[("error", &error)],
+                ));
+            }
+            JobPoll::Disconnected => {
+                self.show_status_toast(self.language.fill(
+                    tr!("Could not add folder photo: {error}"),
+                    &[("error", "worker stopped unexpectedly")],
+                ));
+            }
+            JobPoll::Ready(Err(_)) | JobPoll::Pending => {}
+        }
+    }
+
+    fn handle_print_ui_action(&mut self, action: crate::ui::UiAction) {
+        match action {
+            crate::ui::UiAction::ClosePrint => {
+                self.close_print_dialog();
+            }
+            crate::ui::UiAction::PrintAddNextFolderSlot => {
+                self.add_next_folder_print_slot();
+                return;
+            }
+            crate::ui::UiAction::PrintSubmit => {
+                self.submit_native_print();
+                self.request_redraw();
+                return;
+            }
+            crate::ui::UiAction::PrintExportPdf => {
+                self.export_print_pdf();
+                self.request_redraw();
+                return;
+            }
+            other => {
+                if let Some(dialog) = self.print_dialog.as_mut() {
+                    apply_print_dialog_mutation(dialog, other);
+                }
+            }
+        }
+        self.request_redraw();
+    }
+
+    fn export_print_pdf(&mut self) {
+        if self.print_export_job.is_some() {
+            return;
+        }
+        let Some(dialog) = self.print_dialog.as_ref() else {
+            return;
+        };
+        let (plan_result, numeric_invalid) = dialog.compute_plan();
+        let Ok(plan) = plan_result else {
+            return;
+        };
+        if numeric_invalid {
+            return;
+        }
+        let source_path = dialog.source_path.clone();
+        let slots: Vec<Arc<DecodedImage>> = dialog
+            .slots
+            .iter()
+            .map(|slot| Arc::clone(&slot.image))
+            .collect();
+        let mut fd = rfd::FileDialog::new()
+            .set_file_name("viewr-print.pdf")
+            .add_filter("PDF", &["pdf"]);
+        if let Some(parent) = source_path
+            .as_deref()
+            .and_then(Path::parent)
+            .filter(|dir| !dir.as_os_str().is_empty())
+        {
+            fd = fd.set_directory(parent);
+        }
+        if let Some(renderer) = &self.renderer {
+            fd = fd.set_parent(renderer.window().as_ref());
+        }
+        let Some(dest) = fd.save_file() else {
+            return;
+        };
+        let event_proxy = self.event_proxy.clone();
+        let (completion, job) = OneShotJob::new((), move || {
+            let _ = event_proxy.send_event(UserEvent::Wake);
+        });
+        let spawn = std::thread::Builder::new()
+            .name("viewr-print-pdf".into())
+            .spawn(move || {
+                let result = crate::print_pdf::write_print_pdf_from_slots(
+                    &dest,
+                    source_path.as_deref(),
+                    &plan,
+                    &slots,
+                )
+                .map_err(|error| error.to_string());
+                let _ = completion.complete(result);
+            });
+        match spawn {
+            Ok(_) => {
+                self.print_export_job = Some(job);
+                self.show_toast(self.language.localize(tr!("Exporting PDF...")));
+            }
+            Err(error) => {
+                if let Some(dialog) = self.print_dialog.as_mut() {
+                    dialog.notice = Some(crate::ui::PrintNotice::Error(error.to_string()));
+                }
+            }
+        }
+    }
+
+    fn poll_print_export_result(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(job) = self.print_export_job.as_ref() else {
+            return;
+        };
+        let polled = job.poll();
+        if matches!(polled, JobPoll::Pending) {
+            return;
+        }
+        self.print_export_job
+            .take()
+            .expect("print export job exists");
+        let close_requested = std::mem::take(&mut self.close_after_print_export);
+        match polled {
+            JobPoll::Ready(Ok(())) => {
+                self.print_dialog = None;
+                self.show_status_toast(self.language.localize(tr!("Exported exact-point PDF.")));
+                if close_requested
+                    && self.rating_write_worker.is_none()
+                    && self.curation_worker.is_none()
+                    && self.save_job.is_none()
+                {
+                    event_loop.exit();
+                }
+            }
+            JobPoll::Ready(Err(error)) => {
+                if let Some(dialog) = self.print_dialog.as_mut() {
+                    dialog.notice = Some(crate::ui::PrintNotice::Error(error.clone()));
+                }
+                self.show_status_toast(
+                    self.language
+                        .fill(tr!("PDF export failed: {error}"), &[("error", &error)]),
+                );
+            }
+            JobPoll::Disconnected => {
+                let err = "PDF export worker stopped unexpectedly".to_owned();
+                if let Some(dialog) = self.print_dialog.as_mut() {
+                    dialog.notice = Some(crate::ui::PrintNotice::Error(err.clone()));
+                }
+                self.show_status_toast(
+                    self.language
+                        .fill(tr!("PDF export failed: {error}"), &[("error", &err)]),
+                );
+            }
+            JobPoll::Pending => unreachable!(),
+        }
+        self.request_redraw();
+    }
+
+    fn poll_background_jobs(&mut self, event_loop: &ActiveEventLoop) {
+        self.finish_open_with_check();
+        self.poll_coherence_watch();
+        self.poll_system_accessibility();
+        self.poll_rating_write(event_loop);
+        self.poll_rating_discovery();
+        self.poll_curation_result(event_loop);
+        self.poll_thumbnails();
+        self.poll_prefetch();
+        self.poll_compare_jobs();
+        self.poll_heal_result();
+        self.poll_crop_result();
+        self.poll_resize_result();
+        self.poll_preview_result();
+        self.poll_auxiliary_load();
+        self.poll_save_result(event_loop);
+        self.poll_print_export_result(event_loop);
+        self.poll_print_slot_result();
+        self.poll_copy_result();
+        self.poll_foreground_image_load();
+    }
+
+    fn submit_native_print(&mut self) {
+        #[cfg(not(target_os = "windows"))]
+        {
+            if let Some(dialog) = self.print_dialog.as_mut() {
+                dialog.notice = Some(crate::ui::PrintNotice::PlatformNativeUnavailable);
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            let parent = self
+                .renderer
+                .as_ref()
+                .and_then(|renderer| renderer.window().window_handle().ok())
+                .and_then(|handle| match handle.as_raw() {
+                    RawWindowHandle::Win32(handle) => {
+                        Some(handle.hwnd.get() as windows_sys::Win32::Foundation::HWND)
+                    }
+                    _ => None,
+                })
+                .unwrap_or(std::ptr::null_mut());
+            let Some(dialog) = self.print_dialog.as_mut() else {
+                return;
+            };
+            let (plan_result, numeric_invalid) = dialog.compute_plan();
+            let Ok(plan) = plan_result else {
+                return;
+            };
+            if numeric_invalid {
+                return;
+            }
+            let slots: Vec<Arc<DecodedImage>> = dialog
+                .slots
+                .iter()
+                .map(|slot| Arc::clone(&slot.image))
+                .collect();
+            let stock = dialog.stock;
+            let orientation = dialog.orientation;
+            let saved_devmode = dialog.printer_devmode_bytes.clone();
+            let saved_devnames = dialog.printer_devnames_bytes.clone();
+            let outcome = windows_print::run_windows_print_dialog_and_submit(
+                parent,
+                &plan,
+                &slots,
+                windows_print::Win32PrintSeed {
+                    stock,
+                    orientation,
+                    devmode: saved_devmode.as_deref(),
+                    devnames: saved_devnames.as_deref(),
+                },
+                |snapshot| {
+                    let mut preview_copy = PrintDialogState {
+                        dialog_id: dialog.dialog_id,
+                        source_path: None,
+                        multi_photo: dialog.multi_photo,
+                        stock: dialog.stock,
+                        custom_width_text: dialog.custom_width_text.clone(),
+                        custom_height_text: dialog.custom_height_text.clone(),
+                        orientation: snapshot.orientation,
+                        sizing: dialog.sizing,
+                        unit: dialog.unit,
+                        width_text: dialog.width_text.clone(),
+                        height_text: dialog.height_text.clone(),
+                        lock_aspect: dialog.lock_aspect,
+                        gap_text: dialog.gap_text.clone(),
+                        trim_marks: dialog.trim_marks,
+                        slots: slots
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, img)| PrintSlotData {
+                                name: String::new(),
+                                image: Arc::clone(img),
+                                offset_x: dialog.slots.get(idx).map_or(0.0, |s| s.offset_x),
+                                offset_y: dialog.slots.get(idx).map_or(0.0, |s| s.offset_y),
+                                texture: None,
+                            })
+                            .collect(),
+                        selected_slot: dialog.selected_slot,
+                        next_folder_offset: 0,
+                        printer_page_size_pt: Some(snapshot.page_size_pt),
+                        printer_printable_rect_pt: Some(snapshot.printable_rect_pt),
+                        printer_devmode_bytes: None,
+                        printer_devnames_bytes: None,
+                        notice: None,
+                    };
+                    let _ = &mut preview_copy;
+                    preview_copy.compute_plan().0
+                },
+            );
+            self.apply_win32_print_outcome(outcome);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn apply_win32_print_outcome(&mut self, outcome: windows_print::Win32PrintOutcome) {
+        match outcome {
+            windows_print::Win32PrintOutcome::Submitted => {
+                self.close_print_dialog();
+                self.show_status_toast(
+                    self.language
+                        .localize(tr!("Print job sent to system spooler.")),
+                );
+            }
+            windows_print::Win32PrintOutcome::Cancelled => {
+                self.show_status_toast(
+                    self.language
+                        .localize(tr!("Printing canceled. No job was sent.")),
+                );
+            }
+            windows_print::Win32PrintOutcome::Applied(snap, handles) => {
+                if let Some(dialog) = self.print_dialog.as_mut() {
+                    dialog.printer_page_size_pt = Some(snap.page_size_pt);
+                    dialog.printer_printable_rect_pt = Some(snap.printable_rect_pt);
+                    dialog.orientation = snap.orientation;
+                    dialog.printer_devmode_bytes = handles.devmode;
+                    dialog.printer_devnames_bytes = handles.devnames;
+                    dialog.notice = Some(crate::ui::PrintNotice::Applied);
+                }
+            }
+            windows_print::Win32PrintOutcome::NeedsReconfirmation(snap, handles) => {
+                if let Some(dialog) = self.print_dialog.as_mut() {
+                    dialog.printer_page_size_pt = Some(snap.page_size_pt);
+                    dialog.printer_printable_rect_pt = Some(snap.printable_rect_pt);
+                    dialog.orientation = snap.orientation;
+                    dialog.printer_devmode_bytes = handles.devmode;
+                    dialog.printer_devnames_bytes = handles.devnames;
+                    dialog.notice = Some(crate::ui::PrintNotice::NeedsReconfirmation {
+                        width_pt: snap.page_size_pt.width_pt,
+                        height_pt: snap.page_size_pt.height_pt,
+                    });
+                }
+            }
+            windows_print::Win32PrintOutcome::BlockedMarginsClip(snap, err, handles) => {
+                if let Some(dialog) = self.print_dialog.as_mut() {
+                    dialog.printer_page_size_pt = Some(snap.page_size_pt);
+                    dialog.printer_printable_rect_pt = Some(snap.printable_rect_pt);
+                    dialog.orientation = snap.orientation;
+                    dialog.printer_devmode_bytes = handles.devmode;
+                    dialog.printer_devnames_bytes = handles.devnames;
+                    let (req_width_pt, req_height_pt, max_width_pt, max_height_pt) = match err {
+                        crate::print_layout::PrintValidationError::ExceedsPrintableArea {
+                            needed_width_pt,
+                            needed_height_pt,
+                            available_width_pt,
+                            available_height_pt,
+                        } => (
+                            needed_width_pt,
+                            needed_height_pt,
+                            available_width_pt,
+                            available_height_pt,
+                        ),
+                        _ => (
+                            snap.page_size_pt.width_pt,
+                            snap.page_size_pt.height_pt,
+                            snap.printable_rect_pt.width_pt,
+                            snap.printable_rect_pt.height_pt,
+                        ),
+                    };
+                    dialog.notice = Some(crate::ui::PrintNotice::BlockedMarginsClip {
+                        needed_w_pt: req_width_pt,
+                        needed_h_pt: req_height_pt,
+                        available_w_pt: max_width_pt,
+                        available_h_pt: max_height_pt,
+                    });
+                }
+            }
+            windows_print::Win32PrintOutcome::BlockedIncompatibleScaling(scaling, handles) => {
+                if let Some(dialog) = self.print_dialog.as_mut() {
+                    dialog.printer_devmode_bytes = handles.devmode;
+                    dialog.printer_devnames_bytes = handles.devnames;
+                    dialog.notice =
+                        Some(crate::ui::PrintNotice::BlockedIncompatibleScaling(scaling));
+                }
+            }
+            windows_print::Win32PrintOutcome::Failed(error) => {
+                if let Some(dialog) = self.print_dialog.as_mut() {
+                    dialog.notice = Some(crate::ui::PrintNotice::Error(error.clone()));
+                }
+                self.show_status_toast(
+                    self.language
+                        .fill(tr!("Print failed: {error}"), &[("error", &error)]),
+                );
+            }
         }
     }
 
@@ -10269,6 +11330,213 @@ impl App {
         }
         let source_path = recovery.source_path.clone();
         self.present_cropped_image(&source_path, Arc::new(cropped), recovery);
+        self.request_redraw();
+    }
+
+    fn cycle_composition_guide(&mut self) {
+        if self.current_image.is_none() || self.compare.is_active() || self.mosaic.is_active() {
+            return;
+        }
+        if self.transform.is_cropping {
+            self.crop_guide = self.crop_guide.next();
+        } else {
+            self.view_guide = self.view_guide.next();
+        }
+        self.request_redraw();
+    }
+
+    fn flip_composition_guide(&mut self) {
+        let active = if self.transform.is_cropping {
+            self.crop_guide
+        } else {
+            self.view_guide
+        };
+        if active.supports_orientation() {
+            self.guide_orientation = self.guide_orientation.next();
+            self.request_redraw();
+        }
+    }
+
+    fn open_resize_dialog(&mut self) {
+        if self.block_action_while_busy(BlockedAction::ResizeImage) {
+            return;
+        }
+        if self.session.is_loading() || self.session.load_error.is_some() {
+            return;
+        }
+        let Some(image) = self.current_image.as_ref() else {
+            return;
+        };
+        let transform = crate::edit::PixelTransform::new(
+            self.transform.rotation_steps,
+            self.transform.flip_h,
+            self.transform.flip_v,
+        );
+        let size = transform.output_size((image.width, image.height));
+        self.context_menu_pos = None;
+        let dialog_id = self.allocate_dialog_id();
+        self.resize_dialog = Some(ResizeDialogState::new(dialog_id, size));
+        self.request_redraw();
+    }
+
+    fn handle_resize_ui_action(&mut self, action: crate::ui::UiAction) {
+        match action {
+            crate::ui::UiAction::CloseResize => {
+                self.close_resize_dialog();
+                self.request_redraw();
+            }
+            crate::ui::UiAction::ApplyResize => self.start_resize_job(),
+            other => {
+                if let Some(dialog) = self.resize_dialog.as_mut() {
+                    mutate_resize_dialog(dialog, other);
+                }
+                self.request_redraw();
+            }
+        }
+    }
+
+    fn start_resize_job(&mut self) {
+        if self.resize_job.is_some() {
+            return;
+        }
+        let Some(dialog) = self.resize_dialog.as_ref() else {
+            return;
+        };
+        let Ok((target_width, target_height)) = dialog.parsed_target(self.language) else {
+            return;
+        };
+        let dialog_id = dialog.dialog_id;
+        let cancel = Arc::clone(&dialog.cancel);
+        let filter = dialog.filter;
+        let Some(path) = self.current_loaded_path().map(Path::to_owned) else {
+            return;
+        };
+        let Some(image) = self.current_image.as_ref().map(Arc::clone) else {
+            return;
+        };
+        let generation = self.session.generation.load(Ordering::Acquire);
+        let transform = crate::edit::PixelTransform::new(
+            self.transform.rotation_steps,
+            self.transform.flip_h,
+            self.transform.flip_v,
+        );
+        let event_proxy = self.event_proxy.clone();
+        let (completion, job) = OneShotJob::new(
+            ResizeJobContext {
+                path,
+                generation,
+                dialog_id,
+            },
+            move || {
+                let _ = event_proxy.send_event(UserEvent::Wake);
+            },
+        );
+        let spawn = std::thread::Builder::new()
+            .name("viewr-resize".into())
+            .spawn(move || {
+                if cancel.load(Ordering::Acquire) {
+                    let _ = completion.complete(Err(String::from("cancelled")));
+                    return;
+                }
+                let prepared = if transform.is_identity() {
+                    Ok(None)
+                } else {
+                    transform.apply(image.as_ref()).map(Some)
+                };
+                if cancel.load(Ordering::Acquire) {
+                    let _ = completion.complete(Err(String::from("cancelled")));
+                    return;
+                }
+                let result = match prepared {
+                    Ok(Some(transformed)) => crate::edit::resize_image_while(
+                        &transformed,
+                        target_width,
+                        target_height,
+                        filter,
+                        || cancel.load(Ordering::Acquire),
+                    )
+                    .and_then(|opt| {
+                        opt.ok_or_else(|| crate::error::Error::Encode(String::from("cancelled")))
+                    }),
+                    Ok(None) => crate::edit::resize_image_while(
+                        image.as_ref(),
+                        target_width,
+                        target_height,
+                        filter,
+                        || cancel.load(Ordering::Acquire),
+                    )
+                    .and_then(|opt| {
+                        opt.ok_or_else(|| crate::error::Error::Encode(String::from("cancelled")))
+                    }),
+                    Err(error) => Err(error),
+                }
+                .map_err(|error| match error {
+                    crate::error::Error::Encode(msg) if msg == "cancelled" => msg,
+                    other => other.to_string(),
+                });
+                let _ = completion.complete(result);
+            });
+        match spawn {
+            Ok(_) => self.resize_job = Some(job),
+            Err(error) => {
+                self.show_toast(self.language.fill(
+                    tr!("Resize failed: {error}"),
+                    &[("error", &error.to_string())],
+                ));
+            }
+        }
+        self.request_redraw();
+    }
+
+    fn poll_resize_result(&mut self) {
+        let Some(job) = self.resize_job.as_ref() else {
+            return;
+        };
+        let polled = job.poll();
+        if matches!(&polled, JobPoll::Pending) {
+            return;
+        }
+        let context = self
+            .resize_job
+            .take()
+            .expect("resize job exists")
+            .into_context();
+        let current_gen = self.session.generation.load(Ordering::Acquire);
+        if context.generation != current_gen
+            || self.current_loaded_path() != Some(context.path.as_path())
+            || self
+                .resize_dialog
+                .as_ref()
+                .is_none_or(|dialog| dialog.dialog_id != context.dialog_id)
+        {
+            return;
+        }
+        match polled {
+            JobPoll::Ready(Ok(resized)) => {
+                self.resize_dialog = None;
+                let source = self.current_source.clone();
+                self.present_image_with_crop_recovery(
+                    &context.path,
+                    Arc::new(resized),
+                    source,
+                    PresentationKind::Resized,
+                    None,
+                );
+            }
+            JobPoll::Ready(Err(error)) if error != "cancelled" => {
+                self.show_toast(
+                    self.language
+                        .fill(tr!("Resize failed: {error}"), &[("error", &error)]),
+                );
+            }
+            JobPoll::Disconnected => {
+                self.show_toast(self.language.fill(
+                    tr!("Resize failed: {error}"),
+                    &[("error", "resize worker stopped unexpectedly")],
+                ));
+            }
+            JobPoll::Ready(Err(_)) | JobPoll::Pending => {}
+        }
         self.request_redraw();
     }
 
@@ -11395,6 +12663,8 @@ impl ApplicationHandler<UserEvent> for App {
                             self.show_update,
                             self.show_preferences,
                             self.show_file_associations,
+                            self.print_dialog.is_some(),
+                            self.resize_dialog.is_some(),
                             self.pending_save.is_some(),
                             self.pending_rating_write.is_some(),
                             egui_popup_open,
@@ -11420,6 +12690,8 @@ impl ApplicationHandler<UserEvent> for App {
                             self.show_update,
                             self.show_preferences,
                             self.show_file_associations,
+                            self.print_dialog.is_some(),
+                            self.resize_dialog.is_some(),
                             self.pending_save.is_some(),
                             self.pending_rating_write.is_some(),
                             egui_popup_open,
@@ -11437,6 +12709,8 @@ impl ApplicationHandler<UserEvent> for App {
                             self.show_update,
                             self.show_preferences,
                             self.show_file_associations,
+                            self.print_dialog.is_some(),
+                            self.resize_dialog.is_some(),
                             self.pending_save.is_some(),
                             self.pending_rating_write.is_some(),
                             egui_popup_open,
@@ -11507,6 +12781,8 @@ impl ApplicationHandler<UserEvent> for App {
                     || self.show_update
                     || self.show_preferences
                     || self.show_file_associations
+                    || self.print_dialog.is_some()
+                    || self.resize_dialog.is_some()
                     || self.pending_save.is_some()
                     || self.pending_rating_write.is_some()
                 {
@@ -11521,6 +12797,8 @@ impl ApplicationHandler<UserEvent> for App {
                     self.show_update,
                     self.show_preferences,
                     self.show_file_associations,
+                    self.print_dialog.is_some(),
+                    self.resize_dialog.is_some(),
                     self.pending_save.is_some(),
                     self.pending_rating_write.is_some(),
                     egui_popup_open,
@@ -11552,6 +12830,8 @@ impl ApplicationHandler<UserEvent> for App {
                             self.show_update,
                             self.show_preferences,
                             self.show_file_associations,
+                            self.print_dialog.is_some(),
+                            self.resize_dialog.is_some(),
                             self.pending_save.is_some(),
                             self.pending_rating_write.is_some(),
                             egui_popup_open,
@@ -11839,6 +13119,8 @@ impl ApplicationHandler<UserEvent> for App {
                     self.show_update,
                     self.show_preferences,
                     self.show_file_associations,
+                    self.print_dialog.is_some(),
+                    self.resize_dialog.is_some(),
                     self.pending_save.is_some(),
                     self.pending_rating_write.is_some(),
                     egui_popup_open,
@@ -11882,6 +13164,37 @@ impl ApplicationHandler<UserEvent> for App {
                     && !self.show_update
                     && !self.show_preferences
                     && !self.show_file_associations
+                    && self.print_dialog.is_some()
+                {
+                    self.close_print_dialog();
+                    self.request_redraw();
+                    return;
+                }
+                if pressed
+                    && !text_input_owns_event
+                    && escape_press_reaches_app(repeat, egui_popup_open)
+                    && matches!(&logical_key, Key::Named(NamedKey::Escape))
+                    && !self.show_about
+                    && !self.show_update
+                    && !self.show_preferences
+                    && !self.show_file_associations
+                    && self.print_dialog.is_none()
+                    && self.resize_dialog.is_some()
+                {
+                    self.close_resize_dialog();
+                    self.request_redraw();
+                    return;
+                }
+                if pressed
+                    && !text_input_owns_event
+                    && escape_press_reaches_app(repeat, egui_popup_open)
+                    && matches!(&logical_key, Key::Named(NamedKey::Escape))
+                    && !self.show_about
+                    && !self.show_update
+                    && !self.show_preferences
+                    && !self.show_file_associations
+                    && self.print_dialog.is_none()
+                    && self.resize_dialog.is_none()
                     && self.pending_save.is_none()
                     && self.pending_rating_write.is_none()
                 {
@@ -12130,6 +13443,20 @@ impl ApplicationHandler<UserEvent> for App {
                         self.save_as();
                     }
                     Key::Character(c)
+                        if (c == "p" || c == "P")
+                            && primary_modifier_pressed(self.modifiers)
+                            && !self.modifiers.shift_key() =>
+                    {
+                        self.open_print_preview();
+                    }
+                    Key::Character(c)
+                        if (c == "r" || c == "R")
+                            && primary_modifier_pressed(self.modifiers)
+                            && self.modifiers.shift_key() =>
+                    {
+                        self.open_resize_dialog();
+                    }
+                    Key::Character(c)
                         if (c == "o" || c == "O") && primary_modifier_pressed(self.modifiers) =>
                     {
                         self.open_image_dialog();
@@ -12254,6 +13581,12 @@ impl ApplicationHandler<UserEvent> for App {
                 let crop_screen = self
                     .crop_screen_rect()
                     .and_then(|rect| crate::view::physical_rect_to_logical(rect, scale_factor));
+                let image_screen_rect = if self.compare.is_active() || self.mosaic.is_active() {
+                    None
+                } else {
+                    self.image_screen_rect()
+                        .and_then(|rect| crate::view::physical_rect_to_logical(rect, scale_factor))
+                };
                 let playlist_pos = self.playlist.as_ref().and_then(Playlist::catalog_position);
                 let rating = self.playlist.as_ref().map_or_else(
                     || crate::ui::RatingUiState {
@@ -12302,6 +13635,9 @@ impl ApplicationHandler<UserEvent> for App {
                 let decoder_detail = self.session.decoder_detail.clone();
                 let load_retry_allowed = self.session.load_retry_allowed;
                 let save_busy = self.save_job.is_some();
+                let print_busy = self.print_export_job.is_some() || self.print_slot_job.is_some();
+                let resize_busy =
+                    self.resize_job.is_some() || preview_kind == Some(PresentationKind::Resized);
                 let copy_busy = self.copy_job.is_some();
                 let save_overwrite_pending = self.pending_save.is_some();
                 let save_recovery_unsettled = self.save_recovery_unsettled;
@@ -12344,6 +13680,17 @@ impl ApplicationHandler<UserEvent> for App {
                 let show_update = self.show_update;
                 let show_preferences = self.show_preferences;
                 let show_file_associations = self.show_file_associations;
+                let print = self
+                    .print_dialog
+                    .as_ref()
+                    .map(|dialog| dialog.to_ui(self.playlist.as_ref(), print_busy));
+                let resize = self
+                    .resize_dialog
+                    .as_ref()
+                    .map(|dialog| dialog.to_ui(self.language, resize_busy));
+                let crop_guide = self.crop_guide;
+                let view_guide = self.view_guide;
+                let guide_orientation = self.guide_orientation;
                 let folder_sort = self.folder_sort;
                 let language_preference = self.language_preference;
                 let language = self.language;
@@ -12509,6 +13856,7 @@ impl ApplicationHandler<UserEvent> for App {
                     show_update,
                     show_preferences,
                     show_file_associations,
+                    print,
                     folder_sort,
                     language_preference,
                     language,
@@ -12560,6 +13908,8 @@ impl ApplicationHandler<UserEvent> for App {
                     decoder_detail,
                     load_retry_allowed,
                     save_busy,
+                    print_busy,
+                    resize_busy,
                     copy_busy,
                     save_overwrite_pending,
                     save_recovery_unsettled,
@@ -12579,8 +13929,13 @@ impl ApplicationHandler<UserEvent> for App {
                     compare: compare_ui,
                     filmstrip,
                     crop_screen,
+                    image_screen_rect,
                     crop_uv: crop_rect,
                     crop_swaps_axes: rot_steps.rem_euclid(2) != 0,
+                    crop_guide,
+                    view_guide,
+                    guide_orientation,
+                    resize,
                     image_viewport: logical_image_viewport,
                     heal_stroke_screen,
                     heal_cursor_screen,
@@ -12671,6 +14026,8 @@ impl ApplicationHandler<UserEvent> for App {
 
                 let mut save_overwrite_owns_dispatch = false;
                 let mut rating_disclosure_owns_dispatch = false;
+                let mut print_modal_owns_dispatch = false;
+                let mut resize_modal_owns_dispatch = false;
                 let mut update_modal_owns_dispatch = false;
                 let mut about_modal_owns_dispatch = false;
                 let mut keyboard_shortcuts_modal_owns_dispatch = false;
@@ -12690,6 +14047,22 @@ impl ApplicationHandler<UserEvent> for App {
                         self.pending_rating_write.is_some(),
                         &action,
                         crate::ui::rating_disclosure_action_allowed,
+                    ) {
+                        continue;
+                    }
+                    if !modal_dispatch_allows(
+                        &mut print_modal_owns_dispatch,
+                        self.print_dialog.is_some(),
+                        &action,
+                        crate::ui::print_modal_action_allowed,
+                    ) {
+                        continue;
+                    }
+                    if !modal_dispatch_allows(
+                        &mut resize_modal_owns_dispatch,
+                        self.resize_dialog.is_some(),
+                        &action,
+                        crate::ui::resize_modal_action_allowed,
                     ) {
                         continue;
                     }
@@ -12759,6 +14132,49 @@ impl ApplicationHandler<UserEvent> for App {
                         crate::ui::UiAction::Reload => self.reload_current_image(),
                         crate::ui::UiAction::OpenWith => self.open_current_with(),
                         crate::ui::UiAction::SaveAs => self.save_as(),
+                        crate::ui::UiAction::ShowPrint => self.open_print_preview(),
+                        crate::ui::UiAction::ShowResize => self.open_resize_dialog(),
+                        action @ (crate::ui::UiAction::CloseResize
+                        | crate::ui::UiAction::ResizeSetWidthText(_)
+                        | crate::ui::UiAction::ResizeSetHeightText(_)
+                        | crate::ui::UiAction::ResizeSetLockAspect(_)
+                        | crate::ui::UiAction::ResizeApplyPercent(_)
+                        | crate::ui::UiAction::ResizeSetFilter(_)
+                        | crate::ui::UiAction::ApplyResize) => {
+                            self.handle_resize_ui_action(action);
+                        }
+                        crate::ui::UiAction::SetCropGuide(guide) => {
+                            self.crop_guide = guide;
+                            self.request_redraw();
+                        }
+                        crate::ui::UiAction::SetViewGuide(guide) => {
+                            self.view_guide = guide;
+                            self.request_redraw();
+                        }
+                        crate::ui::UiAction::FlipGuideOrientation => {
+                            self.flip_composition_guide();
+                        }
+                        action @ (crate::ui::UiAction::ClosePrint
+                        | crate::ui::UiAction::PrintSetMultiPhoto(_)
+                        | crate::ui::UiAction::PrintSetStock(_)
+                        | crate::ui::UiAction::PrintSetCustomPaperText(_, _)
+                        | crate::ui::UiAction::PrintSetOrientation(_)
+                        | crate::ui::UiAction::PrintSetSizing(_)
+                        | crate::ui::UiAction::PrintSetUnit(_)
+                        | crate::ui::UiAction::PrintSetExactDimensionsText(_, _)
+                        | crate::ui::UiAction::PrintSetLockAspect(_)
+                        | crate::ui::UiAction::PrintSelectSlot(_)
+                        | crate::ui::UiAction::PrintSetSlotOffset(_, _, _)
+                        | crate::ui::UiAction::PrintAddCurrentSlot
+                        | crate::ui::UiAction::PrintAddNextFolderSlot
+                        | crate::ui::UiAction::PrintRemoveSlot(_)
+                        | crate::ui::UiAction::PrintSetGapText(_)
+                        | crate::ui::UiAction::PrintSetTrimMarks(_)
+                        | crate::ui::UiAction::PrintOmitTrimMarks
+                        | crate::ui::UiAction::PrintSubmit
+                        | crate::ui::UiAction::PrintExportPdf) => {
+                            self.handle_print_ui_action(action);
+                        }
                         crate::ui::UiAction::ConfirmSaveOverwrite => {
                             self.confirm_save_overwrite();
                         }
@@ -13063,6 +14479,8 @@ impl ApplicationHandler<UserEvent> for App {
                     || self.show_update
                     || self.show_preferences
                     || self.show_file_associations
+                    || self.print_dialog.is_some()
+                    || self.resize_dialog.is_some()
                     || self.pending_save.is_some()
                     || self.pending_rating_write.is_some()
                 {
@@ -13102,28 +14520,14 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        self.finish_open_with_check();
-        self.poll_coherence_watch();
-        self.poll_system_accessibility();
-        self.poll_rating_write(event_loop);
-        self.poll_rating_discovery();
-        self.poll_curation_result(event_loop);
-        self.poll_thumbnails();
-        self.poll_prefetch();
-        self.poll_compare_jobs();
-        self.poll_heal_result();
-        self.poll_crop_result();
-        self.poll_preview_result();
-        self.poll_auxiliary_load();
-        self.poll_save_result(event_loop);
-        self.poll_copy_result();
-        self.poll_foreground_image_load();
+        self.poll_background_jobs(event_loop);
 
         if self.renderer.is_none() {
             event_loop.set_control_flow(ControlFlow::Wait);
             if self.rating_write_worker.is_none()
                 && self.curation_worker.is_none()
                 && self.save_job.is_none()
+                && self.print_export_job.is_none()
             {
                 event_loop.exit();
             }
@@ -13305,6 +14709,930 @@ fn complete_patch_presentation<E>(
         Ok(())
     } else {
         full_image_fallback()
+    }
+}
+
+fn next_printable_folder_path(playlist: &Playlist, next_offset: &mut usize) -> Option<PathBuf> {
+    let visible = playlist.visible_projection();
+    if visible.len() <= 1 {
+        return None;
+    }
+    let base_pos = playlist.visible_position().unwrap_or(0);
+    for _ in 0..visible.len() {
+        let target_pos = (base_pos + *next_offset) % visible.len();
+        *next_offset = next_offset.saturating_add(1);
+        let catalog_index = visible[target_pos];
+        if let Some(path) = playlist.files.get(catalog_index)
+            && !crate::fs::is_deferred_camera_raw(path)
+            && Some(catalog_index) != playlist.catalog_index()
+        {
+            return Some(path.clone());
+        }
+    }
+    None
+}
+
+fn mutate_resize_dialog(dialog: &mut ResizeDialogState, action: crate::ui::UiAction) {
+    match action {
+        crate::ui::UiAction::ResizeSetWidthText(width_text) => {
+            dialog.width_text = width_text;
+            if dialog.lock_aspect
+                && let Ok(new_w) = dialog.width_text.trim().parse::<u32>()
+                && new_w > 0
+            {
+                dialog.height_text = crate::edit::linked_resize_height(
+                    dialog.source_size.0,
+                    dialog.source_size.1,
+                    new_w,
+                )
+                .to_string();
+            }
+        }
+        crate::ui::UiAction::ResizeSetHeightText(height_text) => {
+            dialog.height_text = height_text;
+            if dialog.lock_aspect
+                && let Ok(new_h) = dialog.height_text.trim().parse::<u32>()
+                && new_h > 0
+            {
+                dialog.width_text = crate::edit::linked_resize_width(
+                    dialog.source_size.0,
+                    dialog.source_size.1,
+                    new_h,
+                )
+                .to_string();
+            }
+        }
+        crate::ui::UiAction::ResizeSetLockAspect(locked) => {
+            dialog.lock_aspect = locked;
+            if locked
+                && let Ok(new_w) = dialog.width_text.trim().parse::<u32>()
+                && new_w > 0
+            {
+                dialog.height_text = crate::edit::linked_resize_height(
+                    dialog.source_size.0,
+                    dialog.source_size.1,
+                    new_w,
+                )
+                .to_string();
+            }
+        }
+        crate::ui::UiAction::ResizeApplyPercent(percent) => {
+            let (width, height) = crate::edit::scaled_resize_dimensions(
+                dialog.source_size.0,
+                dialog.source_size.1,
+                percent,
+            );
+            dialog.width_text = width.to_string();
+            dialog.height_text = height.to_string();
+        }
+        crate::ui::UiAction::ResizeSetFilter(filter) => {
+            dialog.filter = filter;
+        }
+        _ => {}
+    }
+}
+
+fn apply_print_dialog_mutation(dialog: &mut PrintDialogState, action: crate::ui::UiAction) {
+    match action {
+        crate::ui::UiAction::PrintSetMultiPhoto(multi) => {
+            dialog.multi_photo = multi;
+            dialog.notice = None;
+        }
+        crate::ui::UiAction::PrintSetStock(stock) => {
+            dialog.stock = stock;
+            dialog.printer_page_size_pt = None;
+            dialog.printer_printable_rect_pt = None;
+            dialog.printer_devmode_bytes = None;
+            dialog.notice = None;
+        }
+        crate::ui::UiAction::PrintSetCustomPaperText(w, h) => {
+            dialog.custom_width_text = w;
+            dialog.custom_height_text = h;
+            if let (Some(wv), Some(hv)) = (
+                PrintDialogState::parse_positive(&dialog.custom_width_text),
+                PrintDialogState::parse_positive(&dialog.custom_height_text),
+            ) {
+                dialog.stock = crate::print_layout::PaperStock::Custom {
+                    width_pt: dialog.unit.to_points(wv),
+                    height_pt: dialog.unit.to_points(hv),
+                };
+            }
+            dialog.printer_page_size_pt = None;
+            dialog.printer_printable_rect_pt = None;
+            dialog.printer_devmode_bytes = None;
+            dialog.notice = None;
+        }
+        crate::ui::UiAction::PrintSetOrientation(orientation) => {
+            dialog.orientation = orientation;
+            dialog.printer_page_size_pt = None;
+            dialog.printer_printable_rect_pt = None;
+            dialog.printer_devmode_bytes = None;
+            dialog.notice = None;
+        }
+        crate::ui::UiAction::PrintSetSizing(sizing) => {
+            dialog.sizing = sizing;
+            dialog.notice = None;
+        }
+        crate::ui::UiAction::PrintSetUnit(new_unit) => {
+            if dialog.unit != new_unit {
+                let old_unit = dialog.unit;
+                if let Some(v) = PrintDialogState::parse_positive(&dialog.width_text) {
+                    let pts = old_unit.to_points(v);
+                    dialog.width_text = format!("{:.2}", new_unit.from_points(pts));
+                }
+                if let Some(v) = PrintDialogState::parse_positive(&dialog.height_text) {
+                    let pts = old_unit.to_points(v);
+                    dialog.height_text = format!("{:.2}", new_unit.from_points(pts));
+                }
+                if let Some(v) = PrintDialogState::parse_nonnegative(&dialog.gap_text) {
+                    let pts = old_unit.to_points(v);
+                    dialog.gap_text = format!("{:.2}", new_unit.from_points(pts));
+                }
+                if let Some(v) = PrintDialogState::parse_positive(&dialog.custom_width_text) {
+                    let pts = old_unit.to_points(v);
+                    dialog.custom_width_text = format!("{:.2}", new_unit.from_points(pts));
+                }
+                if let Some(v) = PrintDialogState::parse_positive(&dialog.custom_height_text) {
+                    let pts = old_unit.to_points(v);
+                    dialog.custom_height_text = format!("{:.2}", new_unit.from_points(pts));
+                }
+                dialog.unit = new_unit;
+            }
+        }
+        crate::ui::UiAction::PrintSetExactDimensionsText(w, h) => {
+            dialog.width_text = w;
+            dialog.height_text = h;
+            dialog.notice = None;
+        }
+        crate::ui::UiAction::PrintSetLockAspect(locked) => {
+            dialog.lock_aspect = locked;
+            dialog.notice = None;
+        }
+        other => apply_print_sheet_and_slot_mutation(dialog, other),
+    }
+}
+
+fn apply_print_sheet_and_slot_mutation(dialog: &mut PrintDialogState, action: crate::ui::UiAction) {
+    match action {
+        crate::ui::UiAction::PrintSelectSlot(index) => {
+            if index < dialog.slots.len() {
+                dialog.selected_slot = index;
+            }
+        }
+        crate::ui::UiAction::PrintSetSlotOffset(index, ox, oy) => {
+            if let Some(slot) = dialog.slots.get_mut(index) {
+                slot.offset_x = ox.clamp(-1.0, 1.0);
+                slot.offset_y = oy.clamp(-1.0, 1.0);
+            }
+        }
+        crate::ui::UiAction::PrintAddCurrentSlot => {
+            if dialog.slots.len() < crate::print_layout::MAX_MULTI_PHOTO_TILES
+                && let Some(first) = dialog.slots.first()
+            {
+                let cloned = PrintSlotData {
+                    name: first.name.clone(),
+                    image: Arc::clone(&first.image),
+                    offset_x: 0.0,
+                    offset_y: 0.0,
+                    texture: first.texture.clone(),
+                };
+                dialog.slots.push(cloned);
+                dialog.selected_slot = dialog.slots.len().saturating_sub(1);
+            }
+        }
+        crate::ui::UiAction::PrintRemoveSlot(index) => {
+            if dialog.slots.len() > 1 && index < dialog.slots.len() {
+                dialog.slots.remove(index);
+                dialog.selected_slot = dialog
+                    .selected_slot
+                    .min(dialog.slots.len().saturating_sub(1));
+            }
+        }
+        crate::ui::UiAction::PrintSetGapText(gap) => {
+            dialog.gap_text = gap;
+        }
+        crate::ui::UiAction::PrintSetTrimMarks(trim) => {
+            dialog.trim_marks = trim;
+        }
+        crate::ui::UiAction::PrintOmitTrimMarks => {
+            dialog.trim_marks = false;
+        }
+        _ => {}
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod windows_print {
+    use std::sync::Arc;
+
+    use windows_sys::Win32::Foundation::{GlobalFree, HGLOBAL, HWND};
+    use windows_sys::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateICW, CreatePen, DEVMODEW, DIB_RGB_COLORS,
+        DM_ORIENTATION, DM_PAPERLENGTH, DM_PAPERSIZE, DM_PAPERWIDTH, DM_SCALE, DMORIENT_LANDSCAPE,
+        DMORIENT_PORTRAIT, DMPAPER_USER, DeleteDC, DeleteObject, GetDeviceCaps, HALFTONE, HDC,
+        HORZRES, LOGPIXELSX, LOGPIXELSY, LineTo, MoveToEx, PHYSICALHEIGHT, PHYSICALOFFSETX,
+        PHYSICALOFFSETY, PHYSICALWIDTH, PS_SOLID, SRCCOPY, SelectObject, SetBrushOrgEx,
+        SetStretchBltMode, StretchDIBits, VERTRES,
+    };
+    use windows_sys::Win32::Storage::Xps::{
+        AbortDoc, DOCINFOW, EndDoc, EndPage, StartDocW, StartPage,
+    };
+    use windows_sys::Win32::System::Memory::{
+        GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+    };
+    use windows_sys::Win32::UI::Controls::Dialogs::{
+        DEVNAMES, PD_ALLPAGES, PD_NOCURRENTPAGE, PD_NOPAGENUMS, PD_NOSELECTION, PD_RESULT_APPLY,
+        PD_RESULT_PRINT, PD_RETURNDC, PD_RETURNDEFAULT, PD_USEDEVMODECOPIESANDCOLLATE, PRINTDLGEXW,
+        PrintDlgExW, START_PAGE_GENERAL,
+    };
+
+    use crate::decode::DecodedImage;
+    use crate::print_layout::{
+        DeviceRectPx, DriverScalingStatus, POINTS_PER_INCH, PageOrientation, PageSizePt,
+        PaperStock, PrintDialogAction, PrintValidationError, PrintableRectPt,
+        PrinterGeometrySnapshot, RecheckOutcome, ResolvedPrintPlan, RgbImageBuffer,
+        TrimMarksOutcome, classify_win32_driver_scaling, device_point_for_page_point,
+        device_rect_for_page_rect, pack_bgr24_top_down_dib, recheck_printer_settings,
+        render_print_tile_rgb24,
+    };
+
+    pub(super) struct SavedPrinterHandles {
+        pub(super) devmode: Option<Vec<u8>>,
+        pub(super) devnames: Option<Vec<u8>>,
+    }
+
+    pub(super) enum Win32PrintOutcome {
+        Submitted,
+        Cancelled,
+        Applied(PrinterGeometrySnapshot, SavedPrinterHandles),
+        NeedsReconfirmation(PrinterGeometrySnapshot, SavedPrinterHandles),
+        BlockedMarginsClip(
+            PrinterGeometrySnapshot,
+            PrintValidationError,
+            SavedPrinterHandles,
+        ),
+        BlockedIncompatibleScaling(DriverScalingStatus, SavedPrinterHandles),
+        Failed(String),
+    }
+
+    struct PrintDcGuard(HDC);
+    impl Drop for PrintDcGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` was created by `PrintDlgExW` or `CreateICW` and belongs exclusively to this guard.
+                unsafe {
+                    let _ = DeleteDC(self.0);
+                }
+            }
+        }
+    }
+
+    struct HGlobalGuard(HGLOBAL);
+    impl Drop for HGlobalGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` was returned by `PrintDlgExW` and is freed once at scope exit.
+                unsafe {
+                    let _ = GlobalFree(self.0);
+                }
+            }
+        }
+    }
+
+    struct GlobalLockGuard(HGLOBAL);
+    impl Drop for GlobalLockGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: paired with a non-null `GlobalLock` return on `self.0`.
+                unsafe {
+                    let _ = GlobalUnlock(self.0);
+                }
+            }
+        }
+    }
+
+    struct DocGuard {
+        hdc: HDC,
+        active: bool,
+    }
+    impl Drop for DocGuard {
+        fn drop(&mut self) {
+            if self.active && !self.hdc.is_null() {
+                // SAFETY: an unfinished `StartDocW` job is aborted if `EndDoc` was not reached.
+                unsafe {
+                    let _ = AbortDoc(self.hdc);
+                }
+            }
+        }
+    }
+
+    pub(super) fn validate_devmode_header(
+        dm_bytes: usize,
+        dm_size: u16,
+        dm_driver_extra: u16,
+    ) -> bool {
+        let min_size = std::mem::size_of::<DEVMODEW>();
+        let size = usize::from(dm_size);
+        let extra = usize::from(dm_driver_extra);
+        dm_bytes >= min_size
+            && size >= min_size
+            && size
+                .checked_add(extra)
+                .is_some_and(|total| total <= dm_bytes)
+    }
+
+    fn alloc_hglobal_from_bytes(bytes: &[u8]) -> HGLOBAL {
+        if bytes.is_empty() {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: allocates a moveable global memory block sized to `bytes.len()`.
+        let handle = unsafe { GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes.len()) };
+        if handle.is_null() {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: `handle` is non-null and valid until unlocked or freed.
+        let ptr = unsafe { GlobalLock(handle) };
+        if ptr.is_null() {
+            // SAFETY: free the un-locked allocation on lock failure.
+            unsafe {
+                let _ = GlobalFree(handle);
+            }
+            return std::ptr::null_mut();
+        }
+        // SAFETY: `ptr` points to a newly allocated block of `bytes.len()` bytes; non-overlapping with `bytes`.
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.cast::<u8>(), bytes.len());
+            let _ = GlobalUnlock(handle);
+        }
+        handle
+    }
+
+    fn clone_hglobal_bytes(handle: HGLOBAL) -> Option<Vec<u8>> {
+        const MAX_HGLOBAL_CLONE: usize = 16 * 1024 * 1024;
+        if handle.is_null() {
+            return None;
+        }
+        // SAFETY: `handle` is a live global memory block returned by `PrintDlgExW`.
+        let size = unsafe { GlobalSize(handle) };
+        if size == 0 || size > MAX_HGLOBAL_CLONE {
+            return None;
+        }
+        // SAFETY: `handle` is non-null and non-empty.
+        let ptr = unsafe { GlobalLock(handle) };
+        if ptr.is_null() {
+            return None;
+        }
+        let _unlock = GlobalLockGuard(handle);
+        let mut out = Vec::new();
+        out.try_reserve_exact(size).ok()?;
+        // SAFETY: `ptr` stays locked for the lifetime of `_unlock` and covers `size` bytes.
+        let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), size) };
+        out.extend_from_slice(bytes);
+        Some(out)
+    }
+
+    #[derive(Clone, Copy)]
+    pub(super) struct Win32PrintSeed<'a> {
+        pub(super) stock: PaperStock,
+        pub(super) orientation: PageOrientation,
+        pub(super) devmode: Option<&'a [u8]>,
+        pub(super) devnames: Option<&'a [u8]>,
+    }
+
+    pub(super) fn patch_devmode_for_plan(
+        dm: &mut DEVMODEW,
+        stock: PaperStock,
+        orientation: PageOrientation,
+    ) {
+        let orient_code = match orientation {
+            PageOrientation::Portrait => i16::try_from(DMORIENT_PORTRAIT).unwrap_or(1),
+            PageOrientation::Landscape => i16::try_from(DMORIENT_LANDSCAPE).unwrap_or(2),
+        };
+        dm.Anonymous1.Anonymous1.dmOrientation = orient_code;
+        dm.Anonymous1.Anonymous1.dmScale = 100;
+        dm.dmFields |= DM_ORIENTATION | DM_SCALE;
+        if let Some(paper_id) = stock.win32_paper_size_id() {
+            dm.Anonymous1.Anonymous1.dmPaperSize = paper_id;
+            dm.dmFields = (dm.dmFields | DM_PAPERSIZE) & !(DM_PAPERWIDTH | DM_PAPERLENGTH);
+        } else {
+            let (w_mm10, h_mm10) = stock.portrait_tenths_mm();
+            dm.Anonymous1.Anonymous1.dmPaperSize = i16::try_from(DMPAPER_USER).unwrap_or(256);
+            dm.Anonymous1.Anonymous1.dmPaperWidth = w_mm10;
+            dm.Anonymous1.Anonymous1.dmPaperLength = h_mm10;
+            dm.dmFields |= DM_PAPERSIZE | DM_PAPERWIDTH | DM_PAPERLENGTH;
+        }
+    }
+
+    fn seed_default_printer_handles(
+        parent: HWND,
+        stock: PaperStock,
+        orientation: PageOrientation,
+    ) -> Option<SavedPrinterHandles> {
+        // SAFETY: `PRINTDLGEXW` is plain old data; `PD_RETURNDEFAULT` queries default printer handles with no UI.
+        let mut pd: PRINTDLGEXW = unsafe { std::mem::zeroed() };
+        pd.lStructSize = u32::try_from(std::mem::size_of::<PRINTDLGEXW>()).unwrap_or(0);
+        pd.hwndOwner = parent;
+        pd.Flags = PD_RETURNDEFAULT | PD_ALLPAGES | PD_USEDEVMODECOPIESANDCOLLATE;
+        pd.nStartPage = START_PAGE_GENERAL;
+        // SAFETY: `pd` is initialized and valid for the synchronous `PD_RETURNDEFAULT` call.
+        let hr = unsafe { PrintDlgExW(&raw mut pd) };
+        let _dc_guard = PrintDcGuard(pd.hDC);
+        let devmode_guard = HGlobalGuard(pd.hDevMode);
+        let devnames_guard = HGlobalGuard(pd.hDevNames);
+        if hr < 0 {
+            return None;
+        }
+        if !devmode_guard.0.is_null() {
+            // SAFETY: `GlobalSize` checks buffer length before locking `devmode_guard.0`.
+            let size = unsafe { GlobalSize(devmode_guard.0) };
+            if size >= std::mem::size_of::<DEVMODEW>() {
+                // SAFETY: `devmode_guard.0` is non-null and large enough for `DEVMODEW`.
+                let ptr = unsafe { GlobalLock(devmode_guard.0) };
+                if !ptr.is_null() {
+                    let _unlock = GlobalLockGuard(devmode_guard.0);
+                    // SAFETY: `size >= size_of::<DEVMODEW>()` checked above and exclusively locked.
+                    let dm = unsafe { &mut *ptr.cast::<DEVMODEW>() };
+                    if validate_devmode_header(size, dm.dmSize, dm.dmDriverExtra) {
+                        patch_devmode_for_plan(dm, stock, orientation);
+                    }
+                }
+            }
+        }
+        Some(SavedPrinterHandles {
+            devmode: clone_hglobal_bytes(devmode_guard.0),
+            devnames: clone_hglobal_bytes(devnames_guard.0),
+        })
+    }
+
+    pub(super) fn run_windows_print_dialog_and_submit<F>(
+        parent: HWND,
+        plan: &ResolvedPrintPlan,
+        slots: &[Arc<DecodedImage>],
+        seed: Win32PrintSeed<'_>,
+        recompute_with_snapshot: F,
+    ) -> Win32PrintOutcome
+    where
+        F: FnOnce(PrinterGeometrySnapshot) -> Result<ResolvedPrintPlan, PrintValidationError>,
+    {
+        if parent.is_null() {
+            return Win32PrintOutcome::Failed(
+                "native print dialog requires a live window".to_owned(),
+            );
+        }
+        let seeded = if seed.devmode.is_none() && seed.devnames.is_none() {
+            seed_default_printer_handles(parent, seed.stock, seed.orientation)
+        } else {
+            None
+        };
+        let initial_devmode = seed.devmode.or_else(|| {
+            seeded
+                .as_ref()
+                .and_then(|handles| handles.devmode.as_deref())
+        });
+        let initial_devnames = seed.devnames.or_else(|| {
+            seeded
+                .as_ref()
+                .and_then(|handles| handles.devnames.as_deref())
+        });
+
+        // SAFETY: `PRINTDLGEXW` is plain old data; `lStructSize` matches the struct size and `hwndOwner` is live.
+        let mut pd: PRINTDLGEXW = unsafe { std::mem::zeroed() };
+        pd.lStructSize = u32::try_from(std::mem::size_of::<PRINTDLGEXW>()).unwrap_or(0);
+        pd.hwndOwner = parent;
+        if let Some(bytes) = initial_devmode {
+            pd.hDevMode = alloc_hglobal_from_bytes(bytes);
+        }
+        if let Some(bytes) = initial_devnames {
+            pd.hDevNames = alloc_hglobal_from_bytes(bytes);
+        }
+        pd.Flags = PD_ALLPAGES
+            | PD_RETURNDC
+            | PD_USEDEVMODECOPIESANDCOLLATE
+            | PD_NOSELECTION
+            | PD_NOPAGENUMS
+            | PD_NOCURRENTPAGE;
+        pd.nMinPage = 1;
+        pd.nMaxPage = 1;
+        pd.nCopies = 1;
+        pd.nStartPage = START_PAGE_GENERAL;
+
+        // SAFETY: `pd` is properly initialized and remains valid for the modal call.
+        let hr = unsafe { PrintDlgExW(&raw mut pd) };
+        let dc_guard = PrintDcGuard(pd.hDC);
+        let devmode_guard = HGlobalGuard(pd.hDevMode);
+        let devnames_guard = HGlobalGuard(pd.hDevNames);
+
+        if hr < 0 {
+            return Win32PrintOutcome::Failed(format!(
+                "print dialog error 0x{:08x}",
+                hr.cast_unsigned()
+            ));
+        }
+        let action = match pd.dwResultAction {
+            PD_RESULT_PRINT => PrintDialogAction::Print,
+            PD_RESULT_APPLY => PrintDialogAction::Apply,
+            _ => return Win32PrintOutcome::Cancelled,
+        };
+
+        let ic_guard;
+        let query_dc = if dc_guard.0.is_null() {
+            ic_guard = PrintDcGuard(create_ic_from_handles(devnames_guard.0, devmode_guard.0));
+            ic_guard.0
+        } else {
+            dc_guard.0
+        };
+        let Some(snapshot) = extract_printer_snapshot(query_dc, devmode_guard.0) else {
+            return Win32PrintOutcome::Failed(
+                "could not read printer paper dimensions and margins".to_owned(),
+            );
+        };
+
+        let capture_handles = || SavedPrinterHandles {
+            devmode: clone_hglobal_bytes(devmode_guard.0),
+            devnames: clone_hglobal_bytes(devnames_guard.0),
+        };
+
+        match recheck_printer_settings(plan, action, snapshot, recompute_with_snapshot) {
+            RecheckOutcome::Cancelled => Win32PrintOutcome::Cancelled,
+            RecheckOutcome::ApplyUpdatedPreview(snap) => {
+                Win32PrintOutcome::Applied(snap, capture_handles())
+            }
+            RecheckOutcome::NeedsReconfirmation(snap) => {
+                Win32PrintOutcome::NeedsReconfirmation(snap, capture_handles())
+            }
+            RecheckOutcome::BlockedMarginsClip {
+                snapshot: snap,
+                error,
+            } => Win32PrintOutcome::BlockedMarginsClip(snap, error, capture_handles()),
+            RecheckOutcome::BlockedIncompatibleScaling { scaling, .. } => {
+                Win32PrintOutcome::BlockedIncompatibleScaling(scaling, capture_handles())
+            }
+            RecheckOutcome::SubmitOneJob => {
+                if dc_guard.0.is_null() {
+                    return Win32PrintOutcome::Failed(
+                        "printer device context was unavailable".to_owned(),
+                    );
+                }
+                match submit_win32_gdi_job(dc_guard.0, plan, slots, &snapshot) {
+                    Ok(()) => Win32PrintOutcome::Submitted,
+                    Err(err) => Win32PrintOutcome::Failed(err),
+                }
+            }
+        }
+    }
+
+    fn create_ic_from_handles(hdevnames: HGLOBAL, hdevmode: HGLOBAL) -> HDC {
+        if hdevnames.is_null() {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: `GlobalSize` queries an HGLOBAL owned by this thread.
+        let names_bytes = unsafe { GlobalSize(hdevnames) };
+        if names_bytes < std::mem::size_of::<DEVNAMES>() {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: `hdevnames` is valid and sized at least `DEVNAMES`.
+        let names_ptr = unsafe { GlobalLock(hdevnames) };
+        if names_ptr.is_null() {
+            return std::ptr::null_mut();
+        }
+        let _names_unlock = GlobalLockGuard(hdevnames);
+        // SAFETY: `names_ptr` is aligned and at least `size_of::<DEVNAMES>()`.
+        let dn = unsafe { &*names_ptr.cast::<DEVNAMES>() };
+        let wchar_len = names_bytes / 2;
+        let driver_off = usize::from(dn.wDriverOffset);
+        let device_off = usize::from(dn.wDeviceOffset);
+        if driver_off >= wchar_len || device_off >= wchar_len {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: `wchar_len` stays inside the locked `GlobalSize` allocation.
+        let wchars = unsafe { std::slice::from_raw_parts(names_ptr.cast::<u16>(), wchar_len) };
+        if !wchars[driver_off..].contains(&0) || !wchars[device_off..].contains(&0) {
+            return std::ptr::null_mut();
+        }
+
+        let mut dm_unlock = GlobalLockGuard(std::ptr::null_mut());
+        let dm_ptr = lock_valid_devmode(hdevmode, &mut dm_unlock);
+
+        // SAFETY: both NUL-terminated UTF-16 slices live inside `_names_unlock`, and `dm_ptr` inside `dm_unlock`.
+        unsafe {
+            CreateICW(
+                wchars[driver_off..].as_ptr(),
+                wchars[device_off..].as_ptr(),
+                std::ptr::null(),
+                dm_ptr,
+            )
+        }
+    }
+
+    fn lock_valid_devmode(hdevmode: HGLOBAL, unlock: &mut GlobalLockGuard) -> *const DEVMODEW {
+        if hdevmode.is_null() {
+            return std::ptr::null();
+        }
+        // SAFETY: `hdevmode` is an HGLOBAL from `PrintDlgExW`.
+        let dm_bytes = unsafe { GlobalSize(hdevmode) };
+        if dm_bytes < std::mem::size_of::<DEVMODEW>() {
+            return std::ptr::null();
+        }
+        // SAFETY: `hdevmode` is valid and sized for `DEVMODEW`.
+        let ptr = unsafe { GlobalLock(hdevmode) };
+        if ptr.is_null() {
+            return std::ptr::null();
+        }
+        *unlock = GlobalLockGuard(hdevmode);
+        // SAFETY: checked `dm_bytes >= size_of::<DEVMODEW>()`.
+        let dm = unsafe { &*ptr.cast::<DEVMODEW>() };
+        if validate_devmode_header(dm_bytes, dm.dmSize, dm.dmDriverExtra) {
+            ptr.cast::<DEVMODEW>()
+        } else {
+            std::ptr::null()
+        }
+    }
+
+    fn extract_printer_snapshot(hdc: HDC, hdevmode: HGLOBAL) -> Option<PrinterGeometrySnapshot> {
+        if hdc.is_null() {
+            return None;
+        }
+        // SAFETY: `hdc` is a live printer/information context.
+        let (dpi_x, dpi_y, phys_w, phys_h, off_x, off_y, horz_res, vert_res) = unsafe {
+            (
+                GetDeviceCaps(hdc, LOGPIXELSX.cast_signed()),
+                GetDeviceCaps(hdc, LOGPIXELSY.cast_signed()),
+                GetDeviceCaps(hdc, PHYSICALWIDTH.cast_signed()),
+                GetDeviceCaps(hdc, PHYSICALHEIGHT.cast_signed()),
+                GetDeviceCaps(hdc, PHYSICALOFFSETX.cast_signed()),
+                GetDeviceCaps(hdc, PHYSICALOFFSETY.cast_signed()),
+                GetDeviceCaps(hdc, HORZRES.cast_signed()),
+                GetDeviceCaps(hdc, VERTRES.cast_signed()),
+            )
+        };
+        if dpi_x <= 0 || dpi_y <= 0 || phys_w <= 0 || phys_h <= 0 || horz_res <= 0 || vert_res <= 0
+        {
+            return None;
+        }
+        let sheet_width_pt = f64::from(phys_w) * POINTS_PER_INCH / f64::from(dpi_x);
+        let sheet_height_pt = f64::from(phys_h) * POINTS_PER_INCH / f64::from(dpi_y);
+        let left_pt = f64::from(off_x.max(0)) * POINTS_PER_INCH / f64::from(dpi_x);
+        let top_pt = f64::from(off_y.max(0)) * POINTS_PER_INCH / f64::from(dpi_y);
+        let usable_width_pt = f64::from(horz_res) * POINTS_PER_INCH / f64::from(dpi_x);
+        let usable_height_pt = f64::from(vert_res) * POINTS_PER_INCH / f64::from(dpi_y);
+
+        let inferred_orientation = if sheet_width_pt > sheet_height_pt {
+            PageOrientation::Landscape
+        } else {
+            PageOrientation::Portrait
+        };
+
+        let (orientation, scaling) = read_devmode_details(hdevmode, inferred_orientation);
+
+        Some(PrinterGeometrySnapshot {
+            page_size_pt: PageSizePt {
+                width_pt: sheet_width_pt,
+                height_pt: sheet_height_pt,
+            },
+            orientation,
+            printable_rect_pt: PrintableRectPt {
+                left_pt,
+                top_pt,
+                width_pt: usable_width_pt,
+                height_pt: usable_height_pt,
+            },
+            dpi_x,
+            dpi_y,
+            scaling,
+        })
+    }
+
+    fn read_devmode_details(
+        hdevmode: HGLOBAL,
+        inferred_orientation: PageOrientation,
+    ) -> (PageOrientation, DriverScalingStatus) {
+        if hdevmode.is_null() {
+            return (inferred_orientation, DriverScalingStatus::Unknown);
+        }
+        // SAFETY: `GlobalSize` checks the buffer length before locking.
+        let size = unsafe { GlobalSize(hdevmode) };
+        if size < std::mem::size_of::<DEVMODEW>() {
+            return (inferred_orientation, DriverScalingStatus::Unknown);
+        }
+        // SAFETY: `hdevmode` is a valid non-null HGLOBAL from `PrintDlgExW`.
+        let ptr = unsafe { GlobalLock(hdevmode) };
+        if ptr.is_null() {
+            return (inferred_orientation, DriverScalingStatus::Unknown);
+        }
+        let _unlock = GlobalLockGuard(hdevmode);
+        // SAFETY: `size >= size_of::<DEVMODEW>()` verified above.
+        let dm = unsafe { &*ptr.cast::<DEVMODEW>() };
+        if !validate_devmode_header(size, dm.dmSize, dm.dmDriverExtra) {
+            return (inferred_orientation, DriverScalingStatus::Unknown);
+        }
+        // SAFETY: accessing the printing union variant of `DEVMODEW` (non-display printer device mode).
+        let dev = unsafe { dm.Anonymous1.Anonymous1 };
+        // SAFETY: accessing the printer `dmNup` field of `DEVMODEW_1`.
+        let dm_nup = unsafe { dm.Anonymous2.dmNup };
+
+        let orientation = if (dm.dmFields & DM_ORIENTATION) != 0 {
+            if i32::from(dev.dmOrientation) == DMORIENT_LANDSCAPE.cast_signed() {
+                PageOrientation::Landscape
+            } else {
+                PageOrientation::Portrait
+            }
+        } else {
+            inferred_orientation
+        };
+
+        let form_end = dm
+            .dmFormName
+            .iter()
+            .position(|&ch| ch == 0)
+            .unwrap_or(dm.dmFormName.len());
+        let form_name = String::from_utf16_lossy(&dm.dmFormName[..form_end]).to_ascii_lowercase();
+        let borderless_expand =
+            form_name.contains("borderless") || form_name.contains("auto expand");
+
+        let scaling =
+            classify_win32_driver_scaling(dm.dmFields, dev.dmScale, dm_nup, borderless_expand);
+        (orientation, scaling)
+    }
+
+    fn render_win32_tile_for_device(
+        image: &Arc<DecodedImage>,
+        crop: crate::edit::Rect,
+        dev: DeviceRectPx,
+    ) -> Result<RgbImageBuffer, String> {
+        let dev_w = u32::try_from(dev.width).unwrap_or(0);
+        let dev_h = u32::try_from(dev.height).unwrap_or(0);
+        let prescaled = if dev_w >= 1
+            && dev_h >= 1
+            && dev_w <= crate::edit::MAX_RESIZE_EDGE
+            && dev_h <= crate::edit::MAX_RESIZE_EDGE
+            && u64::from(dev_w) * u64::from(dev_h) <= crate::edit::MAX_RESIZE_PIXELS
+            && (crop.width > dev_w.saturating_mul(2) || crop.height > dev_h.saturating_mul(2))
+        {
+            crate::edit::crop(image, crop).ok().and_then(|cropped| {
+                crate::edit::resize_image(
+                    &cropped,
+                    dev_w,
+                    dev_h,
+                    crate::edit::ResizeFilter::Lanczos3,
+                )
+                .ok()
+            })
+        } else {
+            None
+        };
+        if let Some(scaled) = prescaled.as_ref() {
+            render_print_tile_rgb24(
+                scaled,
+                crate::edit::Rect {
+                    x: 0,
+                    y: 0,
+                    width: scaled.width,
+                    height: scaled.height,
+                },
+            )
+        } else {
+            render_print_tile_rgb24(image, crop)
+        }
+        .map_err(|error| error.to_string())
+    }
+
+    fn submit_win32_gdi_job(
+        hdc: HDC,
+        plan: &ResolvedPrintPlan,
+        slots: &[Arc<DecodedImage>],
+        snapshot: &PrinterGeometrySnapshot,
+    ) -> Result<(), String> {
+        let mut dev_rects = Vec::with_capacity(plan.tiles.len());
+        for placement in &plan.tiles {
+            if placement.slot_index >= slots.len() {
+                return Err("print slot missing".to_owned());
+            }
+            let dev_rect = device_rect_for_page_rect(placement.dest_pt, snapshot)
+                .ok_or_else(|| "print coordinates overflowed device bounds".to_owned())?;
+            dev_rects.push(dev_rect);
+        }
+
+        let doc_name: Vec<u16> = "viewr photo\0".encode_utf16().collect();
+        let cb_size = i32::try_from(std::mem::size_of::<DOCINFOW>())
+            .map_err(|_| "DOCINFOW size overflow".to_owned())?;
+        let di = DOCINFOW {
+            cbSize: cb_size,
+            lpszDocName: doc_name.as_ptr(),
+            lpszOutput: std::ptr::null(),
+            lpszDatatype: std::ptr::null(),
+            fwType: 0,
+        };
+        // SAFETY: `hdc` is a live printer DC and `di` points to a valid NUL-terminated string.
+        if unsafe { StartDocW(hdc, &raw const di) } <= 0 {
+            return Err("StartDocW failed".to_owned());
+        }
+        let mut doc_guard = DocGuard { hdc, active: true };
+        // SAFETY: `StartDocW` succeeded above.
+        if unsafe { StartPage(hdc) } <= 0 {
+            return Err("StartPage failed".to_owned());
+        }
+        // SAFETY: `hdc` has an active page; reset brush origin right after `HALFTONE` per Win32 GDI rules.
+        unsafe {
+            let _ = SetStretchBltMode(hdc, HALFTONE);
+            let _ = SetBrushOrgEx(hdc, 0, 0, std::ptr::null_mut());
+        }
+        let bmi_size = u32::try_from(std::mem::size_of::<BITMAPINFOHEADER>())
+            .map_err(|_| "BITMAPINFOHEADER size overflow".to_owned())?;
+        for (placement, dev) in plan.tiles.iter().zip(&dev_rects) {
+            let image = &slots[placement.slot_index];
+            let rgb = render_win32_tile_for_device(image, placement.source_crop, *dev)?;
+            let dib = pack_bgr24_top_down_dib(&rgb).map_err(|error| error.to_string())?;
+            let w_i32 = i32::try_from(rgb.width).map_err(|_| "image width overflow".to_owned())?;
+            let h_i32 =
+                i32::try_from(rgb.height).map_err(|_| "image height overflow".to_owned())?;
+            let neg_h_i32 = h_i32
+                .checked_neg()
+                .ok_or_else(|| "image height overflow".to_owned())?;
+            let size_image = u32::try_from(dib.len())
+                .map_err(|_| "print DIB buffer exceeds 32-bit size".to_owned())?;
+            let mut bmi: BITMAPINFO = unsafe { std::mem::zeroed() };
+            bmi.bmiHeader = BITMAPINFOHEADER {
+                biSize: bmi_size,
+                biWidth: w_i32,
+                // Negative height selects a top-down DIB matching `pack_bgr24_top_down_dib`.
+                biHeight: neg_h_i32,
+                biPlanes: 1,
+                biBitCount: 24,
+                biCompression: BI_RGB,
+                biSizeImage: size_image,
+                biXPelsPerMeter: 0,
+                biYPelsPerMeter: 0,
+                biClrUsed: 0,
+                biClrImportant: 0,
+            };
+            // SAFETY: `dib` length matches the top-down 24-bit BGR scanlines declared in `bmi`.
+            let stretched = unsafe {
+                StretchDIBits(
+                    hdc,
+                    dev.x,
+                    dev.y,
+                    dev.width,
+                    dev.height,
+                    0,
+                    0,
+                    w_i32,
+                    h_i32,
+                    dib.as_ptr().cast(),
+                    &raw const bmi,
+                    DIB_RGB_COLORS,
+                    SRCCOPY,
+                )
+            };
+            drop(dib);
+            drop(rgb);
+            if stretched <= 0 {
+                return Err("StretchDIBits failed".to_owned());
+            }
+        }
+        if plan.trim_marks_outcome == TrimMarksOutcome::Fit && !plan.trim_mark_lines.is_empty() {
+            draw_win32_trim_marks(hdc, &plan.trim_mark_lines, snapshot);
+        }
+        // SAFETY: `StartPage` succeeded and drawing finished.
+        if unsafe { EndPage(hdc) } <= 0 {
+            return Err("EndPage failed".to_owned());
+        }
+        // SAFETY: `EndPage` succeeded.
+        if unsafe { EndDoc(hdc) } <= 0 {
+            return Err("EndDoc failed".to_owned());
+        }
+        doc_guard.active = false;
+        Ok(())
+    }
+
+    fn draw_win32_trim_marks(
+        hdc: HDC,
+        lines: &[crate::print_layout::TrimMarkLinePt],
+        snapshot: &PrinterGeometrySnapshot,
+    ) {
+        // SAFETY: `CreatePen` creates a stock black hairline pen freed below via `DeleteObject`.
+        let pen = unsafe { CreatePen(PS_SOLID, 1, 0) };
+        if pen.is_null() {
+            return;
+        }
+        // SAFETY: `hdc` is live and `pen` is a valid GDI pen.
+        let old_pen = unsafe { SelectObject(hdc, pen) };
+        for line in lines {
+            if let (Some((x0, y0)), Some((x1, y1))) = (
+                device_point_for_page_point(line.x0_pt, line.y0_pt, snapshot),
+                device_point_for_page_point(line.x1_pt, line.y1_pt, snapshot),
+            ) {
+                // SAFETY: `hdc` has an active page.
+                unsafe {
+                    let _ = MoveToEx(hdc, x0, y0, std::ptr::null_mut());
+                    let _ = LineTo(hdc, x1, y1);
+                }
+            }
+        }
+        // SAFETY: restore previous pen before deleting `pen`.
+        unsafe {
+            let _ = SelectObject(hdc, old_pen);
+            let _ = DeleteObject(pen);
+        }
     }
 }
 
@@ -14353,5 +16681,168 @@ mod test {
             repaint_deadline(now, Duration::from_millis(500)),
             now.checked_add(Duration::from_millis(500))
         );
+    }
+
+    #[test]
+    fn print_and_resize_dialog_state_validate_custom_paper_and_aspect_lock() {
+        let img = Arc::new(DecodedImage {
+            rgba: vec![255; 8 * 4 * 4],
+            width: 8,
+            height: 4,
+            color_profile: crate::decode::ColorProfileStatus::AssumedSrgb,
+            working_color: crate::color::WorkingColorEncoding::SRGB_RGBA8,
+            decode_proof: None,
+        });
+        let mut dialog = PrintDialogState::new(1, None, "sample.png".to_owned(), img, None);
+        dialog.stock = crate::print_layout::PaperStock::Custom {
+            width_pt: 400.0,
+            height_pt: 600.0,
+        };
+        dialog.custom_width_text = "abc".to_owned();
+        let (plan, invalid) = dialog.compute_plan();
+        assert!(plan.is_err());
+        assert!(invalid);
+
+        dialog.custom_width_text = "99999".to_owned();
+        let (plan, invalid) = dialog.compute_plan();
+        assert!(plan.is_err());
+        assert!(invalid);
+
+        let mut resize = ResizeDialogState::new(2, (1920, 1080));
+        mutate_resize_dialog(
+            &mut resize,
+            crate::ui::UiAction::ResizeSetWidthText("960".to_owned()),
+        );
+        assert_eq!(resize.height_text, "540");
+        mutate_resize_dialog(&mut resize, crate::ui::UiAction::ResizeApplyPercent(50));
+        assert_eq!(
+            (resize.width_text.as_str(), resize.height_text.as_str()),
+            ("960", "540")
+        );
+        resize.width_text = "0".to_owned();
+        assert!(
+            resize
+                .parsed_target(crate::locale::Language::English)
+                .is_err()
+        );
+        resize.width_text = "10000".to_owned();
+        resize.height_text = "10000".to_owned();
+        assert!(
+            resize
+                .parsed_target(crate::locale::Language::English)
+                .is_err()
+        );
+
+        // Stock/orientation UI edits invalidate cached DEVMODE paper/orientation
+        // while preserving DEVNAMES printer selection.
+        dialog.printer_devmode_bytes = Some(vec![1, 2, 3, 4]);
+        dialog.printer_devnames_bytes = Some(vec![5, 6, 7, 8]);
+        apply_print_dialog_mutation(
+            &mut dialog,
+            crate::ui::UiAction::PrintSetOrientation(
+                crate::print_layout::PageOrientation::Portrait,
+            ),
+        );
+        assert!(dialog.printer_devmode_bytes.is_none());
+        assert_eq!(
+            dialog.printer_devnames_bytes.as_deref(),
+            Some(&[5, 6, 7, 8][..])
+        );
+
+        dialog.printer_devmode_bytes = Some(vec![9, 10]);
+        apply_print_dialog_mutation(
+            &mut dialog,
+            crate::ui::UiAction::PrintSetStock(crate::print_layout::PaperStock::Letter),
+        );
+        assert!(dialog.printer_devmode_bytes.is_none());
+        assert_eq!(
+            dialog.printer_devnames_bytes.as_deref(),
+            Some(&[5, 6, 7, 8][..])
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn win32_print_devmode_header_and_patch_respect_bounds_and_stocks() {
+        let min_size = std::mem::size_of::<windows_sys::Win32::Graphics::Gdi::DEVMODEW>();
+        let min_u16 = u16::try_from(min_size).expect("DEVMODEW fits u16");
+        assert!(windows_print::validate_devmode_header(min_size, min_u16, 0));
+        assert!(windows_print::validate_devmode_header(
+            min_size + 64,
+            min_u16,
+            64
+        ));
+        assert!(!windows_print::validate_devmode_header(
+            min_size - 1,
+            min_u16,
+            0
+        ));
+        assert!(!windows_print::validate_devmode_header(
+            min_size,
+            min_u16 - 1,
+            0
+        ));
+        assert!(!windows_print::validate_devmode_header(
+            min_size + 32,
+            min_u16,
+            64
+        ));
+
+        let mut dm: windows_sys::Win32::Graphics::Gdi::DEVMODEW = unsafe { std::mem::zeroed() };
+        dm.dmSize = min_u16;
+        windows_print::patch_devmode_for_plan(
+            &mut dm,
+            crate::print_layout::PaperStock::A4,
+            crate::print_layout::PageOrientation::Landscape,
+        );
+        // SAFETY: printer DEVMODEW uses Anonymous1.Anonymous1 fields.
+        let dev_a4 = unsafe { dm.Anonymous1.Anonymous1 };
+        assert_ne!(
+            dm.dmFields & windows_sys::Win32::Graphics::Gdi::DM_PAPERSIZE,
+            0
+        );
+        assert_eq!(
+            dm.dmFields & windows_sys::Win32::Graphics::Gdi::DM_PAPERWIDTH,
+            0
+        );
+        assert_eq!(dev_a4.dmPaperSize, 9);
+        assert_eq!(dev_a4.dmOrientation, 2);
+        assert_eq!(dev_a4.dmScale, 100);
+
+        windows_print::patch_devmode_for_plan(
+            &mut dm,
+            crate::print_layout::PaperStock::Photo4x6In,
+            crate::print_layout::PageOrientation::Landscape,
+        );
+        // SAFETY: printer DEVMODEW uses Anonymous1.Anonymous1 fields.
+        let dev_4x6 = unsafe { dm.Anonymous1.Anonymous1 };
+        assert_ne!(
+            dm.dmFields & windows_sys::Win32::Graphics::Gdi::DM_PAPERWIDTH,
+            0
+        );
+        assert_eq!(dev_4x6.dmPaperSize, 256);
+        assert_eq!(dev_4x6.dmPaperWidth, 1016);
+        assert_eq!(dev_4x6.dmPaperLength, 1524);
+
+        windows_print::patch_devmode_for_plan(
+            &mut dm,
+            crate::print_layout::PaperStock::Photo10x15Cm,
+            crate::print_layout::PageOrientation::Portrait,
+        );
+        // SAFETY: printer DEVMODEW uses Anonymous1.Anonymous1 fields.
+        let dev_10x15 = unsafe { dm.Anonymous1.Anonymous1 };
+        assert_ne!(
+            dm.dmFields & windows_sys::Win32::Graphics::Gdi::DM_PAPERWIDTH,
+            0
+        );
+        assert_ne!(
+            dm.dmFields & windows_sys::Win32::Graphics::Gdi::DM_PAPERLENGTH,
+            0
+        );
+        assert_eq!(dev_10x15.dmPaperSize, 256);
+        assert_eq!(dev_10x15.dmPaperWidth, 1000);
+        assert_eq!(dev_10x15.dmPaperLength, 1500);
+        assert_eq!(dev_10x15.dmOrientation, 1);
+        assert_eq!(dev_10x15.dmScale, 100);
     }
 }

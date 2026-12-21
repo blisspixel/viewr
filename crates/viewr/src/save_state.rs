@@ -18,6 +18,7 @@ const WAIT_IMAGE_LOAD: &str = "Wait for the image to finish opening before savin
 const WAIT_PREVIEW: &str = "Wait for the image preview to finish before saving";
 const WAIT_SPOT_HEAL: &str = "Wait for spot heal to finish before saving";
 const WAIT_CROP: &str = "Wait for the crop to finish before saving";
+const WAIT_RESIZE: &str = "Wait for the image resize to finish before saving";
 const WAIT_CROP_SELECTION: &str = "Apply or cancel the crop before saving a copy";
 const SAVE_ALREADY: &str = "A copy is already being saved";
 const SAVED_COPY: &str = "Saved copy";
@@ -50,6 +51,7 @@ const ALL_COPY: &[&str] = &[
     WAIT_PREVIEW,
     WAIT_SPOT_HEAL,
     WAIT_CROP,
+    WAIT_RESIZE,
     WAIT_CROP_SELECTION,
     SAVE_ALREADY,
     SAVE_RECOVERY_STATUS,
@@ -143,6 +145,7 @@ pub(crate) enum SaveStartBlocker {
     Preview,
     SpotHeal,
     Crop,
+    Resize,
     CropSelection,
     Save,
 }
@@ -167,6 +170,7 @@ pub(crate) fn save_start_blocker_message(
         SaveStartBlocker::Preview => WAIT_PREVIEW,
         SaveStartBlocker::SpotHeal => WAIT_SPOT_HEAL,
         SaveStartBlocker::Crop => WAIT_CROP,
+        SaveStartBlocker::Resize => WAIT_RESIZE,
         SaveStartBlocker::CropSelection => WAIT_CROP_SELECTION,
         SaveStartBlocker::Save => SAVE_ALREADY,
     })
@@ -286,10 +290,12 @@ mod tests {
     #[test]
     fn save_blocker_copy_is_translated() {
         for language in [Language::Spanish, Language::French, Language::German] {
-            assert_ne!(
-                save_start_blocker_message(language, SaveStartBlocker::FolderOpen),
-                save_start_blocker_message(Language::English, SaveStartBlocker::FolderOpen)
-            );
+            for blocker in [SaveStartBlocker::FolderOpen, SaveStartBlocker::Resize] {
+                assert_ne!(
+                    save_start_blocker_message(language, blocker),
+                    save_start_blocker_message(Language::English, blocker)
+                );
+            }
         }
     }
 

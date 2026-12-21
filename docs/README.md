@@ -38,6 +38,8 @@ Start with the document that matches the task.
 
 - [Roadmap](ROADMAP.md): the current release dashboard, version update points,
   ordered next steps, completed phases, and explicit non-goals.
+- [v0.8.6 release notes](releases/v0.8.6.md) cover the actual-size Print preview,
+  Composition Guides, linear-light Resize, and Save As format pill candidate.
 - [v0.8.5 release notes](releases/v0.8.5.md) cover the macOS worker, decoder and Compare patch now available in the published archives.
 - [v0.8.4 release notes](releases/v0.8.4.md): published security, reliability,
   accessibility, localization, and quality patch notes and explicit preview limits.

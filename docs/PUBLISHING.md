@@ -165,8 +165,8 @@ Four version states must not be conflated:
    currently v0.8.6.
 2. **Workspace version:** the semantic version compiled into `viewr`, used in
    archive names, and recorded in `Cargo.toml` and `Cargo.lock`. It is currently
-   `0.8.6`, the published Print preview, composition guides, resize, and Save As update.
-   The previous workspace version was `0.8.5`, the published macOS worker, decoder and Compare patch.
+   `0.8.7`, the RAW previews, optical culling, straighten, clipboard paste, lossless JPEG strip, and burst culling candidate.
+   The previous workspace version was `0.8.6`, the published Print preview, composition guides, resize, and Save As update.
 3. **Candidate identity:** the full commit SHA plus one non-publishing
    `Release artifacts` workflow run. A candidate is not a public release, even
    when its workspace version matches the public version. Never identify it by
@@ -369,6 +369,13 @@ Image Resize, Save As format pills, and PDF destination hardening.
 [Release notes](releases/v0.8.6.md) describe the changes and open verification
 receipts. Public links advance to the immutable v0.8.6 targets in the tag-ready change.
 
+The v0.8.7 update adds CR2/CR3/NEF/RAF/ORF/RW2 embedded JPEG previews (#404),
+optical culling inspection tools (#402), Horizon Straighten, clipboard image
+paste, and lossless JPEG metadata-strip export (#405), and velocity-aware burst
+culling speedups and hardening (#403). [Release notes](releases/v0.8.7.md)
+describe the changes and open verification receipts. Keep v0.8.6 public
+instructions until the v0.8.7 candidate passes verification.
+
 ## Pre-1.0 release procedure
 
 This is the procedure used for `v0.1.0` and repeated for each later tag. The
@@ -386,7 +393,7 @@ production environment.
    validator when the required platform records are available:
 
    ```text
-   python -B scripts/product_quality_evidence.py gate docs/release-evidence/product-quality/v0.8.6
+   python -B scripts/product_quality_evidence.py gate docs/release-evidence/product-quality/v0.8.7
    ```
 
 2. On a feature branch, make the single version transition described in

@@ -310,6 +310,13 @@ class DocumentationTests(unittest.TestCase):
                 "notarized",
                 "Representative-hardware",
             ),
+            "docs/releases/v0.8.7.md": (
+                "Expanded camera RAW previews",
+                "GitHub build-provenance attestations",
+                "not Authenticode-signed",
+                "notarized",
+                "Representative-hardware",
+            ),
             "docs/releases/v0.8.6.md": (
                 "File > Print",
                 "GitHub build-provenance attestations",
@@ -448,14 +455,16 @@ class DocumentationTests(unittest.TestCase):
             roadmap,
         )
         self.assertNotIn("`0.8.5`, verified candidate and tag-ready", publishing)
-        self.assertIn(
-            "`0.8.5`, the published macOS worker, decoder and Compare patch", publishing
-        )
         self.assertNotIn("`0.8.6`, verified candidate and tag-ready", publishing)
         self.assertIn(
             "`0.8.6`, the published Print preview, composition guides, resize, and Save As update",
             publishing,
         )
+        self.assertIn(
+            "`0.8.7`, the RAW previews, optical culling, straighten, clipboard paste, lossless JPEG strip, and burst culling candidate",
+            publishing,
+        )
+        self.assertNotIn("`0.8.7`, verified candidate and tag-ready", publishing)
         self.assertIn("Tag release run 50914208448", publishing)
         self.assertIn(
             "6ea4e533baae840132807365ae7cfd6e58109dae2babd4b5be5acc3fc2862def",

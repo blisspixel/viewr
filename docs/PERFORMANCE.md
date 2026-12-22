@@ -151,14 +151,20 @@ stable regression tripwires for a shared virtual runner, not universal latency
 promises or a substitute for profiling target hardware.
 
 File decode uses extra cores without growing those memory caps. Concurrent file
-decodes are `logical_cpus - 1`, at least two and at most six. Within that same
-ceiling, background thumbnails and neighbor prefetches may hold at most
+decodes are `logical_cpus - 1`, at least two and at most six, fed through 64 KiB
+buffered readers and direct RGBA expansion for dense RGB8/Luma8 decodes. Within
+that same ceiling, background thumbnails and neighbor prefetches may hold at most
 `limit - 1` permits so foreground opens keep one reserved slot instead of
 queuing behind busy thumbnails; foreground waiters also outrank background
-waiters when slots free up. Queued or in-flight filmstrip thumbnails cancel
-cooperatively on folder switches and when scrolled outside the visible window,
-and filmstrip scheduling pauses in fullscreen, collage, and two-up compare. The
-GUI probe continues to measure latency and resident set, not core utilization.
+waiters when slots free up. Unidirectional folder navigation expands the
+ranked prefetch lookahead from `+3` ahead / `-1` behind to `+4` ahead / `-1`
+behind during burst stepping while staying strictly inside the 5-entry /
+256 MiB cache ceiling, and retains outgoing photos by window rank so `-1` never
+evicts `+1`. Histogram binning runs lazily only while Image Information is open.
+Queued or in-flight filmstrip thumbnails cancel cooperatively on folder switches
+and when scrolled outside the visible window, and filmstrip scheduling pauses
+in fullscreen, collage, and two-up compare. The GUI probe continues to measure
+latency and resident set, not core utilization.
 
 ## How to reproduce
 

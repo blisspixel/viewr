@@ -56,6 +56,9 @@ const JXL_CONTAINER_SIGNATURE: &[u8] = b"\0\0\0\x0cJXL \r\n\x87\n";
 const MIN_CONCURRENT_FILE_DECODES: usize = 2;
 const MAX_CONCURRENT_FILE_DECODES: usize = 6;
 const BACKGROUND_DECODE_QUEUE_CAPACITY: usize = 8;
+// Larger stream read buffer reduces BufReader syscall churn when reading
+// multi-megapixel JPEG, TIFF, PNG, and JXL files sequentially.
+const DECODE_READ_BUFFER_BYTES: usize = 64 * 1024;
 
 /// How many files may decode at once on a machine with `logical_cpus` processors.
 ///
@@ -556,9 +559,52 @@ impl SourceImage {
     }
 
     fn from_dynamic_image(decoded: image::DynamicImage) -> Result<Self, Error> {
-        let width = decoded.width();
-        let height = decoded.height();
-        Self::new(decoded.into_rgba8().into_raw(), width, height)
+        match decoded {
+            image::DynamicImage::ImageRgba8(rgba) => {
+                let (width, height) = rgba.dimensions();
+                Self::new(rgba.into_raw(), width, height)
+            }
+            image::DynamicImage::ImageRgb8(rgb) => {
+                let (width, height) = rgb.dimensions();
+                let expected_size = validate_dimensions(width, height)?;
+                let raw = rgb.into_raw();
+                let (chunks, remainder) = raw.as_chunks::<3>();
+                if !remainder.is_empty() || chunks.len().saturating_mul(4) != expected_size {
+                    return Err(Error::Decode(
+                        "decoder returned an invalid RGB buffer".into(),
+                    ));
+                }
+                let mut out = Vec::new();
+                out.try_reserve_exact(expected_size)
+                    .map_err(|_| Error::Decode("not enough memory for RGBA conversion".into()))?;
+                for &[r, g, b] in chunks {
+                    out.extend_from_slice(&[r, g, b, 255]);
+                }
+                Self::new(out, width, height)
+            }
+            image::DynamicImage::ImageLuma8(luma) => {
+                let (width, height) = luma.dimensions();
+                let expected_size = validate_dimensions(width, height)?;
+                let raw = luma.into_raw();
+                if raw.len().saturating_mul(4) != expected_size {
+                    return Err(Error::Decode(
+                        "decoder returned an invalid Luma buffer".into(),
+                    ));
+                }
+                let mut out = Vec::new();
+                out.try_reserve_exact(expected_size)
+                    .map_err(|_| Error::Decode("not enough memory for RGBA conversion".into()))?;
+                for &y in &raw {
+                    out.extend_from_slice(&[y, y, y, 255]);
+                }
+                Self::new(out, width, height)
+            }
+            other => {
+                let width = other.width();
+                let height = other.height();
+                Self::new(other.into_rgba8().into_raw(), width, height)
+            }
+        }
     }
 
     fn into_working(self, color_profile: ColorProfileStatus) -> DecodedImage {
@@ -1045,7 +1091,10 @@ impl DecodedImage {
         file: impl Read + Seek,
         generation: DecodeGeneration<'_>,
     ) -> Result<Self, Error> {
-        let mut reader = GenerationReader::new(BufReader::new(file), generation);
+        let mut reader = GenerationReader::new(
+            BufReader::with_capacity(DECODE_READ_BUFFER_BYTES, file),
+            generation,
+        );
         enforce_embedded_metadata_limits(&mut reader)?;
         reader
             .rewind()
@@ -1202,7 +1251,10 @@ impl DecodedImage {
 
     fn load_jxl(file: impl Read, generation: DecodeGeneration<'_>) -> Result<Self, Error> {
         Self::decode_jxl(
-            GenerationReader::new(BufReader::new(file), generation),
+            GenerationReader::new(
+                BufReader::with_capacity(DECODE_READ_BUFFER_BYTES, file),
+                generation,
+            ),
             generation,
         )
     }
@@ -1255,7 +1307,10 @@ impl DecodedImage {
 
     /// Render an SVG to RGBA8 with pure-Rust `resvg` / `usvg`.
     fn load_svg(file: impl Read, generation: DecodeGeneration<'_>) -> Result<Self, Error> {
-        let reader = GenerationReader::new(BufReader::new(file), generation);
+        let reader = GenerationReader::new(
+            BufReader::with_capacity(DECODE_READ_BUFFER_BYTES, file),
+            generation,
+        );
         let mut data = Vec::new();
         reader
             .take(MAX_SVG_BYTES + 1)
@@ -1341,7 +1396,10 @@ impl DecodedImage {
 
     fn load_ico(file: impl Read + Seek, generation: DecodeGeneration<'_>) -> Result<Self, Error> {
         Self::decode_ico(
-            GenerationReader::new(BufReader::new(file), generation),
+            GenerationReader::new(
+                BufReader::with_capacity(DECODE_READ_BUFFER_BYTES, file),
+                generation,
+            ),
             generation,
         )
     }
@@ -7003,5 +7061,26 @@ mod tests {
             .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
         super::fuzz_auxiliary_decoders(0, &png);
+    }
+
+    #[test]
+    fn source_image_from_dynamic_image_handles_rgb_luma_and_rgba_accurately() {
+        let rgb = image::RgbImage::from_raw(2, 1, vec![10, 20, 30, 40, 50, 60]).unwrap();
+        let from_rgb =
+            super::SourceImage::from_dynamic_image(image::DynamicImage::ImageRgb8(rgb)).unwrap();
+        assert_eq!((from_rgb.width, from_rgb.height), (2, 1));
+        assert_eq!(from_rgb.rgba, vec![10, 20, 30, 255, 40, 50, 60, 255]);
+
+        let luma = image::GrayImage::from_raw(2, 1, vec![17, 240]).unwrap();
+        let from_luma =
+            super::SourceImage::from_dynamic_image(image::DynamicImage::ImageLuma8(luma)).unwrap();
+        assert_eq!((from_luma.width, from_luma.height), (2, 1));
+        assert_eq!(from_luma.rgba, vec![17, 17, 17, 255, 240, 240, 240, 255]);
+
+        let rgba = image::RgbaImage::from_raw(1, 2, vec![1, 2, 3, 4, 5, 6, 7, 8]).unwrap();
+        let from_rgba =
+            super::SourceImage::from_dynamic_image(image::DynamicImage::ImageRgba8(rgba)).unwrap();
+        assert_eq!((from_rgba.width, from_rgba.height), (1, 2));
+        assert_eq!(from_rgba.rgba, vec![1, 2, 3, 4, 5, 6, 7, 8]);
     }
 }

@@ -46,19 +46,26 @@ Save As, image information, Reload (`F5`), Spot Heal, About, and System, Light,
 Dark, and Console appearances. It also includes a transient full-image collage
 (Up steps from 4 to 9 to 12 aspect-aware tiles without a catalog or thumbnail
 substitution), transient Two-Up Compare at linked zoom (`Shift+C`), and user-run
-`viewr update`. View can open the next photo after an accepted rating
-for this session, and the rating filter can show only unrated photos. Neither
-choice is saved. Opening a folder starts on the first photo it can show,
-newest-modified by default, retains a saved natural-name alternative, keeps
-routine Trash outcomes in top chrome, makes Spot Heal persistence explicit,
-provides an opt-in platform association guide for PNG, JPEG, and other selected
-types, accepts repeated fully presented images through one bounded serialized
-Trash queue, and bundles English, Spanish, French, and German interface catalogs
-covering first-run, About, Trash, wait copy, rating failures, every top-chrome
-toast and navigation notice, and every dialog, panel, and control including
-accessible names, enforced by a pseudo-language render test. A DNG or Sony ARW
-with an embedded baseline JPEG shows that preview, labelled with its pixel size;
-the sensor image stays unread.
+`viewr update`. View can open the next photo after an accepted rating for this session, and the
+rating filter can show only unrated photos. Neither choice is saved. Opening a
+folder starts on the first photo it can show, newest-modified by default, retains
+a saved natural-name alternative, keeps routine Trash outcomes in top chrome,
+makes Spot Heal persistence explicit, provides an opt-in platform association
+guide for PNG, JPEG, and other selected types, accepts repeated fully presented
+images through one bounded serialized Trash queue, and bundles English, Spanish,
+French, and German interface catalogs covering first-run, About, Trash, wait
+copy, rating failures, every top-chrome toast and navigation notice, and every
+dialog, panel, and control including accessible names, enforced by a
+pseudo-language render test. Camera RAW containers (`DNG`, `ARW`, `CR2`, `CR3`,
+`NEF`, `RAF`, `ORF`, `RW2`) with an embedded baseline JPEG display that
+labelled preview with its pixel size while sensor data stays unread.
+
+Since v0.8.6, main also adds optical culling inspection (Image Information
+RGB/luminance histogram, clipping zebras with `E`, GPU focus peaking with `P`,
+and cursor-anchored Hold-to-Inspect 100%/200% loupe with `Z`), Horizon
+Straighten in Crop (`C`), clipboard image paste (`Ctrl/Cmd+V`), zero-recompression
+JPEG metadata-strip export (`jpeg_strip`), and unidirectional velocity-aware
+burst prefetch within the 5-entry / 256 MiB neighbor cache budget.
 File > Save Path types a destination when the
 native Save As chooser returns no path. Appearance, default folder sort,
 and language are the only persistent UI preferences. Each stores one validated

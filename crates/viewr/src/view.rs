@@ -17,6 +17,9 @@ pub struct Placement {
     pub uv_matrix: [f32; 4],
     /// Crop rect [x0, y0, x1, y1] in UV space. Width <= 0 disables crop preview.
     pub crop_rect: [f32; 4],
+    /// Optical inspection parameters:
+    /// `[clipping_zebras, focus_peaking, peaking_threshold, _reserved]`.
+    pub inspect_params: [f32; 4],
 }
 
 /// Physical-pixel space reserved by persistent application chrome.
@@ -257,6 +260,7 @@ fn fit_to_viewport_with_limit(
             offset: [0.0, 0.0],
             uv_matrix: [1.0, 0.0, 0.0, 1.0],
             crop_rect: [0.0, 0.0, 0.0, 0.0],
+            inspect_params: [0.0, 0.0, 0.0, 0.0],
         };
     }
     let s = (available_width / iw)
@@ -269,6 +273,7 @@ fn fit_to_viewport_with_limit(
         offset: [center_x / vw * 2.0 - 1.0, 1.0 - center_y / vh * 2.0],
         uv_matrix: [1.0, 0.0, 0.0, 1.0],
         crop_rect: [0.0, 0.0, 0.0, 0.0],
+        inspect_params: [0.0, 0.0, 0.0, 0.0],
     }
 }
 

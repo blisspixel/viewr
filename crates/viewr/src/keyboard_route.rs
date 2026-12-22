@@ -124,6 +124,26 @@ pub(crate) fn is_space_key(key: &Key) -> bool {
 }
 
 #[must_use]
+pub(crate) fn is_z_key(key: &Key) -> bool {
+    matches!(key, Key::Character(character) if character.eq_ignore_ascii_case("z"))
+}
+
+#[must_use]
+pub(crate) fn loupe_release_must_unwind(
+    key: &Key,
+    state: ElementState,
+    loupe_active: bool,
+) -> bool {
+    loupe_active && state == ElementState::Released && is_z_key(key)
+}
+
+/// Bare Z (no Ctrl, Cmd, Alt, or Shift) activates the hold-to-inspect loupe.
+#[must_use]
+pub(crate) fn is_loupe_trigger_key(key: &Key, modifiers: ModifiersState) -> bool {
+    single_key_shortcut_allowed(modifiers) && !modifiers.shift_key() && is_z_key(key)
+}
+
+#[must_use]
 pub(crate) fn space_release_must_unwind(key: &Key, state: ElementState, space_held: bool) -> bool {
     space_held && state == ElementState::Released && is_space_key(key)
 }
@@ -205,6 +225,7 @@ pub(crate) fn route_consumed_keyboard_key_with_modifiers(
                 || (primary_modifier && character.eq_ignore_ascii_case("p"))
                 || [
                     "k", "o", "t", "g", "i", "r", "l", "h", "v", "s", "c", "j", "u", "f", "z", "y",
+                    "e", "p",
                 ]
                 .iter()
                 .any(|shortcut| character.eq_ignore_ascii_case(shortcut))
@@ -445,8 +466,14 @@ mod tests {
             false,
             false,
         ));
-        assert!(!route_consumed_keyboard_key(
+        assert!(route_consumed_keyboard_key(
             &Key::Character("p".into()),
+            false,
+            false,
+            false,
+        ));
+        assert!(!route_consumed_keyboard_key(
+            &Key::Character("a".into()),
             false,
             false,
             false,
@@ -998,6 +1025,44 @@ mod tests {
             &Key::Character("p".into()),
             context,
             true
+        ));
+        assert!(super::route_consumed_keyboard_key_with_modifiers(
+            &Key::Character("e".into()),
+            context,
+            false
+        ));
+        assert!(super::route_consumed_keyboard_key_with_modifiers(
+            &Key::Character("p".into()),
+            context,
+            false
+        ));
+    }
+
+    #[test]
+    fn loupe_key_and_release_require_bare_z() {
+        let z = Key::Character("z".into());
+        let upper_z = Key::Character("Z".into());
+        assert!(super::is_z_key(&z));
+        assert!(super::is_z_key(&upper_z));
+        assert!(super::is_loupe_trigger_key(&z, ModifiersState::empty()));
+        assert!(!super::is_loupe_trigger_key(&z, ModifiersState::CONTROL));
+        assert!(!super::is_loupe_trigger_key(&z, ModifiersState::SUPER));
+        assert!(!super::is_loupe_trigger_key(&z, ModifiersState::SHIFT));
+        assert!(!super::is_loupe_trigger_key(&z, ModifiersState::ALT));
+        assert!(super::loupe_release_must_unwind(
+            &z,
+            ElementState::Released,
+            true
+        ));
+        assert!(!super::loupe_release_must_unwind(
+            &z,
+            ElementState::Pressed,
+            true
+        ));
+        assert!(!super::loupe_release_must_unwind(
+            &z,
+            ElementState::Released,
+            false
         ));
     }
 }

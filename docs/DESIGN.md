@@ -148,8 +148,10 @@ disappears. This spec is the converged result of two rounds of design critique
   photos, compare exits cleanly to the surviving photo (or back to collage when
   entered from collage). Edit tools (Crop, Spot Heal, rotate, and flip) are
   refused with a status notice while compare is active.
-- Image Information: an optional 304px panel contains file facts and the explicit
-  export-privacy checkbox. Its Source Privacy section reports bounded EXIF tag and
+- Image Information: an optional 304px panel contains file facts, an RGB and
+  Rec. 709 luminance histogram with clipped shadow/highlight percentages, and
+  the explicit export-privacy checkbox. Its Source Privacy section reports
+  bounded EXIF tag and
   risk-category presence without displaying raw sensitive values, and states that
   the limited scan cannot prove other metadata or hidden pixel data is absent.
   Its last line states the opened image's measured local decode time, rounded
@@ -157,6 +159,15 @@ disappears. This spec is the converged result of two rounds of design critique
   used no network, as static muted text.
   View > Panels or `I` toggles it, and
   View > Panel Position independently docks it on the left or right.
+- Optical culling inspection: `E` (or View > Exposure Clipping) toggles static
+  diagonal clipping zebras directly in the GPU fragment shader (red for
+  highlights at 254-255, blue for shadows at 0-1) in single-image view and
+  Two-Up Compare without idle redraws. `P` (or View > Focus Peaking) runs a
+  3x3 GPU Sobel edge detector on perceptual luma and highlights sharpest edges in
+  green. Holding bare `Z` snaps to cursor-anchored 100% (or 200% when already
+  at actual size) with a lightweight top-center `Loupe` pill, restoring the
+  saved zoom and pan on release, focus loss, or mode exit (`Ctrl/Cmd+Z` remains
+  Undo Edit).
 - View > Panels renders `T`, `G`, and `I` as right-aligned accelerators on selected
   menu buttons. The same shortcuts are included in accessible menu output; no
   hover is required to discover them.

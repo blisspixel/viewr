@@ -218,6 +218,18 @@ pub(crate) const ABOUT_SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 keys: "K / Shift+K",
                 action: "Cycle / flip composition guide",
             },
+            ShortcutSpec {
+                keys: "E",
+                action: "Toggle exposure clipping overlay",
+            },
+            ShortcutSpec {
+                keys: "P",
+                action: "Toggle focus peaking",
+            },
+            ShortcutSpec {
+                keys: "Z",
+                action: "Hold for 100% loupe",
+            },
         ],
     },
     ShortcutGroup {
@@ -678,6 +690,7 @@ mod tests {
                 "Tools, folder previews, image information" => "Panels",
                 "Rate or clear rating" => "Clear or set rating",
                 "Composition guide overlay" => "Cycle / flip composition guide",
+                "Exposure clipping & focus peaking" => "Toggle exposure clipping overlay",
                 "Reload after an external edit" => "Reload file",
                 "Print or export PDF" => "Print",
                 "Move current image to Trash" => "Move to Trash",

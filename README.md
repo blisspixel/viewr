@@ -105,6 +105,8 @@ migration, or building from source, see [Installing viewr](docs/INSTALL.md).
 | First or last image | Home/End |
 | Previous or next page or frame | `[` / `]` |
 | Fit or actual size | Space tap fits; double-click toggles Fit/100%; `Ctrl/Cmd+0` / `Ctrl/Cmd+1` |
+| Hold for 100% loupe | Hold `Z` over the photo to zoom to 100% under the cursor (200% if already at 100%); release restores view |
+| Exposure clipping & focus peaking | `E` toggles highlight/shadow clipping zebras; `P` toggles GPU focus peaking |
 | Two-up compare | `Shift+C`, then `Tab` to switch panes and `Enter` to open the focused photo |
 | Rate or clear rating | `1` through `5` on the focused JPEG, or `0` to clear |
 | Fullscreen | `F` or `F11` |

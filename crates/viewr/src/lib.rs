@@ -37,6 +37,7 @@ pub mod guides;
 mod hand_cursor;
 pub mod heal;
 pub mod image_info;
+pub mod inspect;
 pub(crate) mod job;
 mod keyboard_route;
 mod locale;

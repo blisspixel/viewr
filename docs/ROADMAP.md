@@ -19,11 +19,11 @@ Two rules hold across every phase:
 | Item | State |
 | --- | --- |
 | Published install target | Immutable [v0.8.6](https://github.com/blisspixel/viewr/releases/tag/v0.8.6), adding actual-size Print preview, Composition Guides, Resize, and Save As format pills |
-| Workspace version | `0.8.6`, the published preview |
-| Source after that tag | The publication record adds verification results. The binaries match the tag. |
+| Workspace version | `0.8.7`, the RAW previews, optical culling, straighten, clipboard paste, lossless JPEG strip, and burst culling candidate |
+| Source after that tag | The candidate adds CR2/CR3/NEF/RAF/ORF/RW2 embedded previews (#404), optical culling inspection tools (#402), Horizon Straighten, clipboard image paste, lossless JPEG strip (#405), and burst culling speedups and hardening (#403). |
 | Active milestone | **v0.9.0** publisher authentication (Windows Authenticode, macOS Developer ID signing and notarization, verified Linux package) plus remaining representative-hardware and assistive-technology acceptance rows |
 | Next version update | Advance to v0.9.0 only in a reviewed release-preparation change after signing credentials and acceptance gates are ready |
-| Next tag allowed | **v0.9.0** after publisher authentication and remaining acceptance gates close. Narrow patches for shipped defects follow the same verification process. |
+| Next tag allowed | **v0.9.0** after publisher authentication and remaining acceptance gates close. Narrow patches for shipped defects follow the same verification process (`v0.8.7` candidate in review). |
 | Later tags | Blocked until every earlier minor gate is closed |
 
 Phases 0 through 5 and Phase 7 are complete for their local repository scope.

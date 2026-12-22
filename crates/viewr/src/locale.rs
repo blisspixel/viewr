@@ -1078,10 +1078,10 @@ const MESSAGES: &[Message] = &[
         german: "Ordner öffnen",
     },
     Message {
-        english: "Paste path",
-        spanish: "Pegar ruta",
-        french: "Coller le chemin",
-        german: "Pfad einfügen",
+        english: "Paste path or image",
+        spanish: "Pegar ruta o imagen",
+        french: "Coller un chemin ou une image",
+        german: "Pfad oder Bild einfügen",
     },
     Message {
         english: "Save As",
@@ -5664,6 +5664,72 @@ const MESSAGES: &[Message] = &[
         spanish: "Mantener para lupa al 100%",
         french: "Maintenir pour loupe à 100%",
         german: "Für 100%-Lupe gedrückt halten",
+    },
+    Message {
+        english: "losslessly stripped",
+        spanish: "eliminados sin pérdida",
+        french: "supprimées sans perte",
+        german: "verlustfrei entfernt",
+    },
+    Message {
+        english: "Straighten",
+        spanish: "Enderezar",
+        french: "Redresser",
+        german: "Ausrichten",
+    },
+    Message {
+        english: "Rotate the horizon up to 45 degrees",
+        spanish: "Gira el horizonte hasta 45 grados",
+        french: "Pivoter l’horizon jusqu’à 45 degrés",
+        german: "Horizont bis zu 45 Grad drehen",
+    },
+    Message {
+        english: "Horizon straighten",
+        spanish: "Enderezar horizonte",
+        french: "Redresser l’horizon",
+        german: "Horizont ausrichten",
+    },
+    Message {
+        english: "Reset",
+        spanish: "Restablecer",
+        french: "Réinitialiser",
+        german: "Zurücksetzen",
+    },
+    Message {
+        english: "Reset straighten angle to zero",
+        spanish: "Restablece el ángulo de enderezado a cero",
+        french: "Réinitialiser l’angle de redressement à zéro",
+        german: "Ausrichtungswinkel auf null zurücksetzen",
+    },
+    Message {
+        english: "This clipboard image is too large to paste.",
+        spanish: "Esta imagen del portapapeles es demasiado grande para pegarla.",
+        french: "Cette image du presse-papiers est trop grande pour être collée.",
+        german: "Dieses Bild aus der Zwischenablage ist zum Einfügen zu groß.",
+    },
+    Message {
+        english: "Could not read image data from clipboard.",
+        spanish: "No se pudieron leer los datos de imagen del portapapeles.",
+        french: "Impossible de lire les données d’image depuis le presse-papiers.",
+        german: "Bilddaten konnten nicht aus der Zwischenablage gelesen werden.",
+    },
+    Message {
+        english: "Clipboard does not contain a file path or image",
+        spanish: "El portapapeles no contiene una ruta ni una imagen",
+        french: "Le presse-papiers ne contient ni chemin ni image",
+        german: "Die Zwischenablage enthält weder einen Pfad noch ein Bild",
+    },
+    Message {
+        english: "Pasted image from clipboard",
+        spanish: "Imagen pegada desde el portapapeles",
+        french: "Image collée depuis le presse-papiers",
+        german: "Bild aus der Zwischenablage eingefügt",
+    },
+    Message {
+        english: "Clipboard image is not saved on disk yet",
+        spanish: "La imagen del portapapeles aún no está guardada en el disco",
+        french: "L’image du presse-papiers n’est pas encore enregistrée sur le disque",
+        german: "Das Bild aus der Zwischenablage ist noch nicht gespeichert",
     },
 ];
 

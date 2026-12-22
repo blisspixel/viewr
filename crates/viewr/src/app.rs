@@ -364,6 +364,7 @@ fn run_internal(
         save_path_error: None,
         external_edit_pending: false,
         source_gone: false,
+        is_clipboard_image: false,
         modifiers: ModifiersState::default(),
         toast: StatusToast::default(),
         dng_recovery_generation: None,
@@ -952,6 +953,7 @@ struct Transform {
     crop_rect: Option<[f32; 4]>,
     is_cropping: bool,
     crop_ratio: CropRatio,
+    crop_straighten_degrees: f32,
     crop_start: Option<(f32, f32)>,
 }
 
@@ -969,6 +971,7 @@ impl Default for Transform {
             crop_rect: None,
             is_cropping: false,
             crop_ratio: CropRatio::Free,
+            crop_straighten_degrees: 0.0,
             crop_start: None,
         }
     }
@@ -1867,6 +1870,8 @@ struct App {
     external_edit_pending: bool,
     /// Whether the selected path no longer names the presented file.
     source_gone: bool,
+    /// Whether the currently displayed pixels were pasted directly from the OS clipboard.
+    is_clipboard_image: bool,
     /// Latest keyboard modifiers (for Shift+Delete, etc.).
     modifiers: ModifiersState,
     /// Outcome message shown in chrome when chrome is visible.
@@ -2112,6 +2117,7 @@ fn run_coherence_watch(
 impl App {
     /// Open one path delivered by the command line, a drop, or the desktop.
     fn open_path_request(&mut self, path: PathBuf) {
+        self.is_clipboard_image = false;
         self.toast.dismiss_navigation_notice();
         match path_entry(&path, Path::is_dir) {
             PathEntry::Folder => {
@@ -2151,6 +2157,7 @@ impl App {
     }
 
     fn begin_image_load(&mut self, path: PathBuf, preserve_missing_recovery: bool) {
+        self.is_clipboard_image = false;
         self.dng_recovery_generation = None;
         self.cancel_open_with_check();
         self.stop_coherence_watch();
@@ -2237,30 +2244,95 @@ impl App {
             return;
         }
         self.cancel_open_with_check();
-        let Some(text) = self.renderer.as_mut().and_then(Renderer::clipboard_text) else {
-            self.show_toast(
-                self.language
-                    .localize(tr!("Clipboard does not contain a file or folder path")),
+        let text_path = self
+            .renderer
+            .as_mut()
+            .and_then(Renderer::clipboard_text)
+            .and_then(
+                |text| match crate::entry_state::parse_clipboard_path(&text) {
+                    crate::entry_state::ClipboardPathResult::Path(path) => Some(path),
+                    crate::entry_state::ClipboardPathResult::Empty => None,
+                },
             );
+        if let Some(ref path) = text_path
+            && path.exists()
+        {
+            self.open_path_request(path.clone());
             return;
-        };
-        match crate::entry_state::parse_clipboard_path(&text) {
-            crate::entry_state::ClipboardPathResult::Empty => {
-                self.show_toast(
-                    self.language
-                        .localize(tr!("Clipboard does not contain a file or folder path")),
-                );
-            }
-            crate::entry_state::ClipboardPathResult::Path(path) => {
-                if path.exists() {
-                    self.open_path_request(path);
-                } else {
-                    self.show_toast(self.language.fill(
-                        tr!("Could not find path: {path}"),
-                        &[("path", &path.display().to_string())],
-                    ));
+        }
+        if let Some(Ok(Some((width, height, bytes)))) =
+            self.renderer.as_mut().map(Renderer::clipboard_image)
+        {
+            match crate::edit::decode_clipboard_rgba(width, height, bytes) {
+                Ok(decoded) => {
+                    self.present_clipboard_image(decoded);
+                    return;
+                }
+                Err(crate::edit::ClipboardPasteError::Empty) => {}
+                Err(crate::edit::ClipboardPasteError::TooLarge) => {
+                    self.show_toast(
+                        self.language
+                            .localize(tr!("This clipboard image is too large to paste.")),
+                    );
+                    return;
+                }
+                Err(crate::edit::ClipboardPasteError::InvalidPixels) => {
+                    self.show_toast(
+                        self.language
+                            .localize(tr!("Could not read image data from clipboard.")),
+                    );
+                    return;
                 }
             }
+        }
+        if let Some(path) = text_path {
+            self.show_toast(self.language.fill(
+                tr!("Could not find path: {path}"),
+                &[("path", &path.display().to_string())],
+            ));
+        } else {
+            self.show_toast(
+                self.language
+                    .localize(tr!("Clipboard does not contain a file path or image")),
+            );
+        }
+    }
+
+    fn present_clipboard_image(&mut self, image: DecodedImage) {
+        self.is_clipboard_image = true;
+        self.dng_recovery_generation = None;
+        self.cancel_open_with_check();
+        self.stop_coherence_watch();
+        self.cancel_save_overwrite_for_source_change();
+        self.cancel_rating_disclosure_for_source_change();
+        self.prepare_for_image_load(false);
+        if let Some(worker) = self.rating_scan_worker.take() {
+            worker.cancel.store(true, Ordering::Release);
+        }
+        self.rating_generation = self.rating_generation.wrapping_add(1);
+        self.reset_prefetch_for_playlist_change();
+        self.thumbnail_schedule.reset();
+        self.thumb_textures.clear();
+        self.playlist_scope = None;
+        self.playlist = None;
+        self.session.generation.fetch_add(1, Ordering::AcqRel);
+        self.session.receiver = None;
+        self.session.selected_missing = false;
+        self.pending_gone_notice = false;
+        self.source_gone = false;
+        self.transform = Transform::default();
+        let clipboard_name = PathBuf::from("clipboard.png");
+        self.session.selected_path = Some(clipboard_name.clone());
+        self.image_details = None;
+        self.opened_decode_proof = None;
+        self.present_image(
+            &clipboard_name,
+            Arc::new(image),
+            None,
+            PresentationKind::Loaded,
+        );
+        if self.current_image.is_some() {
+            self.show_toast(self.language.localize(tr!("Pasted image from clipboard")));
         }
     }
 
@@ -4806,6 +4878,13 @@ impl App {
     fn reload_current_image(&mut self) {
         use crate::file_coherence::ReloadStartBlocker;
 
+        if self.is_clipboard_image {
+            self.show_toast(
+                self.language
+                    .localize(tr!("Clipboard image is not saved on disk yet")),
+            );
+            return;
+        }
         if self.block_action_while_curating(BlockedAction::ReloadFile) {
             return;
         }
@@ -4870,6 +4949,13 @@ impl App {
     }
 
     fn open_current_with(&mut self) {
+        if self.is_clipboard_image {
+            self.show_toast(
+                self.language
+                    .localize(tr!("Clipboard image is not saved on disk yet")),
+            );
+            return;
+        }
         if self.block_action_while_busy(BlockedAction::OpenInAnotherApp) {
             return;
         }
@@ -5039,6 +5125,9 @@ impl App {
     fn start_coherence_watch(&mut self) {
         self.stop_coherence_watch();
         self.last_coherence_action = None;
+        if self.is_clipboard_image {
+            return;
+        }
         if !crate::file_coherence::watch_can_start(
             self.current_image.is_some(),
             self.current_source.is_some(),
@@ -7243,7 +7332,11 @@ impl App {
                     .transform
                     .crop_rect
                     .unwrap_or_else(|| default_crop_rect(image_size, ratio));
-                self.transform.crop_rect = Some(fit_crop_rect_to_ratio(current, image_size, ratio));
+                let fitted = fit_crop_rect_to_ratio(current, image_size, ratio);
+                let angle = self.effective_straighten_degrees();
+                self.transform.crop_rect = Some(crate::crop::constrain_crop_rect_for_straighten(
+                    fitted, image_size, angle, ratio,
+                ));
             }
             self.request_redraw();
         }
@@ -7257,6 +7350,7 @@ impl App {
         }
         if self.current_loaded_path().is_some() {
             self.transform.flip_h = !self.transform.flip_h;
+            self.constrain_crop_for_active_straighten();
             self.request_redraw();
         }
     }
@@ -7269,6 +7363,7 @@ impl App {
         }
         if self.current_loaded_path().is_some() {
             self.transform.flip_v = !self.transform.flip_v;
+            self.constrain_crop_for_active_straighten();
             self.request_redraw();
         }
     }
@@ -7698,6 +7793,13 @@ impl App {
     }
 
     fn trash_current(&mut self) {
+        if self.is_clipboard_image {
+            self.show_toast(
+                self.language
+                    .localize(tr!("Clipboard image is not saved on disk yet")),
+            );
+            return;
+        }
         let Some((path, source)) = self.removal_candidate() else {
             if let Some(message) = removal_unready_message(
                 self.language,
@@ -8102,10 +8204,50 @@ impl App {
     fn cancel_crop(&mut self) {
         self.transform.is_cropping = false;
         self.transform.crop_rect = None;
+        self.transform.crop_straighten_degrees = 0.0;
         self.transform.crop_start = None;
         if let Some(r) = self.renderer.as_mut() {
             r.window().request_redraw();
         }
+    }
+
+    fn effective_straighten_degrees(&self) -> f32 {
+        if !self.transform.is_cropping {
+            return 0.0;
+        }
+        let clamped = crate::crop::clamp_straighten_degrees(self.transform.crop_straighten_degrees);
+        if self.transform.flip_h ^ self.transform.flip_v {
+            -clamped
+        } else {
+            clamped
+        }
+    }
+
+    fn constrain_crop_for_active_straighten(&mut self) {
+        if !self.transform.is_cropping {
+            return;
+        }
+        let Some(image_size) = self.renderer.as_ref().and_then(Renderer::image_size) else {
+            return;
+        };
+        let ratio = crop_ratio_for_source(self.transform.crop_ratio, self.transform.rotation_steps);
+        let current = self
+            .transform
+            .crop_rect
+            .unwrap_or_else(|| default_crop_rect(image_size, ratio));
+        let angle = self.effective_straighten_degrees();
+        self.transform.crop_rect = Some(crate::crop::constrain_crop_rect_for_straighten(
+            current, image_size, angle, ratio,
+        ));
+    }
+
+    fn set_crop_straighten(&mut self, degrees: f32) {
+        if !self.transform.is_cropping {
+            return;
+        }
+        self.transform.crop_straighten_degrees = crate::crop::clamp_straighten_degrees(degrees);
+        self.constrain_crop_for_active_straighten();
+        self.request_redraw();
     }
 
     fn cancel_crop_work(&mut self) {
@@ -8205,6 +8347,7 @@ impl App {
         }
         self.pause_animation();
         self.transform.is_cropping = true;
+        self.transform.crop_straighten_degrees = 0.0;
         self.transform.crop_start = None;
         let ratio = crop_ratio_for_source(self.transform.crop_ratio, self.transform.rotation_steps);
         self.transform.crop_rect = self
@@ -8227,8 +8370,14 @@ impl App {
                 .transform
                 .crop_rect
                 .unwrap_or_else(|| default_crop_rect(image_size, CropRatio::Free));
-            self.transform.crop_rect =
-                Some(fit_crop_rect_to_ratio(current, image_size, source_ratio));
+            let fitted = fit_crop_rect_to_ratio(current, image_size, source_ratio);
+            let angle = self.effective_straighten_degrees();
+            self.transform.crop_rect = Some(crate::crop::constrain_crop_rect_for_straighten(
+                fitted,
+                image_size,
+                angle,
+                source_ratio,
+            ));
         }
         if let Some(renderer) = self.renderer.as_ref() {
             renderer.window().request_redraw();
@@ -8291,13 +8440,17 @@ impl App {
             .transform
             .crop_rect
             .unwrap_or_else(|| default_crop_rect(image_size, ratio));
-        self.transform.crop_rect = Some(adjust_crop_rect(
+        let candidate = adjust_crop_rect(
             current,
             image_size,
             ratio,
             pointer_u - previous_u,
             pointer_v - previous_v,
             false,
+        );
+        let angle = self.effective_straighten_degrees();
+        self.transform.crop_rect = Some(crate::crop::clamp_crop_change_to_straighten(
+            current, candidate, image_size, angle, ratio,
         ));
         self.request_redraw();
     }
@@ -8330,8 +8483,11 @@ impl App {
             .crop_rect
             .unwrap_or_else(|| default_crop_rect(image_size, ratio));
         let handle = crop_handle_from_uv(current, handle_uv);
-        self.transform.crop_rect = Some(resize_crop_rect_from_pointer(
-            current, image_size, ratio, handle, pointer_uv,
+        let candidate =
+            resize_crop_rect_from_pointer(current, image_size, ratio, handle, pointer_uv);
+        let angle = self.effective_straighten_degrees();
+        self.transform.crop_rect = Some(crate::crop::clamp_crop_change_to_straighten(
+            current, candidate, image_size, angle, ratio,
         ));
         self.request_redraw();
     }
@@ -8842,13 +8998,17 @@ impl App {
             self.transform.flip_v,
         );
         let (horizontal, vertical) = crop_keyboard_delta(horizontal, vertical, matrix, resize);
-        self.transform.crop_rect = Some(adjust_crop_rect(
+        let candidate = adjust_crop_rect(
             current,
             image_size,
             ratio,
             horizontal * precision,
             vertical * precision,
             resize,
+        );
+        let angle = self.effective_straighten_degrees();
+        self.transform.crop_rect = Some(crate::crop::clamp_crop_change_to_straighten(
+            current, candidate, image_size, angle, ratio,
         ));
         if let Some(renderer) = self.renderer.as_ref() {
             renderer.window().request_redraw();
@@ -9290,6 +9450,13 @@ impl App {
     }
 
     fn permanent_delete_current(&mut self) {
+        if self.is_clipboard_image {
+            self.show_toast(
+                self.language
+                    .localize(tr!("Clipboard image is not saved on disk yet")),
+            );
+            return;
+        }
         let Some((path, source)) = self.removal_candidate() else {
             if let Some(message) = removal_unready_message(
                 self.language,
@@ -10238,8 +10405,15 @@ impl App {
         if typed {
             self.remember_save_path(request.source_path.clone(), save_path, None);
         }
+        let can_lossless_strip = !self.retain_exif
+            && request.pixel_transform.is_identity()
+            && !self.unsaved_crop
+            && !self.heal.history.can_undo()
+            && !self.is_clipboard_image;
         let options = if self.retain_exif {
             crate::edit::SaveOptions::retain_exif()
+        } else if can_lossless_strip {
+            crate::edit::SaveOptions::strip_lossless()
         } else {
             crate::edit::SaveOptions::strip()
         };
@@ -11247,6 +11421,13 @@ impl App {
             return;
         };
         let ratio = crop_ratio_for_source(self.transform.crop_ratio, self.transform.rotation_steps);
+        let straighten = self.effective_straighten_degrees();
+        let rect = crate::crop::constrain_crop_rect_for_straighten(
+            rect,
+            (image.width, image.height),
+            straighten,
+            ratio,
+        );
         let Some(pixel_rect) = crate::crop::crop_pixel_rect(rect, image.width, image.height, ratio)
         else {
             self.show_toast(
@@ -11256,6 +11437,16 @@ impl App {
             return;
         };
 
+        self.spawn_crop_worker(source_path, image, pixel_rect, straighten);
+    }
+
+    fn spawn_crop_worker(
+        &mut self,
+        source_path: PathBuf,
+        image: Arc<DecodedImage>,
+        pixel_rect: crate::edit::Rect,
+        straighten: f32,
+    ) {
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
         let recovery = self.capture_crop_recovery(source_path, Arc::clone(&image));
@@ -11266,16 +11457,19 @@ impl App {
         let spawn = std::thread::Builder::new()
             .name("viewr-crop".into())
             .spawn(move || {
-                let result =
-                    match crate::edit::crop_cancellable(image.as_ref(), pixel_rect, &worker_cancel)
-                    {
-                        Ok(Some(cropped)) => CropJobResult::Completed(cropped),
-                        Ok(None) => {
-                            log::debug!("crop worker stopped after cancellation");
-                            CropJobResult::Cancelled
-                        }
-                        Err(error) => CropJobResult::Failed(error.to_string()),
-                    };
+                let result = match crate::edit::straighten_and_crop_cancellable(
+                    image.as_ref(),
+                    pixel_rect,
+                    straighten,
+                    &worker_cancel,
+                ) {
+                    Ok(Some(cropped)) => CropJobResult::Completed(cropped),
+                    Ok(None) => {
+                        log::debug!("crop worker stopped after cancellation");
+                        CropJobResult::Cancelled
+                    }
+                    Err(error) => CropJobResult::Failed(error.to_string()),
+                };
                 if !completion.complete(result) {
                     log::debug!("discarded crop result after owner cancellation");
                 }
@@ -11298,6 +11492,7 @@ impl App {
         self.transform.is_panning = false;
         self.transform.last_cursor = None;
         self.transform.crop_rect = None;
+        self.transform.crop_straighten_degrees = 0.0;
         self.transform.is_cropping = false;
         self.transform.crop_start = None;
         self.crop_job = Some(job);
@@ -13180,7 +13375,11 @@ impl ApplicationHandler<UserEvent> for App {
                         self.transform.rotation_steps,
                     );
                     if let Some(rect) = crop_drag_rect(start, end, image_size, ratio) {
-                        self.transform.crop_rect = Some(rect);
+                        let angle = self.effective_straighten_degrees();
+                        self.transform.crop_rect =
+                            Some(crate::crop::constrain_crop_rect_for_straighten(
+                                rect, image_size, angle, ratio,
+                            ));
                         if let Some(renderer) = self.renderer.as_mut() {
                             renderer.window().request_redraw();
                         }
@@ -13947,6 +14146,8 @@ impl ApplicationHandler<UserEvent> for App {
                     (draws, ui, None)
                 };
                 let (save_path_text, save_path_error) = self.save_path_entry();
+                let mut inspect_params = self.inspect.shader_params();
+                inspect_params[3] = self.effective_straighten_degrees().to_radians();
 
                 let Some(renderer) = self.renderer.as_mut() else {
                     return;
@@ -13981,7 +14182,7 @@ impl ApplicationHandler<UserEvent> for App {
                     if let Some(cr) = crop_rect {
                         p.crop_rect = cr;
                     }
-                    p.inspect_params = self.inspect.shader_params();
+                    p.inspect_params = inspect_params;
 
                     Some(p)
                 } else {
@@ -14084,6 +14285,7 @@ impl ApplicationHandler<UserEvent> for App {
                     crop_screen,
                     image_screen_rect,
                     crop_uv: crop_rect,
+                    crop_straighten_degrees: self.transform.crop_straighten_degrees,
                     crop_swaps_axes: rot_steps.rem_euclid(2) != 0,
                     crop_guide,
                     view_guide,
@@ -14601,6 +14803,12 @@ impl ApplicationHandler<UserEvent> for App {
                         }
                         crate::ui::UiAction::SwapCropRatio => {
                             self.swap_crop_ratio();
+                        }
+                        crate::ui::UiAction::SetCropStraighten(degrees) => {
+                            self.set_crop_straighten(degrees);
+                        }
+                        crate::ui::UiAction::ResetCropStraighten => {
+                            self.set_crop_straighten(0.0);
                         }
                         crate::ui::UiAction::MoveCrop { pointer, delta } => {
                             self.move_crop_from_logical_pointer(pointer, delta);

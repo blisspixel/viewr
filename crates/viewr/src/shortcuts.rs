@@ -122,7 +122,7 @@ pub(crate) const ABOUT_SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             },
             ShortcutSpec {
                 keys: "{primary}+V",
-                action: "Paste path",
+                action: "Paste path or image",
             },
             ShortcutSpec {
                 keys: "{primary}+Shift+S",

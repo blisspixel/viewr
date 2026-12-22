@@ -164,6 +164,55 @@ pub(crate) enum ClipboardCopyError {
     Pixels,
 }
 
+/// Why pasting an image from the OS clipboard failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClipboardPasteError {
+    /// Image has zero width or height.
+    Empty,
+    /// Image exceeds viewer decode dimensions or [`MAX_CLIPBOARD_PIXELS`].
+    TooLarge,
+    /// Pixel slice length does not match `width * height * 4`.
+    InvalidPixels,
+}
+
+/// Validate OS clipboard RGBA8 bytes into a [`DecodedImage`] ready for viewing
+/// and export, enforcing dimension and pixel-count caps before allocation.
+pub(crate) fn decode_clipboard_rgba(
+    width: usize,
+    height: usize,
+    bytes: Vec<u8>,
+) -> Result<DecodedImage, ClipboardPasteError> {
+    let Ok(w) = u32::try_from(width) else {
+        return Err(ClipboardPasteError::TooLarge);
+    };
+    let Ok(h) = u32::try_from(height) else {
+        return Err(ClipboardPasteError::TooLarge);
+    };
+    if w == 0 || h == 0 {
+        return Err(ClipboardPasteError::Empty);
+    }
+    if w > crate::decode::MAX_DECODE_DIMENSION
+        || h > crate::decode::MAX_DECODE_DIMENSION
+        || u64::from(w).saturating_mul(u64::from(h)) > MAX_CLIPBOARD_PIXELS
+    {
+        return Err(ClipboardPasteError::TooLarge);
+    }
+    let Ok(expected) = rgba_len(w, h) else {
+        return Err(ClipboardPasteError::TooLarge);
+    };
+    if bytes.len() != expected {
+        return Err(ClipboardPasteError::InvalidPixels);
+    }
+    Ok(DecodedImage {
+        rgba: bytes,
+        width: w,
+        height: h,
+        color_profile: crate::decode::ColorProfileStatus::AssumedSrgb,
+        working_color: WorkingColorEncoding::SRGB_RGBA8,
+        decode_proof: None,
+    })
+}
+
 /// Prepare the on-screen image for the clipboard.
 ///
 /// An identity transform clones the source bytes. Any other transform uses the
@@ -797,6 +846,9 @@ pub struct SaveOptions {
     /// When `true`, copy EXIF tags from the source file into the output after
     /// encoding pixels. **Default is `false`**, so metadata is removed.
     pub retain_exif: bool,
+    /// When `true` alongside `!retain_exif` on an unedited sRGB JPEG source,
+    /// strip metadata segments losslessly without recompressing image blocks.
+    pub allow_lossless_jpeg_strip: bool,
 }
 
 /// What happened to source EXIF during a completed export.
@@ -804,6 +856,8 @@ pub struct SaveOptions {
 pub enum MetadataDisposition {
     /// Retention was disabled, so the output intentionally contains only pixels.
     Stripped,
+    /// Metadata segments were removed cleanly without recompressing JPEG entropy.
+    LosslessStripped,
     /// Supported source EXIF was found and written to the output.
     Retained,
     /// Retention was requested, but the source had no supported EXIF payload.
@@ -962,6 +1016,31 @@ impl ExportMetadataSource<'_> {
             Self::Accepted(source) => source.version_is_current(),
         }
     }
+
+    fn read_bounded_jpeg_bytes(&self) -> Option<Vec<u8>> {
+        let max_bytes = crate::jpeg_strip::MAX_LOSSLESS_JPEG_BYTES;
+        let owned;
+        let source = match self {
+            Self::Accepted(source) => *source,
+            Self::Path(path) => {
+                owned = crate::fs::ImageSource::open_regular(path).ok()?;
+                &owned
+            }
+        };
+        if !source.version_is_current() {
+            return None;
+        }
+        let reader = source.clone_for_decode().ok()?;
+        let mut raw = Vec::new();
+        reader
+            .take((max_bytes as u64).saturating_add(1))
+            .read_to_end(&mut raw)
+            .ok()?;
+        if raw.len() > max_bytes || !source.version_is_current() {
+            return None;
+        }
+        Some(raw)
+    }
 }
 
 pub(crate) fn prepare_save_destination(path: &Path) -> Result<SaveDestination, Error> {
@@ -972,13 +1051,29 @@ impl SaveOptions {
     /// Privacy default: re-encode pixels only, drop all metadata.
     #[must_use]
     pub const fn strip() -> Self {
-        Self { retain_exif: false }
+        Self {
+            retain_exif: false,
+            allow_lossless_jpeg_strip: false,
+        }
+    }
+
+    /// Strip metadata without recompressing JPEG entropy when source and
+    /// destination qualify (identity orientation, sRGB, unedited pixels).
+    #[must_use]
+    pub const fn strip_lossless() -> Self {
+        Self {
+            retain_exif: false,
+            allow_lossless_jpeg_strip: true,
+        }
     }
 
     /// Copy EXIF from the source path into the destination when possible.
     #[must_use]
     pub const fn retain_exif() -> Self {
-        Self { retain_exif: true }
+        Self {
+            retain_exif: true,
+            allow_lossless_jpeg_strip: false,
+        }
     }
 }
 
@@ -1003,6 +1098,169 @@ pub(crate) fn crop_cancellable(
     cancel: &AtomicBool,
 ) -> Result<Option<DecodedImage>, Error> {
     crop_while(src, rect, || cancel.load(Ordering::Acquire))
+}
+
+fn cubic_axis_taps(center: f64, max_idx: i64) -> ([usize; 4], [f32; 4]) {
+    let base = center.floor() as i64;
+    let clamped = |offset: i64| -> usize {
+        let clamped = (base + offset).clamp(0, max_idx);
+        usize::try_from(clamped).unwrap_or(0)
+    };
+    let idx = [clamped(-1), clamped(0), clamped(1), clamped(2)];
+    let mut weights = [0.0_f32; 4];
+    let mut sum = 0.0_f32;
+    for (slot, offset) in [-1_i64, 0, 1, 2].into_iter().enumerate() {
+        let d = (base + offset) as f64 - center;
+        let w = ResizeFilter::CatmullRom.kernel(d as f32);
+        weights[slot] = w;
+        sum += w;
+    }
+    if sum.abs() > 1e-12 {
+        let inv = 1.0 / sum;
+        for w in &mut weights {
+            *w *= inv;
+        }
+    }
+    (idx, weights)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sample_straightened_pixel(
+    src: &DecodedImage,
+    horiz_src: f64,
+    vert_src: f64,
+    max_col: i64,
+    max_row: i64,
+    has_alpha: bool,
+    linear_table: &[f32; 256],
+) -> [u8; 4] {
+    let src_w = f64::from(src.width);
+    let src_h = f64::from(src.height);
+    if horiz_src < -0.5 || horiz_src > src_w - 0.5 || vert_src < -0.5 || vert_src > src_h - 0.5 {
+        return [0, 0, 0, if has_alpha { 0 } else { 255 }];
+    }
+    let (col_indices, col_weights) = cubic_axis_taps(horiz_src, max_col);
+    let (row_indices, row_weights) = cubic_axis_taps(vert_src, max_row);
+    let src_stride = src.width as usize;
+    let mut acc = [0.0_f32; 4];
+    for (row_idx, &row_w) in row_indices.into_iter().zip(&row_weights) {
+        let row_offset = row_idx * src_stride;
+        for (col_idx, &col_w) in col_indices.into_iter().zip(&col_weights) {
+            let w = col_w * row_w;
+            let base = (row_offset + col_idx) * 4;
+            let pr = linear_table[usize::from(src.rgba[base])];
+            let pg = linear_table[usize::from(src.rgba[base + 1])];
+            let pb = linear_table[usize::from(src.rgba[base + 2])];
+            if has_alpha {
+                let pa = f32::from(src.rgba[base + 3]) / 255.0;
+                acc[0] += pr * pa * w;
+                acc[1] += pg * pa * w;
+                acc[2] += pb * pa * w;
+                acc[3] += pa * w;
+            } else {
+                acc[0] += pr * w;
+                acc[1] += pg * w;
+                acc[2] += pb * w;
+            }
+        }
+    }
+    if has_alpha {
+        let a = acc[3].clamp(0.0, 1.0);
+        #[allow(clippy::cast_sign_loss)]
+        let a_u8 = (a * 255.0).round().clamp(0.0, 255.0) as u8;
+        if a_u8 == 0 {
+            [0, 0, 0, 0]
+        } else {
+            let inv_a = 1.0 / a;
+            [
+                crate::color::linear_to_srgb_byte(acc[0] * inv_a),
+                crate::color::linear_to_srgb_byte(acc[1] * inv_a),
+                crate::color::linear_to_srgb_byte(acc[2] * inv_a),
+                a_u8,
+            ]
+        }
+    } else {
+        [
+            crate::color::linear_to_srgb_byte(acc[0]),
+            crate::color::linear_to_srgb_byte(acc[1]),
+            crate::color::linear_to_srgb_byte(acc[2]),
+            255,
+        ]
+    }
+}
+
+/// Rotate around source center by `angle_degrees` using IEC 61966-2-1 linear
+/// light Catmull-Rom 4x4 resampling and extract `rect`, honoring cancellation.
+pub(crate) fn straighten_and_crop_cancellable(
+    src: &DecodedImage,
+    rect: Rect,
+    angle_degrees: f32,
+    cancel: &AtomicBool,
+) -> Result<Option<DecodedImage>, Error> {
+    if !angle_degrees.is_finite() || angle_degrees.abs() < 0.05 {
+        return crop_cancellable(src, rect, cancel);
+    }
+    if cancel.load(Ordering::Acquire) {
+        return Ok(None);
+    }
+    let source_len = rgba_len(src.width, src.height)?;
+    if src.rgba.len() != source_len {
+        return Err(Error::Encode(
+            "pixel buffer does not match dimensions".to_owned(),
+        ));
+    }
+
+    let r = rect.clamped_to((src.width, src.height));
+    let output_len = rgba_len(r.width, r.height)?;
+    let mut rgba = Vec::new();
+    rgba.try_reserve_exact(output_len).map_err(|error| {
+        Error::Encode(format!(
+            "could not allocate straightened crop image: {error}"
+        ))
+    })?;
+    rgba.resize(output_len, 0);
+
+    let theta = crate::crop::clamp_straighten_degrees(angle_degrees).to_radians();
+    let cos_t = f64::from(theta.cos());
+    let sin_t = f64::from(theta.sin());
+    let center_x = f64::from(src.width) * 0.5;
+    let center_y = f64::from(src.height) * 0.5;
+    let has_alpha = src.rgba.as_chunks::<4>().0.iter().any(|px| px[3] < 255);
+    let max_col = i64::from(src.width.saturating_sub(1));
+    let max_row = i64::from(src.height.saturating_sub(1));
+    let linear_table = crate::color::srgb_decode_table();
+
+    let dst_w = r.width as usize;
+    for oy in 0..r.height {
+        if cancel.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        let dy = (f64::from(r.y + oy) + 0.5) - center_y;
+        let row_dst = &mut rgba[(oy as usize * dst_w * 4)..((oy as usize + 1) * dst_w * 4)];
+        for (ox, out_px) in row_dst.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let dx = (f64::from(r.x) + ox as f64 + 0.5) - center_x;
+            let horiz_src = dx * cos_t + dy * sin_t + center_x - 0.5;
+            let vert_src = -dx * sin_t + dy * cos_t + center_y - 0.5;
+            *out_px = sample_straightened_pixel(
+                src,
+                horiz_src,
+                vert_src,
+                max_col,
+                max_row,
+                has_alpha,
+                linear_table,
+            );
+        }
+    }
+
+    Ok(Some(DecodedImage {
+        rgba,
+        width: r.width,
+        height: r.height,
+        color_profile: src.color_profile,
+        working_color: src.working_color,
+        decode_proof: None,
+    }))
 }
 
 fn crop_while(
@@ -1134,7 +1392,7 @@ fn save_to_destination(
     }
     let (format, expected_len) = validate_export(image, dest)?;
     let mut retained_metadata = if opts.retain_exif {
-        let Some(source) = metadata_source else {
+        let Some(ref source) = metadata_source else {
             return Err(Error::Encode(
                 "retain EXIF requested but no accepted source was available".into(),
             ));
@@ -1185,6 +1443,27 @@ fn save_to_destination(
     } else {
         MetadataDisposition::Stripped
     };
+    if opts.allow_lossless_jpeg_strip
+        && !opts.retain_exif
+        && format == ImageFormat::Jpeg
+        && image.color_profile == crate::decode::ColorProfileStatus::AssumedSrgb
+        && let Some(source) = metadata_source
+        && let Some(raw_bytes) = source.read_bounded_jpeg_bytes()
+        && let crate::jpeg_strip::LosslessStripOutcome::Stripped { bytes, .. } =
+            crate::jpeg_strip::try_strip_jpeg_metadata(&raw_bytes)
+    {
+        temporary
+            .as_file_mut()
+            .write_all(&bytes)
+            .and_then(|()| temporary.as_file_mut().flush())
+            .map_err(|error| {
+                Error::Encode(format!(
+                    "could not write lossless stripped JPEG copy: {error}"
+                ))
+            })?;
+        commit_temporary(destination, temporary)?;
+        return Ok(MetadataDisposition::LosslessStripped);
+    }
     if format == ImageFormat::WebP {
         encode_webp_with_optional_exif(
             image,
@@ -2029,6 +2308,51 @@ mod tests {
     }
 
     #[test]
+    fn strip_lossless_preserves_jpeg_entropy_and_falls_back_when_rotated() {
+        let ws = TempWorkspace::new("edit_lossless_strip").unwrap();
+        let source = ws.path().join("source.jpg");
+        let dest = ws.path().join("stripped.jpg");
+        let rotated_source = ws.path().join("rotated.jpg");
+        let rotated_dest = ws.path().join("rotated_stripped.jpg");
+        let png_dest = ws.path().join("stripped.png");
+
+        let image = solid_rgba(8, 6);
+        encode_and_stamp_description(&image, &source, "strip-this-exif");
+        let disposition =
+            save_with_options(&image, &dest, Some(&source), SaveOptions::strip_lossless()).unwrap();
+        assert_eq!(disposition, MetadataDisposition::LosslessStripped);
+        assert!(!file_has_description(&dest, "strip-this-exif"));
+        let decoded = DecodedImage::load(&dest).expect("stripped JPEG decodes");
+        assert_eq!((decoded.width, decoded.height), (8, 6));
+
+        // Orientation != 1 falls back cleanly to pixel re-encode.
+        save(&image, &rotated_source).unwrap();
+        let mut rotated_meta = Metadata::new();
+        rotated_meta.set_tag(ExifTag::Orientation(vec![6]));
+        rotated_meta.set_tag(ExifTag::ImageDescription("sideways-secret".into()));
+        rotated_meta.write_to_file(&rotated_source).unwrap();
+        let fallback_disp = save_with_options(
+            &image,
+            &rotated_dest,
+            Some(&rotated_source),
+            SaveOptions::strip_lossless(),
+        )
+        .unwrap();
+        assert_eq!(fallback_disp, MetadataDisposition::Stripped);
+        assert!(!file_has_description(&rotated_dest, "sideways-secret"));
+
+        // Non-JPEG target ignores lossless JPEG strip cleanly.
+        let png_disp = save_with_options(
+            &image,
+            &png_dest,
+            Some(&source),
+            SaveOptions::strip_lossless(),
+        )
+        .unwrap();
+        assert_eq!(png_disp, MetadataDisposition::Stripped);
+    }
+
+    #[test]
     fn retain_preconditions_fail_before_touching_the_destination() {
         let ws = TempWorkspace::new("edit_retain_preconditions").unwrap();
         let source = ws.path().join("source.jpg");
@@ -2852,5 +3176,73 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn straighten_and_crop_preserves_solid_color_and_cancels_cleanly() {
+        let pixel = [64_u8, 137, 211, 255];
+        let src = DecodedImage {
+            rgba: pixel.repeat(32 * 24),
+            width: 32,
+            height: 24,
+            color_profile: crate::decode::ColorProfileStatus::AssumedSrgb,
+            working_color: WorkingColorEncoding::SRGB_RGBA8,
+            decode_proof: None,
+        };
+        let rect = super::Rect {
+            x: 6,
+            y: 4,
+            width: 20,
+            height: 16,
+        };
+        let cancel = AtomicBool::new(false);
+        // Zero angle matches plain crop exactly.
+        let flat = super::straighten_and_crop_cancellable(&src, rect, 0.02, &cancel)
+            .unwrap()
+            .unwrap();
+        assert_eq!((flat.width, flat.height), (20, 16));
+        assert!(flat.rgba.as_chunks::<4>().0.iter().all(|px| *px == pixel));
+
+        // 12.5 deg rotation preserves exact linear-light solid color inside inscribed box.
+        let tilted = super::straighten_and_crop_cancellable(&src, rect, 12.5, &cancel)
+            .unwrap()
+            .unwrap();
+        assert_eq!((tilted.width, tilted.height), (20, 16));
+        assert!(tilted.rgba.as_chunks::<4>().0.iter().all(|px| *px == pixel));
+
+        cancel.store(true, std::sync::atomic::Ordering::Release);
+        assert!(
+            super::straighten_and_crop_cancellable(&src, rect, 12.5, &cancel)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn decode_clipboard_rgba_validates_bounds_and_preserves_pixels() {
+        assert_eq!(
+            super::decode_clipboard_rgba(0, 4, vec![]).err(),
+            Some(super::ClipboardPasteError::Empty)
+        );
+        assert_eq!(
+            super::decode_clipboard_rgba(4, 0, vec![]).err(),
+            Some(super::ClipboardPasteError::Empty)
+        );
+        assert_eq!(
+            super::decode_clipboard_rgba(20_000, 2_000, vec![]).err(),
+            Some(super::ClipboardPasteError::TooLarge)
+        );
+        assert_eq!(
+            super::decode_clipboard_rgba(70_000, 1, vec![]).err(),
+            Some(super::ClipboardPasteError::TooLarge)
+        );
+        assert_eq!(
+            super::decode_clipboard_rgba(2, 2, vec![1, 2, 3]).err(),
+            Some(super::ClipboardPasteError::InvalidPixels)
+        );
+        let decoded =
+            super::decode_clipboard_rgba(2, 1, vec![10, 20, 30, 255, 40, 50, 60, 255]).unwrap();
+        assert_eq!((decoded.width, decoded.height), (2, 1));
+        assert_eq!(decoded.rgba, vec![10, 20, 30, 255, 40, 50, 60, 255]);
     }
 }

@@ -267,6 +267,16 @@ impl Renderer {
         self.egui_state.clipboard_text()
     }
 
+    /// Read raw RGBA8 image pixels from the operating-system clipboard.
+    pub fn clipboard_image(&mut self) -> Result<Option<(usize, usize, Vec<u8>)>, String> {
+        let mut clipboard = arboard::Clipboard::new().map_err(|error| error.to_string())?;
+        match clipboard.get_image() {
+            Ok(image) => Ok(Some((image.width, image.height, image.bytes.into_owned()))),
+            Err(arboard::Error::ContentNotAvailable) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
     pub(crate) fn performance_adapter(&self) -> &GpuAdapterReport {
         &self.adapter_report
     }

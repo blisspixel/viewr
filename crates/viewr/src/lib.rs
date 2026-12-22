@@ -39,6 +39,7 @@ pub mod heal;
 pub mod image_info;
 pub mod inspect;
 pub(crate) mod job;
+pub mod jpeg_strip;
 mod keyboard_route;
 mod locale;
 #[cfg(target_os = "macos")]

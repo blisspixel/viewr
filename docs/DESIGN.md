@@ -192,7 +192,9 @@ disappears. This spec is the converged result of two rounds of design critique
 - Crop mode: GPU dims outside the live UV rect to 45 percent brightness. egui draws
   a precise border, selectable composition guide overlays (`Off`, `Rule of
   Thirds`, `Golden Ratio`, `Golden Spiral`, `Golden Triangles`, `Diagonals`,
-  and `Center Crosshair`), eight visible pointer handles, exact output
+  and `Center Crosshair`), a Horizon Straighten slider (`-45` to `+45` degrees)
+  that shrinks the selection to the largest inscribed rectangle with linear
+  Catmull-Rom export, eight visible pointer handles, exact output
   dimensions, a compact aspect popover, a guide selector with orientation flip,
   and Apply/Cancel. The popover groups Free, Original, 1:1, landscape and
   portrait photo/video ratios, plus numeric custom width and height. A swap

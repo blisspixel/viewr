@@ -11,7 +11,7 @@ struct Placement {
     uv_matrix: vec4<f32>,
     // x0, y0, x1, y1 in UV space.
     crop_rect: vec4<f32>,
-    // x: clipping zebras, y: focus peaking, z: peaking threshold, w: reserved.
+    // x: clipping zebras, y: focus peaking, z: peaking threshold, w: straighten radians.
     inspect_params: vec4<f32>,
 };
 
@@ -75,8 +75,26 @@ fn sample_peaking_luma(uv: vec2<f32>) -> f32 {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    var color = textureSample(image_tex, image_sampler, in.uv);
-    let visible = color.a > 0.01;
+    let angle = place.inspect_params.w;
+    var sample_uv = in.uv;
+    if (abs(angle) > 0.0001) {
+        let dims = max(vec2<f32>(textureDimensions(image_tex, 0)), vec2<f32>(1.0, 1.0));
+        let delta = (in.uv - vec2<f32>(0.5, 0.5)) * dims;
+        let c = cos(angle);
+        let s = sin(angle);
+        let rotated = vec2<f32>(delta.x * c + delta.y * s, -delta.x * s + delta.y * c);
+        sample_uv = rotated / dims + vec2<f32>(0.5, 0.5);
+    }
+    let in_bounds = sample_uv.x >= 0.0 && sample_uv.x <= 1.0 && sample_uv.y >= 0.0 && sample_uv.y <= 1.0;
+    var color = textureSample(
+        image_tex,
+        image_sampler,
+        clamp(sample_uv, vec2<f32>(0.0), vec2<f32>(1.0)),
+    );
+    if (!in_bounds) {
+        color = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    }
+    let visible = in_bounds && color.a > 0.01;
     let premul = color.a < 0.999;
 
     if (visible && (place.inspect_params.x > 0.5 || place.inspect_params.y > 0.5)) {
@@ -84,14 +102,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
         if (place.inspect_params.y > 0.5) {
             let texel = 1.0 / max(vec2<f32>(textureDimensions(image_tex, 0)), vec2<f32>(1.0, 1.0));
-            let tl = sample_peaking_luma(in.uv + vec2<f32>(-texel.x, -texel.y));
-            let t = sample_peaking_luma(in.uv + vec2<f32>(0.0, -texel.y));
-            let tr = sample_peaking_luma(in.uv + vec2<f32>(texel.x, -texel.y));
-            let l = sample_peaking_luma(in.uv + vec2<f32>(-texel.x, 0.0));
-            let r = sample_peaking_luma(in.uv + vec2<f32>(texel.x, 0.0));
-            let bl = sample_peaking_luma(in.uv + vec2<f32>(-texel.x, texel.y));
-            let b = sample_peaking_luma(in.uv + vec2<f32>(0.0, texel.y));
-            let br = sample_peaking_luma(in.uv + vec2<f32>(texel.x, texel.y));
+            let tl = sample_peaking_luma(sample_uv + vec2<f32>(-texel.x, -texel.y));
+            let t = sample_peaking_luma(sample_uv + vec2<f32>(0.0, -texel.y));
+            let tr = sample_peaking_luma(sample_uv + vec2<f32>(texel.x, -texel.y));
+            let l = sample_peaking_luma(sample_uv + vec2<f32>(-texel.x, 0.0));
+            let r = sample_peaking_luma(sample_uv + vec2<f32>(texel.x, 0.0));
+            let bl = sample_peaking_luma(sample_uv + vec2<f32>(-texel.x, texel.y));
+            let b = sample_peaking_luma(sample_uv + vec2<f32>(0.0, texel.y));
+            let br = sample_peaking_luma(sample_uv + vec2<f32>(texel.x, texel.y));
 
             let gx = (-tl - 2.0 * l - bl) + (tr + 2.0 * r + br);
             let gy = (-tl - 2.0 * t - tr) + (bl + 2.0 * b + br);

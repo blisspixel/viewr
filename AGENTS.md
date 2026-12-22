@@ -27,6 +27,7 @@ not in `app.rs`. Coverage excludes `app.rs`, `gpu.rs`, `sandbox.rs`,
 | Trash, permanent delete, restore | `curate`, `curation_state` |
 | Ratings | `ratings`, `rating_state` |
 | Save As | `save_state` |
+| Lossless JPEG metadata strip | `jpeg_strip` |
 | Crop, heal, resize, composition guides, presentation, decode | `crop_state`, `edit_state`, `guides`, `presentation`, `decode`, `color` |
 | Optical culling inspection (histogram, clipping, peaking, loupe) | `inspect` |
 | Actual-size print preview and exact-point PDF export | `print_layout`, `print_pdf` |

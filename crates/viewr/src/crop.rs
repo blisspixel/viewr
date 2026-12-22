@@ -80,8 +80,140 @@ impl CropRatio {
         }
     }
 }
+/// Maximum horizon straighten angle in degrees (`-45..=+45`).
+pub const MAX_STRAIGHTEN_DEGREES: f32 = 45.0;
+
 const DEFAULT_CROP_MARGIN: f32 = 0.1;
 const MINIMUM_CROP_SPAN: f32 = 0.02;
+
+/// Clamp a horizon straighten angle into `[-45, +45]` degrees, snapping tiny
+/// values near zero cleanly to `0.0`.
+#[must_use]
+pub fn clamp_straighten_degrees(degrees: f32) -> f32 {
+    if !degrees.is_finite() {
+        return 0.0;
+    }
+    let clamped = degrees.clamp(-MAX_STRAIGHTEN_DEGREES, MAX_STRAIGHTEN_DEGREES);
+    if clamped.abs() < 0.05 { 0.0 } else { clamped }
+}
+
+/// Largest axis-aligned UV crop rectangle fitting completely inside an image
+/// rotated by `angle_degrees`.
+#[must_use]
+pub fn inscribed_crop_rect(
+    image_size: (u32, u32),
+    angle_degrees: f32,
+    ratio: CropRatio,
+) -> [f32; 4] {
+    let (iw, ih) = image_size;
+    if iw == 0 || ih == 0 {
+        return [0.0, 0.0, 1.0, 1.0];
+    }
+    let w = iw as f32;
+    let h = ih as f32;
+    let target_aspect = crop_pixel_aspect(image_size, ratio).unwrap_or(w / h);
+    let theta = clamp_straighten_degrees(angle_degrees).abs().to_radians();
+    if theta < 1e-4 {
+        return default_crop_rect(image_size, ratio);
+    }
+    let c = theta.cos();
+    let s = theta.sin();
+    let u_max = (w / (c + s / target_aspect)).min(h / (s + c / target_aspect));
+    let v_max = u_max / target_aspect;
+    // Slight inward epsilon keeps quantized integer edges strictly inside bounds.
+    let safety = 0.9995_f32;
+    let half_uv_x = ((u_max * safety) / (2.0 * w)).clamp(MINIMUM_CROP_SPAN * 0.5, 0.5);
+    let half_uv_y = ((v_max * safety) / (2.0 * h)).clamp(MINIMUM_CROP_SPAN * 0.5, 0.5);
+    [
+        0.5 - half_uv_x,
+        0.5 - half_uv_y,
+        0.5 + half_uv_x,
+        0.5 + half_uv_y,
+    ]
+}
+
+/// Return whether every corner of normalized `rect` stays inside `[0, 1]^2`
+/// when inverse-rotated by `angle_degrees` around the image center.
+#[must_use]
+pub fn crop_rect_fits_straightened(
+    rect: [f32; 4],
+    image_size: (u32, u32),
+    angle_degrees: f32,
+) -> bool {
+    let (iw, ih) = image_size;
+    if iw == 0 || ih == 0 || !rect.iter().all(|v| v.is_finite()) {
+        return false;
+    }
+    let normalized = sanitize_crop_bounds(rect);
+    let theta = clamp_straighten_degrees(angle_degrees).to_radians();
+    if theta.abs() < 1e-4 {
+        return true;
+    }
+    let w = iw as f32;
+    let h = ih as f32;
+    let c = theta.cos();
+    let s = theta.sin();
+    for x in [normalized[0], normalized[2]] {
+        for y in [normalized[1], normalized[3]] {
+            let dx = (x - 0.5) * w;
+            let dy = (y - 0.5) * h;
+            let sx = (dx * c + dy * s) / w + 0.5;
+            let sy = (-dx * s + dy * c) / h + 0.5;
+            if sx < -1e-5 || sx > 1.0 + 1e-5 || sy < -1e-5 || sy > 1.0 + 1e-5 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Keep `rect` if it fits inside the straightened frame; otherwise compute
+/// the largest centered inscribed rectangle for `ratio`.
+#[must_use]
+pub fn constrain_crop_rect_for_straighten(
+    rect: [f32; 4],
+    image_size: (u32, u32),
+    angle_degrees: f32,
+    ratio: CropRatio,
+) -> [f32; 4] {
+    let clamped = clamp_straighten_degrees(angle_degrees);
+    if clamped == 0.0 || crop_rect_fits_straightened(rect, image_size, clamped) {
+        sanitize_crop_bounds(rect)
+    } else {
+        inscribed_crop_rect(image_size, clamped, ratio)
+    }
+}
+
+/// Smoothly clamp a live crop move or handle resize against the rotated photo
+/// boundary when straightened, preserving aspect ratio for locked drags.
+#[must_use]
+pub(crate) fn clamp_crop_change_to_straighten(
+    previous: [f32; 4],
+    candidate: [f32; 4],
+    image_size: (u32, u32),
+    angle_degrees: f32,
+    ratio: CropRatio,
+) -> [f32; 4] {
+    let clamped = clamp_straighten_degrees(angle_degrees);
+    if clamped == 0.0 || crop_rect_fits_straightened(candidate, image_size, clamped) {
+        return candidate;
+    }
+    if !crop_rect_fits_straightened(previous, image_size, clamped) {
+        return inscribed_crop_rect(image_size, clamped, ratio);
+    }
+    let mut lo = 0.0_f32;
+    let mut hi = 1.0_f32;
+    for _ in 0..14 {
+        let mid = f32::midpoint(lo, hi);
+        let probe = std::array::from_fn(|i| previous[i] + (candidate[i] - previous[i]) * mid);
+        if crop_rect_fits_straightened(probe, image_size, clamped) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    std::array::from_fn(|i| previous[i] + (candidate[i] - previous[i]) * lo)
+}
 
 /// Convert a ratio chosen in visible/output orientation to the decoded source
 /// axes used by crop geometry. A quarter turn swaps width and height.
@@ -1123,5 +1255,57 @@ mod tests {
         assert!((corner_past[3] - 0.75).abs() < 1e-6);
         assert!((corner_past[2] - corner_past[0]) <= 0.05);
         assert!((corner_past[3] - corner_past[1]) <= 0.05);
+    }
+
+    #[test]
+    fn horizon_straighten_inscribed_rect_fits_across_angles_and_ratios() {
+        assert_eq!(super::clamp_straighten_degrees(f32::NAN), 0.0);
+        assert_eq!(super::clamp_straighten_degrees(0.02), 0.0);
+        assert_eq!(super::clamp_straighten_degrees(60.0), 45.0);
+        assert_eq!(super::clamp_straighten_degrees(-60.0), -45.0);
+
+        for size in [(1600, 900), (900, 1600), (1000, 1000)] {
+            for ratio in [
+                CropRatio::Free,
+                CropRatio::Original,
+                CropRatio::SQUARE,
+                CropRatio::SIXTEEN_NINE,
+                CropRatio::THREE_FOUR,
+            ] {
+                for angle in [-45.0_f32, -15.0, -5.0, 5.0, 15.0, 45.0] {
+                    let rect = super::inscribed_crop_rect(size, angle, ratio);
+                    assert!(rect[2] > rect[0] && rect[3] > rect[1]);
+                    assert!(
+                        super::crop_rect_fits_straightened(rect, size, angle),
+                        "inscribed rect {rect:?} overflowed {size:?} at {angle} deg ({ratio:?})"
+                    );
+                }
+            }
+        }
+
+        // Full [0, 1]^2 overflows at 10 deg, so constrain shrinks to inscribed; at 0 deg it stays.
+        let full = [0.0, 0.0, 1.0, 1.0];
+        assert_rect_close(
+            super::constrain_crop_rect_for_straighten(full, (800, 600), 0.0, CropRatio::Free),
+            full,
+        );
+        let constrained =
+            super::constrain_crop_rect_for_straighten(full, (800, 600), 10.0, CropRatio::Original);
+        assert!(super::crop_rect_fits_straightened(
+            constrained,
+            (800, 600),
+            10.0
+        ));
+        assert!(constrained[0] > 0.0 && constrained[2] < 1.0);
+
+        // Smooth boundary clamp stops candidate at valid tilted boundary while keeping previous valid.
+        let prev = super::inscribed_crop_rect((800, 600), 12.0, CropRatio::SQUARE);
+        let moved_past =
+            super::clamp_crop_change_to_straighten(prev, full, (800, 600), 12.0, CropRatio::SQUARE);
+        assert!(super::crop_rect_fits_straightened(
+            moved_past,
+            (800, 600),
+            12.0
+        ));
     }
 }

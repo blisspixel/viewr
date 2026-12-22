@@ -340,6 +340,10 @@ pub(crate) enum UiAction {
     SetCustomCropRatio(u16, u16),
     /// Swap the active crop ratio between landscape and portrait.
     SwapCropRatio,
+    /// Adjust interactive horizon straighten angle in degrees (`-45..=+45`).
+    SetCropStraighten(f32),
+    /// Reset horizon straighten angle back to zero.
+    ResetCropStraighten,
     /// Move the crop selection using a logical-screen pointer delta.
     MoveCrop {
         /// Current logical-screen pointer position.
@@ -569,6 +573,8 @@ pub(crate) struct UiFrameOwned {
     pub crop_screen: Option<[f32; 4]>,
     /// Crop rectangle in source-image UV coordinates for exact pixel dimensions.
     pub crop_uv: Option<[f32; 4]>,
+    /// Horizon straighten angle in degrees (`-45..=+45`) during Crop mode.
+    pub crop_straighten_degrees: f32,
     /// Whether the visible/exported crop swaps source width and height.
     pub crop_swaps_axes: bool,
     /// Image-safe viewport in logical UI coordinates `[x0, y0, x1, y1]`.
@@ -8630,6 +8636,7 @@ fn render_crop_toolbar(
                                 }
                                 crop_toolbar_commit_buttons(ui, frame, chrome, actions, colors);
                             });
+                            crop_straighten_controls(ui, frame, actions, colors);
                             ui.separator();
                             let move_hint = if cfg!(target_os = "macos") {
                                 frame.text(tr!(
@@ -8684,6 +8691,59 @@ fn crop_toolbar_commit_buttons(
     if cancel.clicked() {
         actions.push(UiAction::CancelCrop);
     }
+}
+
+fn crop_straighten_controls(
+    ui: &mut egui::Ui,
+    frame: &UiFrameOwned,
+    actions: &mut Vec<UiAction>,
+    colors: ChromeColors,
+) {
+    ui.add_space(2.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new(frame.text(tr!("Straighten")))
+                .size(12.0)
+                .color(colors.muted),
+        );
+        let mut angle = frame.crop_straighten_degrees.clamp(
+            -crate::crop::MAX_STRAIGHTEN_DEGREES,
+            crate::crop::MAX_STRAIGHTEN_DEGREES,
+        );
+        let prev_slider_width = ui.spacing().slider_width;
+        ui.spacing_mut().slider_width = 140.0;
+        let slider = ui
+            .add(
+                egui::Slider::new(
+                    &mut angle,
+                    -crate::crop::MAX_STRAIGHTEN_DEGREES..=crate::crop::MAX_STRAIGHTEN_DEGREES,
+                )
+                .step_by(0.1)
+                .fixed_decimals(1)
+                .suffix("\u{00B0}"),
+            )
+            .on_hover_text(frame.text(tr!("Rotate the horizon up to 45 degrees")));
+        ui.spacing_mut().slider_width = prev_slider_width;
+        slider.widget_info(|| {
+            WidgetInfo::slider(
+                ui.is_enabled(),
+                f64::from(angle),
+                frame.text(tr!("Horizon straighten")),
+            )
+        });
+        if slider.changed() {
+            actions.push(UiAction::SetCropStraighten(angle));
+        }
+        let reset = ui
+            .add_enabled(
+                angle.abs() >= 0.05,
+                egui::Button::new(frame.text(tr!("Reset"))),
+            )
+            .on_hover_text(frame.text(tr!("Reset straighten angle to zero")));
+        if reset.clicked() {
+            actions.push(UiAction::ResetCropStraighten);
+        }
+    });
 }
 
 fn crop_guide_controls(ui: &mut egui::Ui, frame: &UiFrameOwned, actions: &mut Vec<UiAction>) {
@@ -9549,6 +9609,7 @@ mod tests {
             filmstrip: accessibility_test_filmstrip(),
             crop_screen: None,
             crop_uv: None,
+            crop_straighten_degrees: 0.0,
             crop_swaps_axes: false,
             image_viewport: Some([64.0, 40.0, 896.0, 688.0]),
             heal_stroke_screen: Vec::new(),
@@ -17436,5 +17497,49 @@ mod tests {
             texts.iter().any(|text| text == "Loupe 100%"),
             "missing Loupe 100% pill: {texts:?}"
         );
+    }
+
+    #[test]
+    fn crop_toolbar_exposes_horizon_straighten_slider_and_reset_contained_in_640x480() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut frame = accessibility_test_frame();
+        frame.dock.show_tools = false;
+        frame.dock.show_filmstrip = false;
+        frame.dock.show_image_info = false;
+        frame.image_viewport = Some([0.0, TOP_BAR_HEIGHT, 640.0, 480.0]);
+        frame.is_cropping = true;
+        frame.crop_uv = Some([0.15, 0.15, 0.85, 0.85]);
+        frame.crop_screen = Some([96.0, 100.0, 544.0, 410.0]);
+        frame.crop_straighten_degrees = 4.5;
+
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(640.0, 480.0));
+        let mut input = accessibility_input();
+        input.screen_rect = Some(screen);
+        let output = run_frame(&ctx, input, |ui| {
+            let _ = render(ui, &frame);
+        });
+        let nodes = output
+            .platform_output
+            .accesskit_update
+            .expect("AccessKit update")
+            .nodes;
+        let slider = nodes
+            .iter()
+            .map(|(_, node)| node)
+            .find(|node| node.label() == Some("Horizon straighten"))
+            .expect("Horizon straighten slider node");
+        assert_eq!(slider.role(), egui::accesskit::Role::Slider);
+        let sbounds = slider.bounds().expect("slider bounds");
+        assert!(sbounds.x0 >= 0.0 && sbounds.x1 <= 640.0 && sbounds.y1 <= 480.0);
+
+        let reset = nodes
+            .iter()
+            .map(|(_, node)| node)
+            .find(|node| node.label() == Some("Reset"))
+            .expect("Reset straighten button");
+        assert!(!reset.is_disabled());
+        let rbounds = reset.bounds().expect("reset bounds");
+        assert!(rbounds.x0 >= 0.0 && rbounds.x1 <= 640.0 && rbounds.y1 <= 480.0);
     }
 }

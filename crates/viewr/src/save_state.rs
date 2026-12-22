@@ -26,6 +26,7 @@ const SAVED_EDITED_COPY: &str = "Saved edited copy";
 const EXIF_RETAINED: &str = "EXIF retained";
 const NO_EXIF_FOUND: &str = "no EXIF found";
 const METADATA_STRIPPED: &str = "metadata stripped";
+const LOSSLESS_METADATA_STRIPPED: &str = "losslessly stripped";
 const SAVED_WITH_DETAIL: &str = "{saved} · {detail}";
 
 /// Default Save As name beside the open file.
@@ -60,6 +61,7 @@ const ALL_COPY: &[&str] = &[
     EXIF_RETAINED,
     NO_EXIF_FOUND,
     METADATA_STRIPPED,
+    LOSSLESS_METADATA_STRIPPED,
     SAVED_WITH_DETAIL,
 ];
 
@@ -195,6 +197,7 @@ pub(crate) fn save_success_message(
         MetadataDisposition::Retained => EXIF_RETAINED,
         MetadataDisposition::NotPresent => NO_EXIF_FOUND,
         MetadataDisposition::Stripped => METADATA_STRIPPED,
+        MetadataDisposition::LosslessStripped => LOSSLESS_METADATA_STRIPPED,
     });
     language.fill(SAVED_WITH_DETAIL, &[("saved", saved), ("detail", detail)])
 }
@@ -233,14 +236,20 @@ mod tests {
 
     #[test]
     fn save_success_copy_follows_the_selected_language() {
-        use crate::edit::MetadataDisposition::{NotPresent, Retained, Stripped};
+        use crate::edit::MetadataDisposition::{LosslessStripped, NotPresent, Retained, Stripped};
         let english = [
             (false, Retained, "Saved copy · EXIF retained"),
             (false, NotPresent, "Saved copy · no EXIF found"),
             (false, Stripped, "Saved copy · metadata stripped"),
+            (false, LosslessStripped, "Saved copy · losslessly stripped"),
             (true, Retained, "Saved edited copy · EXIF retained"),
             (true, NotPresent, "Saved edited copy · no EXIF found"),
             (true, Stripped, "Saved edited copy · metadata stripped"),
+            (
+                true,
+                LosslessStripped,
+                "Saved edited copy · losslessly stripped",
+            ),
         ];
         for (edited, metadata, expected) in english {
             assert_eq!(
@@ -270,6 +279,7 @@ mod tests {
                     Retained => super::EXIF_RETAINED,
                     NotPresent => super::NO_EXIF_FOUND,
                     Stripped => super::METADATA_STRIPPED,
+                    LosslessStripped => super::LOSSLESS_METADATA_STRIPPED,
                 });
                 assert!(composed.as_str().contains(saved), "{}", composed.as_str());
                 assert!(composed.as_str().contains(detail), "{}", composed.as_str());

@@ -10,7 +10,7 @@ folder order, collage, Two-Up Compare, editing, Trash, and Undo is in
 | Open file | `O`, `Ctrl/Cmd+O`, or drop a file |
 | Open folder | `Ctrl/Cmd+Shift+O`, or drop a folder |
 | Open typed path | Empty-card path field, or File > Open Path; Enter opens |
-| Paste path | `Ctrl/Cmd+V` |
+| Paste path or image | `Ctrl/Cmd+V` opens a copied file/folder path or pastes clipboard pixels as a viewable/editable image |
 | Copy image | Right-click, Edit > Copy, or `Ctrl/Cmd+C` |
 | Previous or next image | Left/Right, Page Up/Page Down |
 | First or last image | Home/End |

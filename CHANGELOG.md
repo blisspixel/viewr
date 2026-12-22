@@ -5,6 +5,10 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+- Add horizon straighten, clipboard image paste, and lossless JPEG metadata-strip export (#405):
+  - Horizon Straighten (`-45` to `+45` degrees) inside Crop (`C`) with live GPU preview, automatic largest inscribed-rectangle crop lock, and linear-light Catmull-Rom bicubic resampling on Apply.
+  - Clipboard Image Paste (`Ctrl/Cmd+V`) decoding OS clipboard RGBA image pixels into an in-memory session (`clipboard.png`) ready for inspection, crop, resize, heal, print, and Save As (preserving copied file/folder path priority when present).
+  - Zero-recompression JPEG metadata stripping (`jpeg_strip`) during Save As when saving unedited identity-orientation sRGB JPEGs without an embedded ICC profile and with metadata retention off, dropping APP1 EXIF/XMP, APP3..APP13, COM, JFIF thumbnails, and post-EOI trailing bytes while keeping DCT entropy intact (`losslessly stripped`).
 - Add optical culling inspection overlays and loupe (#402):
   - RGB and Rec. 709 luminance histogram with clipped shadow/highlight percentages in the Image Information panel (`I`), subsampled cleanly with zero extra decoded buffers.
   - Zero-cost GPU clipping zebras (`E` or View > Exposure Clipping) marking 254-255 highlights in red and 0-1 shadows in blue across single-image view and Two-Up Compare with zero idle redraws.

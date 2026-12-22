@@ -2373,7 +2373,7 @@ mod tests {
         let icc_source = ws.path().join("with_icc.jpg");
         let icc_dest = ws.path().join("with_icc_stripped.jpg");
         let raw_src = std::fs::read(&source).unwrap();
-        let mut with_icc = Vec::with_capacity(raw_src.len() + 32);
+        let mut with_icc = Vec::new();
         with_icc.extend_from_slice(&raw_src[..2]);
         let icc_payload = b"ICC_PROFILE\0\x01\x01DUMMYICC";
         let seg_len = u16::try_from(icc_payload.len() + 2).unwrap();

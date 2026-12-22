@@ -9,8 +9,9 @@ use crate::heal::ImagePatch;
 use crate::theme::Palette;
 use crate::view::Placement;
 
-/// The uniform buffer size: 16 bytes each for scale/offset, UV matrix, and crop.
-pub(super) const PLACEMENT_BYTES: u64 = 48;
+/// The uniform buffer size: 16 bytes each for scale/offset, UV matrix, crop,
+/// and optical inspection parameters.
+pub(super) const PLACEMENT_BYTES: u64 = 64;
 
 pub(super) struct PatchUpload {
     pub(super) origin: wgpu::Origin3d,
@@ -59,9 +60,9 @@ pub(super) fn select_srgb_surface_format(
         .ok_or_else(|| Error::Gpu("display surface does not support sRGB presentation".into()))
 }
 
-/// Pack `Placement` into three consecutive 16-byte shader vectors.
-pub(super) fn pack_placement(placement: &Placement) -> [u8; 48] {
-    let mut bytes = [0; 48];
+/// Pack `Placement` into four consecutive 16-byte shader vectors.
+pub(super) fn pack_placement(placement: &Placement) -> [u8; 64] {
+    let mut bytes = [0; 64];
     bytes[0..4].copy_from_slice(&placement.scale[0].to_ne_bytes());
     bytes[4..8].copy_from_slice(&placement.scale[1].to_ne_bytes());
     bytes[8..12].copy_from_slice(&placement.offset[0].to_ne_bytes());
@@ -74,6 +75,10 @@ pub(super) fn pack_placement(placement: &Placement) -> [u8; 48] {
     bytes[36..40].copy_from_slice(&placement.crop_rect[1].to_ne_bytes());
     bytes[40..44].copy_from_slice(&placement.crop_rect[2].to_ne_bytes());
     bytes[44..48].copy_from_slice(&placement.crop_rect[3].to_ne_bytes());
+    bytes[48..52].copy_from_slice(&placement.inspect_params[0].to_ne_bytes());
+    bytes[52..56].copy_from_slice(&placement.inspect_params[1].to_ne_bytes());
+    bytes[56..60].copy_from_slice(&placement.inspect_params[2].to_ne_bytes());
+    bytes[60..64].copy_from_slice(&placement.inspect_params[3].to_ne_bytes());
     bytes
 }
 
@@ -147,9 +152,11 @@ mod tests {
             offset: [-0.1, 0.2],
             uv_matrix: [1.0, 2.0, 3.0, 4.0],
             crop_rect: [0.125, 0.375, 0.625, 0.875],
+            inspect_params: [1.0, 0.0, 0.32, 0.0],
         };
-        let expected: [f32; 12] = [
-            0.5, 0.25, -0.1, 0.2, 1.0, 2.0, 3.0, 4.0, 0.125, 0.375, 0.625, 0.875,
+        let expected: [f32; 16] = [
+            0.5, 0.25, -0.1, 0.2, 1.0, 2.0, 3.0, 4.0, 0.125, 0.375, 0.625, 0.875, 1.0, 0.0, 0.32,
+            0.0,
         ];
         let bytes = pack_placement(&placement);
         assert_eq!(PLACEMENT_BYTES, bytes.len() as u64);

@@ -19,6 +19,9 @@ folder order, collage, Two-Up Compare, editing, Trash, and Undo is in
 | Previous or next page or frame | `[` / `]` |
 | Pan | Drag the image; hold Space for temporary pan in Crop or Spot Heal |
 | Fit or actual size | Space tap fits; double-click toggles Fit/100%; `Ctrl/Cmd+0` / `Ctrl/Cmd+1` |
+| Hold for 100% loupe | Hold `Z` over the photo to zoom to 100% under the pointer (200% if already at 100%); release restores view |
+| Toggle exposure clipping overlay | `E` or View > Exposure Clipping (red stripes at 254-255 highlights, blue stripes at 0-1 shadows) |
+| Toggle focus peaking | `P` or View > Focus Peaking (highlights sharpest in-focus edges in green) |
 | Fullscreen | `F` or `F11`; Escape leaves after crop, Spot Heal, compare, and collage |
 | Full-image collage | Up or `Shift+G` (4, 9, 12 photos); Down steps back or opens; Enter opens; Escape leaves |
 | Two-up compare | `Shift+C` or View > Two-Up Compare (linked zoom and pan; `Tab` or `Shift+Tab` switches side; `1`-`5`/`0` rates; `Enter` or Down opens the focused photo; Escape returns) |

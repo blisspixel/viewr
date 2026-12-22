@@ -729,8 +729,9 @@ for file coherence (`file_coherence`), crop (`crop_state`), edit recovery
 (`edit_state`), ratings (`rating_state`), Save As (`save_state`), curation
 (`curation_state`), exclusive work (`current_work`), scan disposition
 (`entry_state`), keyboard routing (`keyboard_route`), generation currency
-(`work_currency`), composition guides (`guides`), print layout and PDF export
-(`print_layout`, `print_pdf`), collage (`mosaic`), and two-up compare
+(`work_currency`), composition guides (`guides`), optical culling inspection
+(`inspect`), print layout and PDF export (`print_layout`, `print_pdf`), collage
+(`mosaic`), and two-up compare
 (`compare`) live in covered modules; `edit::resize_image_while` performs bounded
 sliding-window separable resampling in linear IEC 61966-2-1 light off the UI
 thread; and on Windows a thin confined `windows_print` adapter seeds `DEVMODEW`,

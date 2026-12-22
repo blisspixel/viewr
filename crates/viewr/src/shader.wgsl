@@ -11,6 +11,8 @@ struct Placement {
     uv_matrix: vec4<f32>,
     // x0, y0, x1, y1 in UV space.
     crop_rect: vec4<f32>,
+    // x: clipping zebras, y: focus peaking, z: peaking threshold, w: reserved.
+    inspect_params: vec4<f32>,
 };
 
 struct CheckerParams {
@@ -60,9 +62,61 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VsOut {
     return out;
 }
 
+fn perceptual_luma(c: vec4<f32>) -> f32 {
+    let straight = select(c.rgb, c.rgb / max(c.a, 0.0001), c.a < 0.999);
+    let y = dot(max(straight, vec3<f32>(0.0)), vec3<f32>(0.2126, 0.7152, 0.0722));
+    return sqrt(y);
+}
+
+fn sample_peaking_luma(uv: vec2<f32>) -> f32 {
+    let clamped = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0));
+    return perceptual_luma(textureSampleLevel(image_tex, image_sampler, clamped, 0.0));
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     var color = textureSample(image_tex, image_sampler, in.uv);
+    let visible = color.a > 0.01;
+    let premul = color.a < 0.999;
+
+    if (visible && (place.inspect_params.x > 0.5 || place.inspect_params.y > 0.5)) {
+        var rgb = select(color.rgb, color.rgb / max(color.a, 0.0001), premul);
+
+        if (place.inspect_params.y > 0.5) {
+            let texel = 1.0 / max(vec2<f32>(textureDimensions(image_tex, 0)), vec2<f32>(1.0, 1.0));
+            let tl = sample_peaking_luma(in.uv + vec2<f32>(-texel.x, -texel.y));
+            let t = sample_peaking_luma(in.uv + vec2<f32>(0.0, -texel.y));
+            let tr = sample_peaking_luma(in.uv + vec2<f32>(texel.x, -texel.y));
+            let l = sample_peaking_luma(in.uv + vec2<f32>(-texel.x, 0.0));
+            let r = sample_peaking_luma(in.uv + vec2<f32>(texel.x, 0.0));
+            let bl = sample_peaking_luma(in.uv + vec2<f32>(-texel.x, texel.y));
+            let b = sample_peaking_luma(in.uv + vec2<f32>(0.0, texel.y));
+            let br = sample_peaking_luma(in.uv + vec2<f32>(texel.x, texel.y));
+
+            let gx = (-tl - 2.0 * l - bl) + (tr + 2.0 * r + br);
+            let gy = (-tl - 2.0 * t - tr) + (bl + 2.0 * b + br);
+            let grad = sqrt(gx * gx + gy * gy) * 0.25;
+            let thresh = max(place.inspect_params.z, 0.05);
+            if (grad > thresh) {
+                let weight = clamp((grad - thresh) / (thresh * 1.5), 0.35, 0.85);
+                rgb = mix(rgb, vec3<f32>(0.04, 0.92, 0.14), weight);
+            }
+        }
+
+        if (place.inspect_params.x > 0.5) {
+            let stripe = ((i32(in.clip.x) + i32(in.clip.y)) & 7) < 3;
+            let max_c = max(rgb.r, max(rgb.g, rgb.b));
+            let min_c = min(rgb.r, min(rgb.g, rgb.b));
+            if (stripe && max_c >= 0.991) {
+                rgb = vec3<f32>(0.90, 0.04, 0.04);
+            } else if (stripe && min_c <= 0.00031) {
+                rgb = vec3<f32>(0.02, 0.35, 0.95);
+            }
+        }
+
+        color = vec4<f32>(select(rgb, rgb * color.a, premul), color.a);
+    }
+
     if (place.crop_rect.z > place.crop_rect.x) {
         if (in.uv.x < place.crop_rect.x || in.uv.x > place.crop_rect.z ||
             in.uv.y < place.crop_rect.y || in.uv.y > place.crop_rect.w) {

@@ -72,10 +72,11 @@ use crate::keyboard_route::route_consumed_keyboard_key;
 use crate::keyboard_route::{
     DeletionShortcut, EscapeAction, EscapeContext, compare_key_reaches_app,
     compare_tab_switches_pane, deletion_shortcut, escape_action, escape_press_reaches_app,
-    is_fullscreen_toggle_key, is_space_key, is_trash_shortcut_key, mosaic_key_reaches_app,
-    rating_assignment_for_key, rating_keys_apply, repeated_viewer_action_allowed,
-    route_consumed_keyboard_key_with_modifiers, single_key_shortcut_allowed,
-    space_press_starts_hold, space_release_must_unwind, space_tap_fits, widget_popup_owns_event,
+    is_fullscreen_toggle_key, is_loupe_trigger_key, is_space_key, is_trash_shortcut_key,
+    loupe_release_must_unwind, mosaic_key_reaches_app, rating_assignment_for_key,
+    rating_keys_apply, repeated_viewer_action_allowed, route_consumed_keyboard_key_with_modifiers,
+    single_key_shortcut_allowed, space_press_starts_hold, space_release_must_unwind,
+    space_tap_fits, widget_popup_owns_event,
 };
 use crate::locale::{Language, Localized, tr};
 use crate::playlist::{
@@ -348,6 +349,9 @@ fn run_internal(
         crop_guide: crate::guides::CompositionGuide::RuleOfThirds,
         view_guide: crate::guides::CompositionGuide::Off,
         guide_orientation: crate::guides::GuideOrientation::default(),
+        inspect: crate::inspect::InspectState::default(),
+        loupe: crate::inspect::LoupeState::default(),
+        presented_histogram: None,
         next_dialog_id: 1,
         print_slot_generation: Arc::new(std::sync::atomic::AtomicU64::new(1)),
         print_export_job: None,
@@ -1844,6 +1848,12 @@ struct App {
     view_guide: crate::guides::CompositionGuide,
     /// Flip / rotation orientation shared across asymmetric composition guides.
     guide_orientation: crate::guides::GuideOrientation,
+    /// Optical inspection GPU overlay flags.
+    inspect: crate::inspect::InspectState,
+    /// Hold-to-inspect 100% loupe snapshot state.
+    loupe: crate::inspect::LoupeState,
+    /// Cached RGB/luminance histogram for the currently presented image.
+    presented_histogram: Option<Arc<crate::inspect::ImageHistogram>>,
     /// Session-only path entry and recovery feedback, never persisted.
     open_path_text: String,
     open_path_error: Option<Localized>,
@@ -3452,9 +3462,14 @@ impl App {
     }
 
     fn set_current_image(&mut self, image: Option<Arc<DecodedImage>>) {
+        let _ = self.loupe.end();
         self.presented_has_transparency = image
             .as_ref()
             .is_some_and(|image| crate::image_info::rgba_has_transparency(&image.rgba));
+        self.presented_histogram = image.as_deref().and_then(|image| {
+            crate::inspect::ImageHistogram::from_rgba8(image.width, image.height, &image.rgba)
+                .map(Arc::new)
+        });
         self.current_image = image;
     }
 
@@ -3463,6 +3478,10 @@ impl App {
             .current_image
             .as_ref()
             .is_some_and(|image| crate::image_info::rgba_has_transparency(&image.rgba));
+        self.presented_histogram = self.current_image.as_deref().and_then(|image| {
+            crate::inspect::ImageHistogram::from_rgba8(image.width, image.height, &image.rgba)
+                .map(Arc::new)
+        });
     }
 
     fn finish_image_presentation(
@@ -5647,6 +5666,7 @@ impl App {
     }
 
     fn clear_transient_pointer_state(&mut self) {
+        let _ = self.loupe.end();
         self.last_click = None;
         self.mouse_left_down = false;
         self.mouse_right_down = false;
@@ -6544,6 +6564,7 @@ impl App {
                         self.transform.flip_v,
                     );
                 }
+                placement.inspect_params = self.inspect.shader_params();
                 draws.push(crate::gpu::MosaicDraw {
                     slot,
                     placement,
@@ -7273,6 +7294,8 @@ impl App {
         }
         match key {
             "o" | "O" => self.open_image_dialog(),
+            "e" | "E" => self.toggle_clipping_zebras(),
+            "p" | "P" => self.toggle_focus_peaking(),
             "k" | "K" if self.modifiers.shift_key() => self.flip_composition_guide(),
             "k" | "K" => self.cycle_composition_guide(),
             "t" | "T" => {
@@ -8171,6 +8194,7 @@ impl App {
             return;
         }
 
+        self.release_loupe();
         self.heal.active = false;
         self.heal.stroke.clear();
         self.heal.painting = false;
@@ -8350,6 +8374,7 @@ impl App {
         ) {
             return;
         }
+        self.release_loupe();
         if !self.can_heal_current_image() {
             self.show_toast(self.language.localize(tr!(
                 "Spot Heal is unavailable for images larger than the GPU texture limit"
@@ -9223,6 +9248,7 @@ impl App {
     }
 
     fn fit_to_view(&mut self) {
+        let _ = self.loupe.end();
         self.transform.zoom = 1.0;
         self.transform.offset_x = 0.0;
         self.transform.offset_y = 0.0;
@@ -9232,6 +9258,7 @@ impl App {
     }
 
     fn set_actual_size(&mut self) {
+        let _ = self.loupe.end();
         let Some(renderer) = self.renderer.as_ref() else {
             return;
         };
@@ -11357,6 +11384,103 @@ impl App {
         }
     }
 
+    fn toggle_clipping_zebras(&mut self) {
+        if self.current_image.is_none() || self.mosaic.is_active() {
+            return;
+        }
+        let enabled = self.inspect.toggle_clipping_zebras();
+        let message = if enabled {
+            tr!("Exposure clipping overlay on")
+        } else {
+            tr!("Exposure clipping overlay off")
+        };
+        self.show_toast(self.language.localize(message));
+        self.request_redraw();
+    }
+
+    fn toggle_focus_peaking(&mut self) {
+        if self.current_image.is_none() || self.mosaic.is_active() {
+            return;
+        }
+        let enabled = self.inspect.toggle_focus_peaking();
+        let message = if enabled {
+            tr!("Focus peaking on")
+        } else {
+            tr!("Focus peaking off")
+        };
+        self.show_toast(self.language.localize(message));
+        self.request_redraw();
+    }
+
+    fn start_loupe(&mut self) {
+        if self.loupe.is_active()
+            || self.compare.is_active()
+            || self.mosaic.is_active()
+            || self.transform.is_cropping
+            || self.heal.active
+        {
+            return;
+        }
+        let Some(renderer) = self.renderer.as_ref() else {
+            return;
+        };
+        let Some(image_size) = renderer.image_size() else {
+            return;
+        };
+        let win_size = renderer.window_size();
+        let insets = self.viewport_insets();
+        let min_visible = 32.0 * renderer.ui_scale_factor() as f32;
+        let anchor = crate::view::safe_viewport_rect((win_size.width, win_size.height), insets)
+            .map_or(self.cursor_pos, |vp| {
+                let (cx, cy) = self.cursor_pos;
+                let inside = cx >= f64::from(vp.x)
+                    && cx <= f64::from(vp.x.saturating_add(vp.width))
+                    && cy >= f64::from(vp.y)
+                    && cy <= f64::from(vp.y.saturating_add(vp.height));
+                if inside {
+                    (cx, cy)
+                } else {
+                    (
+                        f64::from(vp.x) + f64::from(vp.width) * 0.5,
+                        f64::from(vp.y) + f64::from(vp.height) * 0.5,
+                    )
+                }
+            });
+        let saved = crate::inspect::SavedViewTransform {
+            zoom: self.transform.zoom,
+            offset_x: self.transform.offset_x,
+            offset_y: self.transform.offset_y,
+        };
+        let Some(target) = crate::inspect::compute_loupe_transform(
+            saved,
+            (win_size.width, win_size.height),
+            image_size,
+            self.transform.rotation_steps.rem_euclid(2) != 0,
+            insets,
+            crate::view::FitLimit::for_view(self.is_fullscreen, self.cap_fit_at_actual_size),
+            anchor,
+            min_visible,
+        ) else {
+            return;
+        };
+        if self.loupe.begin(saved) {
+            self.transform.zoom = target.zoom;
+            self.transform.offset_x = target.offset_x;
+            self.transform.offset_y = target.offset_y;
+            self.request_redraw();
+        }
+    }
+
+    fn release_loupe(&mut self) {
+        if let Some(saved) = self.loupe.end() {
+            self.transform.zoom = saved.zoom;
+            self.transform.offset_x = saved.offset_x;
+            self.transform.offset_y = saved.offset_y;
+            self.constrain_pan();
+            self.request_redraw();
+        }
+    }
+
     fn open_resize_dialog(&mut self) {
         if self.block_action_while_busy(BlockedAction::ResizeImage) {
             return;
@@ -12755,6 +12879,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.right_click_start = None;
                 self.space_held = false;
                 self.space_dragged = false;
+                self.release_loupe();
                 self.transform.is_panning = false;
                 self.transform.crop_start = None;
                 self.compare.dragging_side = None;
@@ -13137,6 +13262,10 @@ impl ApplicationHandler<UserEvent> for App {
                     self.request_redraw();
                     return;
                 }
+                if loupe_release_must_unwind(&logical_key, state, self.loupe.is_active()) {
+                    self.release_loupe();
+                    return;
+                }
                 if is_space && !pressed {
                     if self.space_held {
                         self.space_held = false;
@@ -13273,8 +13402,31 @@ impl ApplicationHandler<UserEvent> for App {
                     self.toggle_fullscreen();
                     return;
                 }
+                if is_loupe_trigger_key(&logical_key, self.modifiers)
+                    && !self.compare.is_active()
+                    && !self.mosaic.is_active()
+                    && !self.transform.is_cropping
+                    && !self.heal.active
+                {
+                    self.start_loupe();
+                    return;
+                }
                 if self.compare.is_active() {
                     match logical_key {
+                        Key::Character(c)
+                            if c.eq_ignore_ascii_case("e")
+                                && single_key_shortcut_allowed(self.modifiers)
+                                && !self.modifiers.shift_key() =>
+                        {
+                            self.toggle_clipping_zebras();
+                        }
+                        Key::Character(c)
+                            if c.eq_ignore_ascii_case("p")
+                                && single_key_shortcut_allowed(self.modifiers)
+                                && !self.modifiers.shift_key() =>
+                        {
+                            self.toggle_focus_peaking();
+                        }
                         Key::Character(c)
                             if c.eq_ignore_ascii_case("c")
                                 && primary_modifier_pressed(self.modifiers)
@@ -13829,6 +13981,7 @@ impl ApplicationHandler<UserEvent> for App {
                     if let Some(cr) = crop_rect {
                         p.crop_rect = cr;
                     }
+                    p.inspect_params = self.inspect.shader_params();
 
                     Some(p)
                 } else {
@@ -13935,6 +14088,10 @@ impl ApplicationHandler<UserEvent> for App {
                     crop_guide,
                     view_guide,
                     guide_orientation,
+                    histogram: self.presented_histogram.clone(),
+                    clipping_zebras: self.inspect.clipping_zebras,
+                    focus_peaking: self.inspect.focus_peaking,
+                    loupe_active: self.loupe.is_active(),
                     resize,
                     image_viewport: logical_image_viewport,
                     heal_stroke_screen,
@@ -14153,6 +14310,12 @@ impl ApplicationHandler<UserEvent> for App {
                         }
                         crate::ui::UiAction::FlipGuideOrientation => {
                             self.flip_composition_guide();
+                        }
+                        crate::ui::UiAction::ToggleClippingZebras => {
+                            self.toggle_clipping_zebras();
+                        }
+                        crate::ui::UiAction::ToggleFocusPeaking => {
+                            self.toggle_focus_peaking();
                         }
                         action @ (crate::ui::UiAction::ClosePrint
                         | crate::ui::UiAction::PrintSetMultiPhoto(_)

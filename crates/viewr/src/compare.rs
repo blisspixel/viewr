@@ -553,6 +553,7 @@ pub(crate) fn pane_placement(
             offset: [0.0, 0.0],
             uv_matrix: [1.0, 0.0, 0.0, 1.0],
             crop_rect: [0.0, 0.0, 0.0, 0.0],
+            inspect_params: [0.0, 0.0, 0.0, 0.0],
         };
     }
     let pixel_scale = fit_scale * if camera.is_fit { 1.0 } else { camera.zoom };
@@ -572,6 +573,7 @@ pub(crate) fn pane_placement(
         ],
         uv_matrix: [1.0, 0.0, 0.0, 1.0],
         crop_rect: [0.0, 0.0, 0.0, 0.0],
+        inspect_params: [0.0, 0.0, 0.0, 0.0],
     }
 }
 

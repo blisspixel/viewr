@@ -182,6 +182,10 @@ pub(crate) enum UiAction {
     SetViewGuide(crate::guides::CompositionGuide),
     /// Flip / rotate asymmetric composition guide orientation clockwise.
     FlipGuideOrientation,
+    /// Toggle highlight and shadow clipping zebras overlay.
+    ToggleClippingZebras,
+    /// Toggle GPU focus peaking overlay.
+    ToggleFocusPeaking,
     /// Open actual-size Print preview modal.
     ShowPrint,
     /// Close Print preview modal without submitting a job.
@@ -515,6 +519,14 @@ pub(crate) struct UiFrameOwned {
     pub view_guide: crate::guides::CompositionGuide,
     /// Orientation flip state for asymmetric composition overlays.
     pub guide_orientation: crate::guides::GuideOrientation,
+    /// Bounded RGB and luminance histogram of the presented image.
+    pub histogram: Option<std::sync::Arc<crate::inspect::ImageHistogram>>,
+    /// Highlight/shadow clipping zebra overlay active.
+    pub clipping_zebras: bool,
+    /// GPU Sobel focus peaking overlay active.
+    pub focus_peaking: bool,
+    /// Temporary Hold-to-Inspect 100% loupe active.
+    pub loupe_active: bool,
     /// Displayed image bounding rectangle in logical UI coordinates `[x0, y0, x1, y1]`.
     pub image_screen_rect: Option<[f32; 4]>,
     /// A clipboard copy of the on-screen image is running.
@@ -1263,6 +1275,15 @@ fn render_background(
     if frame.dock.heal_active {
         render_heal_panel(ui, actions, frame, chrome);
         render_heal_overlay(ui, frame);
+    }
+
+    if frame.loupe_active
+        && frame.mosaic.is_none()
+        && frame.compare.is_none()
+        && !frame.is_cropping
+        && !frame.dock.heal_active
+    {
+        render_loupe_pill(ui, frame);
     }
 
     if should_render_canvas_toast(frame)
@@ -3713,6 +3734,7 @@ fn view_menu(
                 ui.menu_button(frame.text(tr!("Composition Guide")), |ui| {
                     composition_guide_menu(ui, actions, frame);
                 });
+                view_inspection_menu_items(ui, actions, frame);
             });
             ui.separator();
             view_overview_menu_items(ui, actions, frame, chrome);
@@ -3773,6 +3795,61 @@ fn view_menu(
         },
     )
     .response
+}
+
+fn inspect_toggle_button(
+    ui: &mut egui::Ui,
+    actions: &mut Vec<UiAction>,
+    label: &str,
+    shortcut: &str,
+    tooltip: &str,
+    selected: bool,
+    action: UiAction,
+) {
+    let response = ui
+        .add(
+            egui::Button::new(label)
+                .shortcut_text(shortcut)
+                .selected(selected),
+        )
+        .on_hover_text(tooltip);
+    response.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), selected, label));
+    response.ctx.accesskit_node_builder(response.id, |node| {
+        node.set_keyboard_shortcut(shortcut);
+    });
+    if response.clicked() {
+        actions.push(action);
+        ui.close();
+    }
+}
+
+fn view_inspection_menu_items(
+    ui: &mut egui::Ui,
+    actions: &mut Vec<UiAction>,
+    frame: &UiFrameOwned,
+) {
+    inspect_toggle_button(
+        ui,
+        actions,
+        frame.text(tr!("Exposure Clipping")),
+        "E",
+        frame.text(tr!(
+            "Highlight and shadow clipping zebras (E). Red stripes mark clipped highlights (254-255); blue stripes mark clipped shadows (0-1)."
+        )),
+        frame.clipping_zebras,
+        UiAction::ToggleClippingZebras,
+    );
+    inspect_toggle_button(
+        ui,
+        actions,
+        frame.text(tr!("Focus Peaking")),
+        "P",
+        frame.text(tr!(
+            "Highlight sharp in-focus edges using a GPU edge detector (P)"
+        )),
+        frame.focus_peaking,
+        UiAction::ToggleFocusPeaking,
+    );
 }
 
 fn composition_guide_menu(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, frame: &UiFrameOwned) {
@@ -6922,6 +6999,7 @@ fn render_image_info_panel(
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     render_file_info(ui, actions, frame);
+                    render_histogram_section(ui, frame);
                     render_capture_info(ui, frame);
                     render_source_privacy(ui, frame);
                     render_export_privacy(ui, actions, frame);
@@ -7242,6 +7320,109 @@ fn format_and_size(
         (None, Some(bytes)) => Some(crate::image_info::format_file_size(bytes, language)),
         (None, None) => None,
     }
+}
+
+fn render_histogram_section(ui: &mut egui::Ui, frame: &UiFrameOwned) {
+    let Some(histogram) = frame.histogram.as_deref() else {
+        return;
+    };
+    let colors = chrome_colors(ui);
+    ui.add_space(8.0);
+    ui.separator();
+    ui.label(
+        RichText::new(frame.text(tr!("Histogram")))
+            .color(colors.muted)
+            .small()
+            .strong(),
+    );
+    ui.add_space(4.0);
+
+    let plot_width = ui.available_width().max(120.0);
+    let (plot_rect, _response) =
+        ui.allocate_exact_size(Vec2::new(plot_width, 84.0), Sense::hover());
+    if ui.is_rect_visible(plot_rect) {
+        let painter = ui.painter();
+        painter.rect(
+            plot_rect,
+            CornerRadius::same(4),
+            with_alpha(colors.raised, 232),
+            Stroke::new(1.0, colors.border),
+            egui::StrokeKind::Inside,
+        );
+        let inner = plot_rect.shrink(3.0);
+        if inner.width() > 4.0 && inner.height() > 4.0 {
+            for fraction in [0.25_f32, 0.5, 0.75] {
+                let x = inner.left() + inner.width() * fraction;
+                painter.line_segment(
+                    [Pos2::new(x, inner.top()), Pos2::new(x, inner.bottom())],
+                    Stroke::new(1.0, with_alpha(colors.border, 110)),
+                );
+            }
+            let bar_width = (inner.width() / 256.0).max(1.0);
+            for (channel, fill) in [
+                (
+                    crate::inspect::HistogramChannel::Red,
+                    Color32::from_rgba_unmultiplied(235, 76, 76, 92),
+                ),
+                (
+                    crate::inspect::HistogramChannel::Green,
+                    Color32::from_rgba_unmultiplied(76, 210, 96, 84),
+                ),
+                (
+                    crate::inspect::HistogramChannel::Blue,
+                    Color32::from_rgba_unmultiplied(78, 148, 248, 92),
+                ),
+            ] {
+                let bins = histogram.normalized_bins(channel);
+                for (index, &height) in bins.iter().enumerate() {
+                    if height <= 0.002 {
+                        continue;
+                    }
+                    let x = inner.left() + (index as f32 / 255.0) * inner.width();
+                    let y = inner.bottom() - height * inner.height();
+                    painter.line_segment(
+                        [Pos2::new(x, inner.bottom()), Pos2::new(x, y)],
+                        Stroke::new(bar_width, fill),
+                    );
+                }
+            }
+            let luma = histogram.normalized_bins(crate::inspect::HistogramChannel::Luma);
+            let luma_points: Vec<Pos2> = luma
+                .iter()
+                .enumerate()
+                .map(|(index, &height)| {
+                    Pos2::new(
+                        inner.left() + (index as f32 / 255.0) * inner.width(),
+                        inner.bottom() - height * inner.height(),
+                    )
+                })
+                .collect();
+            painter.add(egui::Shape::line(
+                luma_points,
+                Stroke::new(1.25, with_alpha(colors.text, 210)),
+            ));
+        }
+    }
+
+    ui.add_space(4.0);
+    let shadows = frame
+        .language
+        .format_decimal(histogram.shadow_clipped_percent(), 1);
+    let highlights = frame
+        .language
+        .format_decimal(histogram.highlight_clipped_percent(), 1);
+    let summary = frame.language.fill(
+        tr!("Shadows {shadows}% · Highlights {highlights}%"),
+        &[
+            ("shadows", shadows.as_str()),
+            ("highlights", highlights.as_str()),
+        ],
+    );
+    ui.label(
+        RichText::new(summary.as_str())
+            .size(11.5)
+            .color(colors.muted),
+    );
 }
 
 fn render_capture_info(ui: &mut egui::Ui, frame: &UiFrameOwned) {
@@ -8305,6 +8486,42 @@ fn filmstrip_accessibility_label(language: Language, item: &FilmstripItem) -> St
         .into_string()
 }
 
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn render_loupe_pill(ui: &mut egui::Ui, frame: &UiFrameOwned) {
+    let colors = chrome_colors(ui);
+    let image_viewport = image_viewport_rect(ui.ctx(), frame);
+    let percent = (frame.pixel_scale * 100.0).round().max(1.0) as u32;
+    let percent_text = percent.to_string();
+    let label = frame
+        .language
+        .fill(tr!("Loupe {percent}%"), &[("percent", &percent_text)]);
+    Area::new(egui::Id::unique("loupe_pill"))
+        .fixed_pos(Pos2::new(
+            image_viewport.center().x,
+            image_viewport.top() + 12.0,
+        ))
+        .pivot(Align2::CENTER_TOP)
+        .constrain_to(image_viewport)
+        .interactable(false)
+        .fade_in(false)
+        .order(egui::Order::Tooltip)
+        .show(ui.ctx(), |ui| {
+            Frame::new()
+                .fill(with_alpha(colors.panel, 232))
+                .corner_radius(CornerRadius::same(6))
+                .stroke(Stroke::new(1.0, colors.accent))
+                .inner_margin(egui::Margin::symmetric(12, 6))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(label.as_str())
+                            .size(12.5)
+                            .strong()
+                            .color(colors.text),
+                    );
+                });
+        });
+}
+
 fn render_toast(ui: &mut egui::Ui, toast: &ToastView, frame: &UiFrameOwned) {
     let colors = chrome_colors(ui);
     let image_viewport = image_viewport_rect(ui.ctx(), frame);
@@ -9307,6 +9524,10 @@ mod tests {
             crop_guide: crate::guides::CompositionGuide::RuleOfThirds,
             view_guide: crate::guides::CompositionGuide::Off,
             guide_orientation: crate::guides::GuideOrientation::default(),
+            histogram: None,
+            clipping_zebras: false,
+            focus_peaking: false,
+            loupe_active: false,
             image_screen_rect: None,
             copy_busy: false,
             save_overwrite_pending: false,
@@ -17121,5 +17342,99 @@ mod tests {
                 "unexpected shortcut on {label}"
             );
         }
+    }
+
+    #[test]
+    fn image_information_displays_histogram_before_decode_proof() {
+        let mut frame = accessibility_test_frame();
+        let rgba = [
+            0, 0, 0, 255, //
+            255, 255, 255, 255, //
+            128, 128, 128, 255, //
+            64, 192, 128, 255, //
+        ];
+        frame.histogram =
+            crate::inspect::ImageHistogram::from_rgba8(2, 2, &rgba).map(std::sync::Arc::new);
+        frame.decode_proof = Some(crate::decode::DecodeProof {
+            duration: std::time::Duration::from_micros(4_200),
+            route: crate::decode::DecodeRoute::SandboxedWorker,
+        });
+        let placed = placed_texts(&frame);
+        let hist_row = placed
+            .iter()
+            .find(|row| !row.text_run && row.text == "Histogram")
+            .unwrap_or_else(|| panic!("missing Histogram heading: {placed:?}"));
+        let summary_row = placed
+            .iter()
+            .find(|row| !row.text_run && row.text == "Shadows 25.0% · Highlights 25.0%")
+            .unwrap_or_else(|| panic!("missing clipping summary: {placed:?}"));
+        let proof_row = placed
+            .iter()
+            .find(|row| {
+                !row.text_run
+                    && row.text == "Decoded locally in 4.2 ms, in the sandboxed worker. No network."
+            })
+            .expect("missing decode proof");
+        assert!(summary_row.y0 > hist_row.y0);
+        assert!(proof_row.y0 > summary_row.y0);
+    }
+
+    #[test]
+    fn view_menu_exposes_clipping_and_focus_peaking_toggles() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut frame = accessibility_test_frame();
+        frame.clipping_zebras = true;
+        frame.focus_peaking = false;
+        let mut actions = Vec::new();
+        let output = run_frame(&ctx, accessibility_input(), |ui| {
+            super::view_inspection_menu_items(ui, &mut actions, &frame);
+        });
+        assert!(actions.is_empty());
+        let nodes = output
+            .platform_output
+            .accesskit_update
+            .expect("AccessKit update expected")
+            .nodes;
+        let clipping = nodes
+            .iter()
+            .map(|(_, node)| node)
+            .find(|node| node.label() == Some("Exposure Clipping"))
+            .expect("Exposure Clipping node");
+        assert_eq!(clipping.keyboard_shortcut(), Some("E"));
+        assert_eq!(clipping.toggled(), Some(egui::accesskit::Toggled::True));
+        let peaking = nodes
+            .iter()
+            .map(|(_, node)| node)
+            .find(|node| node.label() == Some("Focus Peaking"))
+            .expect("Focus Peaking node");
+        assert_eq!(peaking.keyboard_shortcut(), Some("P"));
+        assert_eq!(peaking.toggled(), Some(egui::accesskit::Toggled::False));
+
+        // Exercise loupe pill render when loupe_active is set.
+        frame.loupe_active = true;
+        let loupe_ctx = egui::Context::default();
+        loupe_ctx.enable_accesskit();
+        let loupe_output = run_frame(&loupe_ctx, accessibility_input(), |ui| {
+            let _ = render(ui, &frame);
+        });
+        let texts: Vec<_> = loupe_output
+            .platform_output
+            .accesskit_update
+            .expect("AccessKit update")
+            .nodes
+            .into_iter()
+            .flat_map(|(_, node)| {
+                [
+                    node.label().map(str::to_owned),
+                    node.value().map(str::to_owned),
+                ]
+            })
+            .flatten()
+            .collect();
+        assert!(
+            texts.iter().any(|text| text == "Loupe 100%"),
+            "missing Loupe 100% pill: {texts:?}"
+        );
     }
 }

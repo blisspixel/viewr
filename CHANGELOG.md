@@ -5,6 +5,11 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+- Add optical culling inspection overlays and loupe (#402):
+  - RGB and Rec. 709 luminance histogram with clipped shadow/highlight percentages in the Image Information panel (`I`), subsampled cleanly with zero extra decoded buffers.
+  - Zero-cost GPU clipping zebras (`E` or View > Exposure Clipping) marking 254-255 highlights in red and 0-1 shadows in blue across single-image view and Two-Up Compare with zero idle redraws.
+  - GPU 3x3 Sobel focus peaking (`P` or View > Focus Peaking) highlighting sharpest in-focus edges in green.
+  - Hold-to-inspect 100% loupe (`Z`, or 200% when already at 100%) anchored under the pointer with automatic unwind on release or window focus loss (`Ctrl/Cmd+Z` stays Undo Edit).
 - Extend pure-Rust embedded baseline JPEG preview extraction in `viewr-decode` and `viewr-protocol` from DNG and Sony ARW to Canon CR2/CR3, Nikon NEF, Fujifilm RAF, Olympus ORF, and Panasonic RW2 (#404, Part of #185), preserving container EXIF orientation fallback without double rotation, sensor-data isolation, and `protocol_frames` fuzz coverage.
 
 ## 0.8.6 - 2026-12-21

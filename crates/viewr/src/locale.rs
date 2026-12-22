@@ -5581,6 +5581,90 @@ const MESSAGES: &[Message] = &[
         french: "Résolution source faible pour cette taille d’impression (moins de 150 PPP) ; les détails peuvent paraître doux.",
         german: "Geringe Quellauflösung für diese Druckgröße (unter 150 PPI); Details können weich wirken.",
     },
+    Message {
+        english: "Exposure Clipping",
+        spanish: "Recorte de exposición",
+        french: "Écrêtage d’exposition",
+        german: "Belichtungsbeschnitt",
+    },
+    Message {
+        english: "Highlight and shadow clipping zebras (E). Red stripes mark clipped highlights (254-255); blue stripes mark clipped shadows (0-1).",
+        spanish: "Cebras de recorte en luces y sombras (E). Las rayas rojas marcan luces recortadas (254-255) y las azules sombras recortadas (0-1).",
+        french: "Zébrures d’écrêtage hautes lumières et ombres (E). Rayures rouges pour les hautes lumières écrêtées (254-255) et bleues pour les ombres (0-1).",
+        german: "Zebramuster für Spitzlicht- und Schattenbeschnitt (E). Rote Streifen zeigen beschnittene Lichter (254-255), blaue Streifen beschnittene Tiefen (0-1).",
+    },
+    Message {
+        english: "Focus Peaking",
+        spanish: "Asistente de enfoque",
+        french: "Assistance de mise au point",
+        german: "Fokus-Peaking",
+    },
+    Message {
+        english: "Highlight sharp in-focus edges using a GPU edge detector (P)",
+        spanish: "Resalta los bordes enfocados más nítidos con un detector de bordes en GPU (P)",
+        french: "Met en évidence les contours nets grâce à un détecteur de contours GPU (P)",
+        german: "Hebt scharf fokussierte Kanten über einen GPU-Kantendetektor hervor (P)",
+    },
+    Message {
+        english: "Histogram",
+        spanish: "Histograma",
+        french: "Histogramme",
+        german: "Histogramm",
+    },
+    Message {
+        english: "Shadows {shadows}% · Highlights {highlights}%",
+        spanish: "Sombras {shadows}% · Luces {highlights}%",
+        french: "Ombres {shadows}% · Hautes lumières {highlights}%",
+        german: "Tiefen {shadows}% · Lichter {highlights}%",
+    },
+    Message {
+        english: "Loupe {percent}%",
+        spanish: "Lupa {percent}%",
+        french: "Loupe {percent}%",
+        german: "Lupe {percent}%",
+    },
+    Message {
+        english: "Exposure clipping overlay on",
+        spanish: "Superposición de recorte de exposición activada",
+        french: "Superposition d’écrêtage d’exposition activée",
+        german: "Belichtungsbeschnitt-Überlagerung ein",
+    },
+    Message {
+        english: "Exposure clipping overlay off",
+        spanish: "Superposición de recorte de exposición desactivada",
+        french: "Superposition d’écrêtage d’exposition désactivée",
+        german: "Belichtungsbeschnitt-Überlagerung aus",
+    },
+    Message {
+        english: "Focus peaking on",
+        spanish: "Asistente de enfoque activado",
+        french: "Assistance de mise au point activée",
+        german: "Fokus-Peaking ein",
+    },
+    Message {
+        english: "Focus peaking off",
+        spanish: "Asistente de enfoque desactivado",
+        french: "Assistance de mise au point désactivée",
+        german: "Fokus-Peaking aus",
+    },
+    Message {
+        english: "Toggle exposure clipping overlay",
+        spanish: "Alternar superposición de recorte",
+        french: "Afficher l’écrêtage d’exposition",
+        german: "Belichtungsbeschnitt umschalten",
+    },
+    Message {
+        english: "Toggle focus peaking",
+        spanish: "Alternar asistente de enfoque",
+        french: "Afficher l’aide à la mise au point",
+        german: "Fokus-Peaking umschalten",
+    },
+    Message {
+        english: "Hold for 100% loupe",
+        spanish: "Mantener para lupa al 100%",
+        french: "Maintenir pour loupe à 100%",
+        german: "Für 100%-Lupe gedrückt halten",
+    },
 ];
 
 #[cfg(test)]

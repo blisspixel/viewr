@@ -165,7 +165,7 @@ Four version states must not be conflated:
    currently v0.8.6.
 2. **Workspace version:** the semantic version compiled into `viewr`, used in
    archive names, and recorded in `Cargo.toml` and `Cargo.lock`. It is currently
-   `0.8.7`, the RAW previews, optical culling, straighten, clipboard paste, lossless JPEG strip, and burst culling candidate.
+   `0.8.7`, verified candidate and tag-ready.
    The previous workspace version was `0.8.6`, the published Print preview, composition guides, resize, and Save As update.
 3. **Candidate identity:** the full commit SHA plus one non-publishing
    `Release artifacts` workflow run. A candidate is not a public release, even
@@ -373,8 +373,8 @@ The v0.8.7 update adds CR2/CR3/NEF/RAF/ORF/RW2 embedded JPEG previews (#404),
 optical culling inspection tools (#402), Horizon Straighten, clipboard image
 paste, and lossless JPEG metadata-strip export (#405), and velocity-aware burst
 culling speedups and hardening (#403). [Release notes](releases/v0.8.7.md)
-describe the changes and open verification receipts. Keep v0.8.6 public
-instructions until the v0.8.7 candidate passes verification.
+describe the changes and open verification receipts. Public links advance to the
+immutable v0.8.7 targets in the tag-ready change.
 
 ## Pre-1.0 release procedure
 
@@ -1631,6 +1631,33 @@ decode self-test (`0.39 ms`). Physical printer output, macOS and Linux
 desktop print/PDF receipts, sandbox print confinement, representative-hardware
 rows, screen readers, and original M1 remain open. Git tag annotations and
 artifact attestations do not provide Authenticode or Apple notarization.
+
+### v0.8.7 candidate
+
+[Main CI](https://github.com/blisspixel/viewr/actions/runs/50967130078),
+[fuzz](https://github.com/blisspixel/viewr/actions/runs/50967130123) and
+[CodeQL](https://github.com/blisspixel/viewr/actions/runs/50967130139)
+passed on `4de6d3180b9350f54e2c330fa7fd4dcba2c68872`.
+The non-publishing [candidate run 50967141310](https://github.com/blisspixel/viewr/actions/runs/50967141310)
+built four archives and a synthetic fixture set. Local verification checked
+all four sidecars, internal manifests, controls guides, release notes and
+the complete 44-file fixture set (`fixture-sha256.txt`). These digests
+identify the candidate archives and the fixture checksum manifest. The tag
+build includes final public docs.
+
+| Candidate | SHA-256 |
+| --- | --- |
+| aarch64-apple-darwin | `cace73f920ef66047ce7b3b719f09fae43e54069ef7b2e58d9b5d4c3821eebd9` |
+| x86_64-apple-darwin | `9a8706f055bbab452e3a241c632d48e89592f53496fcd469557d5c6871a7dd6c` |
+| x86_64-pc-windows-msvc | `6cde8516fb3a9ca451083a1a7b944d3b2c41b82baa39fe52ab3a2e887a42f3a9` |
+| x86_64-unknown-linux-gnu | `3306d29aa7e88dc276c51a2a36d2e00f4605651bb8146b865fad50e1ca6df629` |
+| fixtures | `da30ff646d030092c4f1e31ce28933ee1a25925e330b51ffd4fb1d9ddb83e2a6` |
+
+The extracted Windows candidate viewer reported `viewr 0.8.7` and passed
+`viewr doctor`, including `worker IPC: bounded in-memory probe passed` and the
+in-memory `64x48` PNG decode self-test (`0.36 ms`). Physical printer output,
+macOS and Linux desktop print/PDF receipts, sandbox print confinement checks,
+representative-hardware rows, screen readers, and original M1 remain open.
 
 ## Current limits
 

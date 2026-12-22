@@ -5,6 +5,8 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+## 0.8.7 - 2026-12-21
+
 - Improve burst culling speed, cache priority, and hardening (#403):
   - Expand unidirectional directional prefetch momentum (`NavigationVelocity`) from `+3` ahead / `-1` behind to `+4` ahead / `-1` behind during continuous stepping within the exact 5-entry / 256 MiB cache ceiling, and retain outgoing `-1` images using ranked insertion so `-1` never evicts `+1` under byte pressure.
   - Use 64 KiB buffered decode readers, zero-copy `RGBA8` / fallible chunked `RGB8` and `Luma8` conversion in `SourceImage`, block-16 `rgba_has_transparency` folding, and lazy histogram calculation deferred until Image Information (`I`) is open.

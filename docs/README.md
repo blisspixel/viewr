@@ -40,7 +40,7 @@ Start with the document that matches the task.
   ordered next steps, completed phases, and explicit non-goals.
 - [v0.8.7 release notes](releases/v0.8.7.md) cover the expanded camera RAW
   previews, optical culling inspection tools, Horizon Straighten, clipboard
-  image paste, lossless JPEG metadata stripping, and burst culling patch prepared for tagging.
+  image paste, lossless JPEG metadata stripping, and burst culling patch now available in the published archives.
 - [v0.8.6 release notes](releases/v0.8.6.md) cover the actual-size Print preview,
   Composition Guides, linear-light Resize, and Save As format pill patch now available in the published archives.
 - [v0.8.5 release notes](releases/v0.8.5.md) cover the macOS worker, decoder and Compare patch now available in the published archives.

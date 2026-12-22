@@ -156,16 +156,19 @@ workflow results, and release assets remain the source of truth:
 - [x] Publish and verify annotated tag `v0.8.6` and all 12 assets. The
   [release](https://github.com/blisspixel/viewr/releases/tag/v0.8.6) retains
   the same platform signing, print, and acceptance limits.
+- [x] Publish and verify annotated tag `v0.8.7` and all 12 assets. The
+  [release](https://github.com/blisspixel/viewr/releases/tag/v0.8.7) retains
+  the same platform signing, print, and acceptance limits.
 
 ## Version state policy
 
 Four version states must not be conflated:
 
 1. **Public version:** the newest immutable published tag and its assets. It is
-   currently v0.8.6.
+   currently v0.8.7.
 2. **Workspace version:** the semantic version compiled into `viewr`, used in
    archive names, and recorded in `Cargo.toml` and `Cargo.lock`. It is currently
-   `0.8.7`, verified candidate and tag-ready.
+   `0.8.7`, the published RAW previews, optical culling, straighten, clipboard paste, lossless JPEG strip, and burst culling update.
    The previous workspace version was `0.8.6`, the published Print preview, composition guides, resize, and Save As update.
 3. **Candidate identity:** the full commit SHA plus one non-publishing
    `Release artifacts` workflow run. A candidate is not a public release, even
@@ -463,16 +466,16 @@ set in a new tag.
 Manual fallback after publication:
 
 ```text
-gh release view v0.8.6 --repo blisspixel/viewr
-gh release verify v0.8.6 --repo blisspixel/viewr
-gh release download v0.8.6 --repo blisspixel/viewr \
-  --pattern 'viewr-0.8.6-x86_64-pc-windows-msvc.zip'
-gh release verify-asset v0.8.6 viewr-0.8.6-x86_64-pc-windows-msvc.zip \
+gh release view v0.8.7 --repo blisspixel/viewr
+gh release verify v0.8.7 --repo blisspixel/viewr
+gh release download v0.8.7 --repo blisspixel/viewr \
+  --pattern 'viewr-0.8.7-x86_64-pc-windows-msvc.zip'
+gh release verify-asset v0.8.7 viewr-0.8.7-x86_64-pc-windows-msvc.zip \
   --repo blisspixel/viewr
-gh attestation verify viewr-0.8.6-x86_64-pc-windows-msvc.zip \
+gh attestation verify viewr-0.8.7-x86_64-pc-windows-msvc.zip \
   --repo blisspixel/viewr \
   --signer-workflow blisspixel/viewr/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.8.6 --deny-self-hosted-runners
+  --source-ref refs/tags/v0.8.7 --deny-self-hosted-runners
 ```
 
 `gh release verify` and `gh attestation` need GitHub CLI 2.49 or newer. Older
@@ -1659,11 +1662,37 @@ in-memory `64x48` PNG decode self-test (`0.36 ms`). Physical printer output,
 macOS and Linux desktop print/PDF receipts, sandbox print confinement checks,
 representative-hardware rows, screen readers, and original M1 remain open.
 
+### v0.8.7 publication
+
+[Main CI](https://github.com/blisspixel/viewr/actions/runs/50973870011),
+[fuzz](https://github.com/blisspixel/viewr/actions/runs/50973949233) and
+[CodeQL](https://github.com/blisspixel/viewr/actions/runs/50973868904)
+passed on `da0bf456c942ade74caf343c7f77522034fae0f3`. The annotated Git tag
+`v0.8.7` points to that commit. [Tag release run 50975954730](https://github.com/blisspixel/viewr/actions/runs/50975954730)
+rebuilt, published, and verified the [immutable release](https://github.com/blisspixel/viewr/releases/tag/v0.8.7).
+Local verification also checked all 12 public assets, SHA-256 sidecars,
+archive manifests, and attestations against the tag and release workflow,
+excluding self-hosted runners.
+
+| Published archive | SHA-256 |
+| --- | --- |
+| aarch64-apple-darwin | `38dd0dc2cf4132d10577bf3a38ce19903e97d9d3eb5b75bdc6205b5092ff9280` |
+| x86_64-apple-darwin | `c6e7d3f26aa95cda287b28a53a0c52ba113badd61104a21cb73f37a588c4757a` |
+| x86_64-pc-windows-msvc | `d8d4d099ec8bcbe01a7a8c5b4032877a1063b39d1b016c1d9f5bf021dd5d7084` |
+| x86_64-unknown-linux-gnu | `69fc1eb61bdf195913bdc49165033e0b90ecc1d625773e2ab264e8fa3a6d37f5` |
+
+The published Windows binary reported `viewr 0.8.7` and passed `viewr doctor`,
+including `worker IPC: bounded in-memory probe passed` and the `64x48` PNG
+decode self-test (`0.48 ms`). Physical printer output, macOS and Linux
+desktop print/PDF receipts, sandbox print confinement, representative-hardware
+rows, screen readers, and original M1 remain open. Git tag annotations and
+artifact attestations do not provide Authenticode or Apple notarization.
+
 ## Current limits
 
-- v0.8.6 is public, immutable, checksummed, and attested, and v0.8.5, v0.8.4, v0.8.3, v0.8.2, v0.8.1, v0.8.0, v0.7.11, v0.7.10, v0.7.9, v0.7.8, v0.7.7, v0.7.6, v0.7.5, v0.7.4, v0.7.3, v0.7.2, v0.7.1, v0.7.0, v0.6.5, v0.6.4, v0.6.3, v0.6.2, v0.6.1, v0.6.0, v0.5.0, v0.4.0, v0.3.0, v0.2.0, v0.1.5, v0.1.4,
+- v0.8.7 is public, immutable, checksummed, and attested, and v0.8.6, v0.8.5, v0.8.4, v0.8.3, v0.8.2, v0.8.1, v0.8.0, v0.7.11, v0.7.10, v0.7.9, v0.7.8, v0.7.7, v0.7.6, v0.7.5, v0.7.4, v0.7.3, v0.7.2, v0.7.1, v0.7.0, v0.6.5, v0.6.4, v0.6.3, v0.6.2, v0.6.1, v0.6.0, v0.5.0, v0.4.0, v0.3.0, v0.2.0, v0.1.5, v0.1.4,
   v0.1.3, v0.1.2, v0.1.1, and v0.1.0 remain published, the first preview with a
-  known-issues note. v0.8.6, v0.8.5, v0.8.4, v0.8.3, v0.8.2, v0.8.1, v0.8.0, v0.7.11, v0.7.10, v0.7.9, v0.7.8, v0.7.7, v0.7.6, v0.7.5, v0.7.4, v0.7.3, v0.7.2, v0.7.1, v0.7.0, and v0.6.5 through v0.6.0 carry no representative-hardware
+  known-issues note. v0.8.7, v0.8.6, v0.8.5, v0.8.4, v0.8.3, v0.8.2, v0.8.1, v0.8.0, v0.7.11, v0.7.10, v0.7.9, v0.7.8, v0.7.7, v0.7.6, v0.7.5, v0.7.4, v0.7.3, v0.7.2, v0.7.1, v0.7.0, and v0.6.5 through v0.6.0 carry no representative-hardware
   acceptance evidence, which their release notes state. Their executable archives
   are not Authenticode-signed or Apple-notarized, so each release remains an
   explicitly unsigned pre-1.0 preview.

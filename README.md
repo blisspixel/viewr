@@ -142,8 +142,7 @@ sockets and network activity on Linux, macOS, and Windows are in
 
 ## Project status
 
-v0.8.7 is the tag-ready preview. Its installer links become available when
-publication finishes. It extends embedded baseline JPEG previews to CR2, CR3,
+v0.8.7 is the current preview. It extends embedded baseline JPEG previews to CR2, CR3,
 NEF, RAF, ORF, and RW2 alongside DNG and ARW (#404), adds Image Information
 histogram and GPU clipping zebras, focus peaking, and 100%/200% Hold-to-Inspect
 loupe (#402), adds Horizon Straighten inside Crop, OS clipboard image paste, and

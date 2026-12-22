@@ -1446,7 +1446,11 @@ fn save_to_destination(
     if opts.allow_lossless_jpeg_strip
         && !opts.retain_exif
         && format == ImageFormat::Jpeg
-        && image.color_profile == crate::decode::ColorProfileStatus::AssumedSrgb
+        && matches!(
+            image.color_profile,
+            crate::decode::ColorProfileStatus::AssumedSrgb
+                | crate::decode::ColorProfileStatus::TaggedSrgb
+        )
         && let Some(source) = metadata_source
         && let Some(raw_bytes) = source.read_bounded_jpeg_bytes()
         && let crate::jpeg_strip::LosslessStripOutcome::Stripped { bytes, .. } =
@@ -2350,6 +2354,48 @@ mod tests {
         )
         .unwrap();
         assert_eq!(png_disp, MetadataDisposition::Stripped);
+
+        // Tagged sRGB without embedded ICC still strips losslessly.
+        let tagged_dest = ws.path().join("tagged_stripped.jpg");
+        let mut tagged_image = solid_rgba(8, 6);
+        tagged_image.color_profile = crate::decode::ColorProfileStatus::TaggedSrgb;
+        let tagged_disp = save_with_options(
+            &tagged_image,
+            &tagged_dest,
+            Some(&source),
+            SaveOptions::strip_lossless(),
+        )
+        .unwrap();
+        assert_eq!(tagged_disp, MetadataDisposition::LosslessStripped);
+        assert!(!file_has_description(&tagged_dest, "strip-this-exif"));
+
+        // Source carrying ICC_PROFILE\0 falls back to pixel re-encode cleanly.
+        let icc_source = ws.path().join("with_icc.jpg");
+        let icc_dest = ws.path().join("with_icc_stripped.jpg");
+        let raw_src = std::fs::read(&source).unwrap();
+        let mut with_icc = Vec::with_capacity(raw_src.len() + 32);
+        with_icc.extend_from_slice(&raw_src[..2]);
+        let icc_payload = b"ICC_PROFILE\0\x01\x01DUMMYICC";
+        let seg_len = u16::try_from(icc_payload.len() + 2).unwrap();
+        with_icc.extend_from_slice(&[0xFF, 0xE2]);
+        with_icc.extend_from_slice(&seg_len.to_be_bytes());
+        with_icc.extend_from_slice(icc_payload);
+        with_icc.extend_from_slice(&raw_src[2..]);
+        std::fs::write(&icc_source, &with_icc).unwrap();
+        let icc_disp = save_with_options(
+            &tagged_image,
+            &icc_dest,
+            Some(&icc_source),
+            SaveOptions::strip_lossless(),
+        )
+        .unwrap();
+        assert_eq!(icc_disp, MetadataDisposition::Stripped);
+        assert!(
+            !std::fs::read(&icc_dest)
+                .unwrap()
+                .windows(11)
+                .any(|w| w == b"ICC_PROFILE")
+        );
     }
 
     #[test]

@@ -52,7 +52,10 @@ pub fn try_strip_jpeg_metadata(source: &[u8]) -> LosslessStripOutcome {
         return LosslessStripOutcome::Ineligible(LosslessStripSkipReason::NotJpeg);
     }
 
-    let mut out = Vec::with_capacity(source.len());
+    let mut out = Vec::new();
+    if out.try_reserve_exact(source.len()).is_err() {
+        return LosslessStripOutcome::Ineligible(LosslessStripSkipReason::TooLarge);
+    }
     out.extend_from_slice(&[0xFF, 0xD8]);
 
     let mut pos = 2_usize;
@@ -138,8 +141,8 @@ fn classify_segment(
 ) -> Result<SegmentDisposition, LosslessStripSkipReason> {
     match marker {
         0xE0 => {
-            // Keep clean JFIF only when zero embedded thumbnail is present.
-            if payload.len() >= 14
+            // Keep clean JFIF only when zero embedded thumbnail or trailing data is present.
+            if payload.len() == 14
                 && payload.starts_with(b"JFIF\0")
                 && payload[12] == 0
                 && payload[13] == 0
@@ -165,7 +168,7 @@ fn classify_segment(
         }
         0xEE => {
             // Preserve the standard Adobe color-transform header when present.
-            if payload.len() == 12 && payload.starts_with(b"Adobe\0") {
+            if payload.len() == 12 && payload.starts_with(b"Adobe") {
                 Ok(SegmentDisposition::Keep)
             } else {
                 Ok(SegmentDisposition::Strip)
@@ -241,7 +244,7 @@ fn scan_entropy_until_marker(
             return Err(LosslessStripSkipReason::MalformedStructure);
         }
         let code = source[marker_pos];
-        if marker_pos == pos + 1 && (code == 0x00 || (0xD0..=0xD7).contains(&code)) {
+        if (marker_pos == pos + 1 && code == 0x00) || (0xD0..=0xD7).contains(&code) {
             pos = marker_pos + 1;
             continue;
         }
@@ -475,6 +478,37 @@ mod tests {
             }
             other @ LosslessStripOutcome::Ineligible(_) => {
                 panic!("expected progressive stripped output, got {other:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn strips_trailing_jfif_bytes_and_preserves_padded_restart_markers() {
+        let mut jpeg = vec![0xFF, 0xD8];
+        // JFIF APP0 claiming 0x0 thumbnail but smuggling hidden trailing payload > 14 bytes.
+        jpeg.extend_from_slice(&make_segment(
+            0xE0,
+            b"JFIF\0\x01\x01\x00\x00\x01\x00\x01\x00\x00HIDDEN_JFIF_TAIL",
+        ));
+        // Adobe APP14 without NUL trailer byte ('Adobe' + 7-byte transform block = 12 bytes) -> kept.
+        jpeg.extend_from_slice(&make_segment(0xEE, b"Adobe\x00\x64\x00\x00\x00\x00\x01"));
+        jpeg.extend_from_slice(&minimal_sof0());
+        jpeg.extend_from_slice(&minimal_sos());
+        // Entropy with 0xFF fill bytes before RST0 (0xFF 0xFF 0xD0).
+        jpeg.extend_from_slice(&[0x12, 0xFF, 0xFF, 0xD0, 0x34, 0xFF, 0xD9]);
+
+        match try_strip_jpeg_metadata(&jpeg) {
+            LosslessStripOutcome::Stripped {
+                bytes,
+                removed_segments,
+            } => {
+                assert_eq!(removed_segments, 1);
+                assert!(!bytes.windows(16).any(|w| w == b"HIDDEN_JFIF_TAIL"));
+                assert!(bytes.windows(5).any(|w| w == b"Adobe"));
+                assert!(bytes.windows(4).any(|w| w == [0xFF, 0xFF, 0xD0, 0x34]));
+            }
+            other @ LosslessStripOutcome::Ineligible(_) => {
+                panic!("expected clean strip with padded RST0, got {other:?}");
             }
         }
     }

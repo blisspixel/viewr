@@ -22,11 +22,65 @@ const MAX_ACTIVE_JOBS: usize = 4;
 // Collage jobs briefly hold a full decode before producing a bounded display
 // image. Limit that overlap independently of ordinary neighbor prefetch.
 const MAX_ACTIVE_COLLAGE_JOBS: usize = 2;
-/// Neighbors decoded ahead in the direction of travel. Culling moves one way
-/// through a folder, so the next steps matter more than the ones behind.
+/// Neighbors decoded ahead in the direction of travel during single steps.
+/// Culling moves one way through a folder, so the next steps matter more than
+/// the ones behind.
 pub(crate) const NEIGHBORS_AHEAD: usize = 3;
+/// Expanded lookahead during unidirectional burst stepping (`streak >= 2`).
+/// With [`NEIGHBORS_BEHIND`] = 1, the total window stays at `5` (`DEFAULT_CAPACITY`).
+pub(crate) const BURST_NEIGHBORS_AHEAD: usize = 4;
 /// Neighbors kept behind, so one step back is still instant.
 pub(crate) const NEIGHBORS_BEHIND: usize = 1;
+const BURST_STEP_THRESHOLD: u8 = 2;
+
+/// Direction and unidirectional burst momentum of recent folder navigation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct NavigationVelocity {
+    heading: Heading,
+    streak: u8,
+}
+
+impl NavigationVelocity {
+    /// Record a catalog step from `from` to `to`, growing same-direction
+    /// momentum or resetting cleanly when direction reverses.
+    pub(crate) fn record_step(&mut self, from: usize, to: usize) {
+        let Some(step_heading) = Heading::between(from, to) else {
+            return;
+        };
+        if step_heading == self.heading {
+            self.streak = self.streak.saturating_add(1);
+        } else {
+            self.heading = step_heading;
+            self.streak = 0;
+        }
+    }
+
+    /// Active direction of travel.
+    #[must_use]
+    pub(crate) const fn heading(self) -> Heading {
+        self.heading
+    }
+
+    /// Number of neighbors to prefetch ahead of the current selection.
+    #[must_use]
+    pub(crate) const fn neighbors_ahead(self) -> usize {
+        if self.streak >= BURST_STEP_THRESHOLD {
+            BURST_NEIGHBORS_AHEAD
+        } else {
+            NEIGHBORS_AHEAD
+        }
+    }
+
+    /// Number of neighbors to keep behind the current selection.
+    #[must_use]
+    #[allow(
+        clippy::unused_self,
+        reason = "method symmetry with neighbors_ahead on NavigationVelocity"
+    )]
+    pub(crate) const fn neighbors_behind(self) -> usize {
+        NEIGHBORS_BEHIND
+    }
+}
 
 /// Direction of the most recent folder step.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -940,6 +994,56 @@ mod tests {
         assert_eq!(super::Heading::between(3, 5), Some(Forward));
         assert_eq!(super::Heading::between(5, 3), Some(Backward));
         assert_eq!(super::Heading::between(4, 4), None);
+    }
+
+    #[test]
+    fn navigation_velocity_expands_ahead_during_unidirectional_burst_and_resets_on_reverse() {
+        use super::{
+            BURST_NEIGHBORS_AHEAD,
+            Heading::{Backward, Forward},
+            NEIGHBORS_AHEAD, NEIGHBORS_BEHIND, NavigationVelocity,
+        };
+
+        let mut velocity = NavigationVelocity::default();
+        assert_eq!(velocity.heading(), Forward);
+        assert_eq!(velocity.neighbors_ahead(), NEIGHBORS_AHEAD);
+        assert_eq!(velocity.neighbors_behind(), NEIGHBORS_BEHIND);
+
+        // First forward step builds streak to 1 (still standard lookahead).
+        velocity.record_step(0, 1);
+        assert_eq!(velocity.heading(), Forward);
+        assert_eq!(velocity.neighbors_ahead(), NEIGHBORS_AHEAD);
+
+        // Same-index no-op leaves heading and streak untouched.
+        velocity.record_step(1, 1);
+        assert_eq!(velocity.neighbors_ahead(), NEIGHBORS_AHEAD);
+
+        // Second consecutive forward step hits burst threshold -> 4 ahead (+1 behind = 5).
+        velocity.record_step(1, 2);
+        assert_eq!(velocity.heading(), Forward);
+        assert_eq!(velocity.neighbors_ahead(), BURST_NEIGHBORS_AHEAD);
+        assert_eq!(
+            velocity.neighbors_ahead() + velocity.neighbors_behind(),
+            super::DEFAULT_CAPACITY
+        );
+
+        // Continuing forward keeps burst lookahead without overflow.
+        for step in 0..300_usize {
+            velocity.record_step(step, step + 1);
+        }
+        assert_eq!(velocity.neighbors_ahead(), BURST_NEIGHBORS_AHEAD);
+
+        // Reversing direction resets streak cleanly to 0 and drops ahead back to 3.
+        velocity.record_step(10, 9);
+        assert_eq!(velocity.heading(), Backward);
+        assert_eq!(velocity.neighbors_ahead(), NEIGHBORS_AHEAD);
+
+        // Two more backward steps expand backward lookahead to 4.
+        velocity.record_step(9, 8);
+        assert_eq!(velocity.neighbors_ahead(), NEIGHBORS_AHEAD);
+        velocity.record_step(8, 7);
+        assert_eq!(velocity.heading(), Backward);
+        assert_eq!(velocity.neighbors_ahead(), BURST_NEIGHBORS_AHEAD);
     }
 
     #[test]

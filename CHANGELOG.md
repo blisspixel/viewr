@@ -5,6 +5,10 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+- Improve burst culling speed, cache priority, and hardening (#403):
+  - Expand unidirectional directional prefetch momentum (`NavigationVelocity`) from `+3` ahead / `-1` behind to `+4` ahead / `-1` behind during continuous stepping within the exact 5-entry / 256 MiB cache ceiling, and retain outgoing `-1` images using ranked insertion so `-1` never evicts `+1` under byte pressure.
+  - Use 64 KiB buffered decode readers, zero-copy `RGBA8` / fallible chunked `RGB8` and `Luma8` conversion in `SourceImage`, block-16 `rgba_has_transparency` folding, and lazy histogram calculation deferred until Image Information (`I`) is open.
+  - Harden `jpeg_strip` with fallible output reservation, strict 14-byte JFIF APP0 length checking, padded restart-marker handling in entropy scans, and `TaggedSrgb` compatibility (still falling back on embedded ICC profiles or non-identity orientation), and harden `present_clipboard_image` against busy workers, open modals, and accidental disk metadata lookups.
 - Add horizon straighten, clipboard image paste, and lossless JPEG metadata-strip export (#405):
   - Horizon Straighten (`-45` to `+45` degrees) inside Crop (`C`) with live GPU preview, automatic largest inscribed-rectangle crop lock, and linear-light Catmull-Rom bicubic resampling on Apply.
   - Clipboard Image Paste (`Ctrl/Cmd+V`) decoding OS clipboard RGBA image pixels into an in-memory session (`clipboard.png`) ready for inspection, crop, resize, heal, print, and Save As (preserving copied file/folder path priority when present).

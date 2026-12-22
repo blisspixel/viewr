@@ -1370,7 +1370,18 @@ fn read_u32_le(reader: &mut impl Read) -> Option<u32> {
 /// partial pixel is ignored; callers pass a length that matches the dimensions.
 #[must_use]
 pub(crate) fn rgba_has_transparency(rgba: &[u8]) -> bool {
-    rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] < 255)
+    let pixels = rgba.as_chunks::<4>().0;
+    let (blocks, tail) = pixels.as_chunks::<16>();
+    for block in blocks {
+        let mut alpha_and = 255_u8;
+        for pixel in block {
+            alpha_and &= pixel[3];
+        }
+        if alpha_and < 255 {
+            return true;
+        }
+    }
+    tail.iter().any(|pixel| pixel[3] < 255)
 }
 
 const FILE_SIZE_BYTES: &str = "{count} B";
@@ -2919,5 +2930,25 @@ mod tests {
             detected_format_from_source(&png_as_dng, &source).as_deref(),
             Some("PNG")
         );
+    }
+
+    #[test]
+    fn rgba_has_transparency_detects_alpha_across_blocks_tail_and_trailing_bytes() {
+        let opaque = vec![255_u8; 40 * 4];
+        assert!(!super::rgba_has_transparency(&opaque));
+
+        // Trailing partial bytes do not trigger a false positive.
+        let mut with_trailing = opaque.clone();
+        with_trailing.extend_from_slice(&[10, 20, 0]);
+        assert!(!super::rgba_has_transparency(&with_trailing));
+
+        for pos in [0_usize, 15, 16, 31, 32, 39] {
+            let mut transparent = opaque.clone();
+            transparent[pos * 4 + 3] = 254;
+            assert!(
+                super::rgba_has_transparency(&transparent),
+                "transparency at pixel {pos} was missed"
+            );
+        }
     }
 }

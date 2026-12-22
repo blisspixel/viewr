@@ -6,8 +6,8 @@
 
 Open a photo or a folder and move straight through it. Cull as you go with
 standard 0-to-5 XMP JPEG ratings, rating filters, full-image collage, and Trash
-with Undo. Make light edits in memory (rotate, flip, crop, Spot Heal) and save
-a metadata-stripped copy without touching the original.
+with Undo. Make light edits in memory (rotate, flip, crop with straighten,
+resize, Spot Heal) and save a metadata-stripped copy without touching the original.
 
 viewr is native Rust with no catalog, no cloud library, no account, no
 telemetry, and no background update check. Its dependency graph has no HTTP or

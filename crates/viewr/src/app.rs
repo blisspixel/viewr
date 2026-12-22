@@ -385,7 +385,7 @@ fn run_internal(
         ),
         prefetch_sources: HashMap::new(),
         prefetch_schedule: prefetch::PrefetchSchedule::default(),
-        navigation_heading: prefetch::Heading::default(),
+        navigation_velocity: prefetch::NavigationVelocity::default(),
         event_proxy,
         performance_probe,
         busy_latency_probe,
@@ -1906,8 +1906,8 @@ struct App {
     prefetch_sources: HashMap<PathBuf, Arc<crate::fs::ImageSource>>,
     /// Bounded owners, generations, cancellation, and terminal prefetch state.
     prefetch_schedule: prefetch::PrefetchSchedule,
-    /// Direction of the latest folder step; neighbor decode leads this way.
-    navigation_heading: prefetch::Heading,
+    /// Direction and burst velocity of recent folder navigation; prefetch leads this way.
+    navigation_velocity: prefetch::NavigationVelocity,
     /// Wakes the event loop when background work finishes before a window exists.
     event_proxy: EventLoopProxy<UserEvent>,
     /// Explicit developer/CI performance probe; absent from normal launches.
@@ -2299,6 +2299,17 @@ impl App {
     }
 
     fn present_clipboard_image(&mut self, image: DecodedImage) {
+        if self.block_open_source_while_busy(BlockedAction::OpenAnotherImage) {
+            return;
+        }
+        self.close_print_dialog();
+        self.close_resize_dialog();
+        self.show_about = false;
+        self.show_keyboard_shortcuts = false;
+        self.show_update = false;
+        self.show_preferences = false;
+        self.show_file_associations = false;
+        self.folder_scan_job = None;
         self.is_clipboard_image = true;
         self.dng_recovery_generation = None;
         self.cancel_open_with_check();
@@ -2311,12 +2322,14 @@ impl App {
         }
         self.rating_generation = self.rating_generation.wrapping_add(1);
         self.reset_prefetch_for_playlist_change();
+        self.navigation_velocity = prefetch::NavigationVelocity::default();
         self.thumbnail_schedule.reset();
         self.thumb_textures.clear();
         self.playlist_scope = None;
         self.playlist = None;
         self.session.generation.fetch_add(1, Ordering::AcqRel);
         self.session.receiver = None;
+        self.session.presented_path = None;
         self.session.selected_missing = false;
         self.pending_gone_notice = false;
         self.source_gone = false;
@@ -2330,6 +2343,10 @@ impl App {
             Arc::new(image),
             None,
             PresentationKind::Loaded,
+        );
+        self.presented_rating = next_presented_rating(
+            self.presented_rating,
+            PresentedRatingTransition::Replace(RatingState::Unsupported),
         );
         if self.current_image.is_some() {
             self.show_toast(self.language.localize(tr!("Pasted image from clipboard")));
@@ -2500,9 +2517,9 @@ impl App {
     fn insert_ranked_neighbor(&mut self, path: PathBuf, loaded: LoadedImage) -> bool {
         let window = self.playlist.as_ref().map_or_else(Vec::new, |playlist| {
             playlist.visible_neighbor_paths(
-                self.navigation_heading,
-                prefetch::NEIGHBORS_AHEAD,
-                prefetch::NEIGHBORS_BEHIND,
+                self.navigation_velocity.heading(),
+                self.navigation_velocity.neighbors_ahead(),
+                self.navigation_velocity.neighbors_behind(),
             )
         });
         let retained = self
@@ -2539,6 +2556,7 @@ impl App {
         }
         self.rating_generation = self.rating_generation.wrapping_add(1);
         self.reset_prefetch_for_playlist_change();
+        self.navigation_velocity = prefetch::NavigationVelocity::default();
         self.thumbnail_schedule.reset();
         self.thumb_textures.clear();
         self.playlist_scope = Some(Arc::new(PlaylistScope));
@@ -3533,15 +3551,26 @@ impl App {
         self.show_toast(message);
     }
 
+    fn ensure_presented_histogram(&mut self) {
+        if self.show_image_info
+            && !self.is_fullscreen
+            && !self.mosaic.is_active()
+            && !self.compare.is_active()
+            && self.presented_histogram.is_none()
+        {
+            self.presented_histogram = self.current_image.as_deref().and_then(|image| {
+                crate::inspect::ImageHistogram::from_rgba8(image.width, image.height, &image.rgba)
+                    .map(Arc::new)
+            });
+        }
+    }
+
     fn set_current_image(&mut self, image: Option<Arc<DecodedImage>>) {
         let _ = self.loupe.end();
         self.presented_has_transparency = image
             .as_ref()
             .is_some_and(|image| crate::image_info::rgba_has_transparency(&image.rgba));
-        self.presented_histogram = image.as_deref().and_then(|image| {
-            crate::inspect::ImageHistogram::from_rgba8(image.width, image.height, &image.rgba)
-                .map(Arc::new)
-        });
+        self.presented_histogram = None;
         self.current_image = image;
     }
 
@@ -3550,10 +3579,7 @@ impl App {
             .current_image
             .as_ref()
             .is_some_and(|image| crate::image_info::rgba_has_transparency(&image.rgba));
-        self.presented_histogram = self.current_image.as_deref().and_then(|image| {
-            crate::inspect::ImageHistogram::from_rgba8(image.width, image.height, &image.rgba)
-                .map(Arc::new)
-        });
+        self.presented_histogram = None;
     }
 
     fn finish_image_presentation(
@@ -3655,7 +3681,9 @@ impl App {
                 self.unsaved_crop = false;
                 self.source_gone = false;
                 self.prefetch_schedule.allow(path);
-                self.start_auxiliary_load(path);
+                if !self.is_clipboard_image {
+                    self.start_auxiliary_load(path);
+                }
             }
             PresentationKind::Cropped => {
                 self.unsaved_crop = true;
@@ -7520,9 +7548,8 @@ impl App {
         if playlist.files.is_empty() || new_index >= playlist.files.len() {
             return;
         }
-        if let Some(heading) = prefetch::Heading::between(playlist.index, new_index) {
-            self.navigation_heading = heading;
-        }
+        self.navigation_velocity
+            .record_step(playlist.index, new_index);
         let next_path = playlist.files[new_index].clone();
         let Some(current_path) = playlist.files.get(playlist.index) else {
             return;
@@ -7572,7 +7599,7 @@ impl App {
         // image, so cache pressure cannot evict the image the user selected.
         let cached_target = self.take_prefetched_image(&next_path);
         if let Some((path, image, source)) = retained_image
-            && self.insert_prefetched_image(path.clone(), LoadedImage { image, source })
+            && self.insert_ranked_neighbor(path.clone(), LoadedImage { image, source })
         {
             // Cancel any speculative decode that could replace the exact
             // trusted pixels retained above.
@@ -7627,9 +7654,9 @@ impl App {
                 .collect()
         } else {
             playlist.visible_neighbor_paths(
-                self.navigation_heading,
-                prefetch::NEIGHBORS_AHEAD,
-                prefetch::NEIGHBORS_BEHIND,
+                self.navigation_velocity.heading(),
+                self.navigation_velocity.neighbors_ahead(),
+                self.navigation_velocity.neighbors_behind(),
             )
         };
         let collage_slots = self.mosaic.is_active().then_some(candidate_paths.len());
@@ -14148,6 +14175,7 @@ impl ApplicationHandler<UserEvent> for App {
                 let (save_path_text, save_path_error) = self.save_path_entry();
                 let mut inspect_params = self.inspect.shader_params();
                 inspect_params[3] = self.effective_straighten_degrees().to_radians();
+                self.ensure_presented_histogram();
 
                 let Some(renderer) = self.renderer.as_mut() else {
                     return;

@@ -19,11 +19,11 @@ Two rules hold across every phase:
 | Item | State |
 | --- | --- |
 | Published install target | Immutable [v0.8.6](https://github.com/blisspixel/viewr/releases/tag/v0.8.6), adding actual-size Print preview, Composition Guides, Resize, and Save As format pills |
-| Workspace version | `0.8.7`, the RAW previews, optical culling, straighten, clipboard paste, lossless JPEG strip, and burst culling candidate |
+| Workspace version | `0.8.7`, verified candidate and tag-ready |
 | Source after that tag | The candidate adds CR2/CR3/NEF/RAF/ORF/RW2 embedded previews (#404), optical culling inspection tools (#402), Horizon Straighten, clipboard image paste, lossless JPEG strip (#405), and burst culling speedups and hardening (#403). |
 | Active milestone | **v0.9.0** publisher authentication (Windows Authenticode, macOS Developer ID signing and notarization, verified Linux package) plus remaining representative-hardware and assistive-technology acceptance rows |
 | Next version update | Advance to v0.9.0 only in a reviewed release-preparation change after signing credentials and acceptance gates are ready |
-| Next tag allowed | **v0.9.0** after publisher authentication and remaining acceptance gates close. Narrow patches for shipped defects follow the same verification process (`v0.8.7` candidate in review). |
+| Next tag allowed | **v0.8.7** after CI and fuzz on the exact tag commit |
 | Later tags | Blocked until every earlier minor gate is closed |
 
 Phases 0 through 5 and Phase 7 are complete for their local repository scope.
@@ -171,6 +171,9 @@ v0.8.5  macOS worker, decoder and Compare patch [released, acceptance rows open]
    |
    v
 v0.8.6  Print preview, guides, resize, Save As [released, acceptance rows open]
+   |
+   v
+v0.8.7  RAW previews, culling, straighten, paste [tag-ready]
    |
    v
 v0.9.0  Publisher-authenticated RC        [next minor]
@@ -360,6 +363,7 @@ history.
 | Security, reliability, accessibility, and QoL patch released | `0.8.4` | Candidate commit `26ad2a27141456e2cce413ef042dde92e0fe5422`, [candidate run 49668036546](https://github.com/blisspixel/viewr/actions/runs/49668036546), and tag commit `c255e4e72b60af651a8e27fde540ae367e083273` | [Release run 49680933426](https://github.com/blisspixel/viewr/actions/runs/49680933426) passed and published twelve immutable assets. Local `verify-published` and extracted Windows `viewr doctor` passed; Linux GLIBC floor is 2.39. Hardware, screen-reader, macOS bundle, Windows/macOS interactive association, original-M1, and native catalog rows remain open |
 | macOS worker, decoder and Compare patch | `0.8.5` | Candidate commit `afaecf36c008d27f5aeebff8f5e4c26e09670583`, [candidate run 50179375186](https://github.com/blisspixel/viewr/actions/runs/50179375186) | All four archives and synthetic fixtures verified. Headless M6 worker and preview checks passed. [Release run 50187734094](https://github.com/blisspixel/viewr/actions/runs/50187734094) published 12 verified assets from the signed tag on commit `7a835d09423985a51c58d9b830756ab626f5738d`. Hardware and screen-reader acceptance remain open. |
 | Print preview, guides, resize, and Save As | `0.8.6` | Candidate commit `97586e782a117e1af41adfc69a816f57367d949a`, [candidate run 50902280328](https://github.com/blisspixel/viewr/actions/runs/50902280328) | All four archives and synthetic fixtures verified. [Release run 50914208448](https://github.com/blisspixel/viewr/actions/runs/50914208448) published 12 verified assets from the annotated tag on commit `5123a2fef88c347797e7afc2e001626320cbd97d`; extracted published Windows `viewr doctor` passed. Print/PDF, hardware, and screen-reader acceptance remain open. |
+| RAW previews, optical culling, straighten, paste, and culling speed | `0.8.7` | Candidate commit `4de6d3180b9350f54e2c330fa7fd4dcba2c68872`, [candidate run 50967141310](https://github.com/blisspixel/viewr/actions/runs/50967141310) | All four archives and synthetic fixtures verified. Extracted Windows candidate reported `viewr 0.8.7` and passed `viewr doctor`. Tag-ready, publication pending. |
 
 The semantic version is not changed on every development commit. Before a
 milestone evidence cycle starts, it is advanced once to the intended tag so the

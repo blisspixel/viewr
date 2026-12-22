@@ -42,17 +42,17 @@ docked panels, appearance presets, collage, and Two-Up Compare, see
 
 ## Install
 
-v0.8.6 is the preview described here. Its portable archives are checksummed and
+v0.8.7 is the preview described here. Its portable archives are checksummed and
 attested, but they are not Authenticode-signed on Windows or notarized on macOS.
 Normal operating-system trust warnings may appear; do not disable platform
 security controls to launch viewr. The representative-hardware and
 assistive-technology matrices remain open and are recorded in the
-[v0.8.6 release notes](docs/releases/v0.8.6.md).
+[v0.8.7 release notes](docs/releases/v0.8.7.md).
 
 ### Windows 10 or 11 (x64)
 
 ```powershell
-irm https://github.com/blisspixel/viewr/releases/download/v0.8.6/install.ps1 | iex
+irm https://github.com/blisspixel/viewr/releases/download/v0.8.7/install.ps1 | iex
 ```
 
 Installs per-user under `%LOCALAPPDATA%\Programs\viewr`, adds it to your user
@@ -62,16 +62,16 @@ services.
 ### macOS or Linux
 
 ```sh
-curl -fsSL https://github.com/blisspixel/viewr/releases/download/v0.8.6/install.sh | sh
+curl -fsSL https://github.com/blisspixel/viewr/releases/download/v0.8.7/install.sh | sh
 ```
 
 Installs under `~/.local` on Apple Silicon macOS, Intel macOS, and x86-64 glibc
 Linux (built on Ubuntu 24.04; measured GLIBC floor is 2.39, using desktop ID
 `io.github.blisspixel.viewr`).
 
-Both scripts fetch the immutable v0.8.6 installer, verify its SHA-256 sidecar
+Both scripts fetch the immutable v0.8.7 installer, verify its SHA-256 sidecar
 and internal per-file manifest, and install the newest stable release (pin with
-`VIEWR_VERSION=0.8.6` or `-Version 0.8.6`). For review-first install, manual
+`VIEWR_VERSION=0.8.7` or `-Version 0.8.7`). For review-first install, manual
 verification, `viewr update`, file associations, uninstall, Linux identity
 migration, or building from source, see [Installing viewr](docs/INSTALL.md).
 
@@ -142,9 +142,13 @@ sockets and network activity on Linux, macOS, and Windows are in
 
 ## Project status
 
-v0.8.6 is the current preview. It adds actual-size File > Print... preview and
-deterministic `/ICCBased` sRGB PDF export (#397), Composition Guide overlays,
-linear-light Image Resize, Save As format pills, and PDF/dialog hardening.
+v0.8.7 is the tag-ready preview. Its installer links become available when
+publication finishes. It extends embedded baseline JPEG previews to CR2, CR3,
+NEF, RAF, ORF, and RW2 alongside DNG and ARW (#404), adds Image Information
+histogram and GPU clipping zebras, focus peaking, and 100%/200% Hold-to-Inspect
+loupe (#402), adds Horizon Straighten inside Crop, OS clipboard image paste, and
+zero-recompression JPEG metadata stripping (#405), and improves velocity-aware
+burst culling speed (#403).
 Publisher authentication is the next milestone. Open acceptance gaps
 (representative hardware, screen readers, original-M1 receipt, and native catalog
 review) live in [Roadmap](docs/ROADMAP.md),

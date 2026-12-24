@@ -5,7 +5,8 @@ and organized by user-visible concern.
 
 ## Unreleased
 
-- Fix the Linux ARM64 source build. An X11 display-profile binding assumed that C `char` is signed. No Linux ARM64 archive is published yet.
+- Fix the Linux ARM64 source build. An X11 display-profile binding assumed that C `char` is signed.
+- Build, check and publish a Linux ARM64 archive, and select it in `install.sh`.
 
 ## 0.8.7 - 2026-12-21
 

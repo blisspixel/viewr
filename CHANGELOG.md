@@ -5,6 +5,8 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+- Fix the Linux ARM64 source build. An X11 display-profile binding assumed that C `char` is signed. No Linux ARM64 archive is published yet.
+
 ## 0.8.7 - 2026-12-21
 
 - Improve burst culling speed, cache priority, and hardening (#403):

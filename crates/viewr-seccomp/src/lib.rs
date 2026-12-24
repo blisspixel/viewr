@@ -147,7 +147,7 @@ pub fn apply_application_internet_policy() -> io::Result<()> {
 /// Returns an error when a rule cannot be represented for the target architecture
 /// or the resulting filter cannot be compiled.
 pub fn network_deny_filter() -> io::Result<CompiledFilter> {
-    let mut syscalls = vec![
+    let syscalls = [
         libc::SYS_socket,
         libc::SYS_connect,
         libc::SYS_accept,
@@ -170,14 +170,11 @@ pub fn network_deny_filter() -> io::Result<CompiledFilter> {
         libc::SYS_setsid,
         libc::SYS_socketpair,
     ];
+    let mut rules = unconditional_syscalls(&syscalls);
     // Linux asm-generic architectures (aarch64, riscv64) omit legacy fork/vfork
     // and route process creation through clone/clone3 (already filtered below).
     #[cfg(not(any(target_arch = "aarch64", target_arch = "riscv64")))]
-    {
-        syscalls.push(libc::SYS_fork);
-        syscalls.push(libc::SYS_vfork);
-    }
-    let mut rules = unconditional_syscalls(&syscalls);
+    rules.extend(unconditional_syscalls(&[libc::SYS_fork, libc::SYS_vfork]));
     let process_clone = SeccompCondition::new(
         0,
         SeccompCmpArgLen::Qword,

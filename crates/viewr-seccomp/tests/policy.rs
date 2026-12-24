@@ -77,7 +77,14 @@ fn policy_child_observes_default_deny_and_thread_only_clone() {
     for fd in inherited_pipe {
         assert_eq!(unsafe { libc::syscall(libc::SYS_close, fd) }, 0);
     }
+    // Not every architecture has fork. A clone without CLONE_THREAD creates a
+    // process on all of them.
+    #[cfg(target_arch = "x86_64")]
     assert_errno(unsafe { libc::syscall(libc::SYS_fork) }, libc::EPERM);
+    assert_errno(
+        unsafe { libc::syscall(libc::SYS_clone, libc::SIGCHLD, 0, 0, 0, 0) },
+        libc::EPERM,
+    );
     assert_errno(
         unsafe { libc::syscall(libc::SYS_tgkill, parent_pid, parent_pid, 0) },
         libc::EPERM,

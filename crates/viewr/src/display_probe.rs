@@ -330,11 +330,11 @@ fn utf16_z(units: &[u16]) -> Vec<u16> {
 #[allow(unsafe_code)]
 fn x11_root_icc_profile(window: Option<&winit::window::Window>) -> Option<Vec<u8>> {
     use std::ffi::CString;
-    use std::os::raw::{c_int, c_long, c_uchar, c_ulong, c_void};
+    use std::os::raw::{c_char, c_int, c_long, c_uchar, c_ulong, c_void};
 
     use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 
-    type InternAtom = unsafe extern "C" fn(*mut c_void, *const i8, c_int) -> c_ulong;
+    type InternAtom = unsafe extern "C" fn(*mut c_void, *const c_char, c_int) -> c_ulong;
     type RootWindow = unsafe extern "C" fn(*mut c_void, c_int) -> c_ulong;
     type GetWindowProperty = unsafe extern "C" fn(
         *mut c_void,

@@ -302,7 +302,7 @@ case "$os:$arch" in
         target="aarch64-apple-darwin"
         ;;
     Linux:arm64|Linux:aarch64)
-        fail "Linux ARM64 releases are not published yet; build from source instead"
+        target="aarch64-unknown-linux-gnu"
         ;;
     *)
         fail "unsupported platform: $os $arch"
@@ -394,8 +394,11 @@ else
     printf 'Downloading viewr %s for %s...\n' "$version" "$target"
     curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fL \
         --connect-timeout 15 --max-time 60 --max-redirs 5 --retry 3 \
-        -o "$archive_path" "$download_base/$archive" ||
+        -o "$archive_path" "$download_base/$archive" || {
+        [ "$target" != "aarch64-unknown-linux-gnu" ] ||
+            fail "release archive download failed; Linux ARM64 archives start after 0.8.7, so build older versions from source"
         fail "release archive download failed"
+    }
     curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fL \
         --connect-timeout 15 --max-time 60 --max-redirs 5 --retry 3 \
         -o "$checksum_path" "$download_base/$archive.sha256" ||

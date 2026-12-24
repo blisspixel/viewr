@@ -732,6 +732,10 @@ class DocumentationTests(unittest.TestCase):
             "- os: ubuntu-24.04\n            target: x86_64-unknown-linux-gnu",
             workflow,
         )
+        self.assertIn(
+            "- os: ubuntu-24.04-arm\n            target: aarch64-unknown-linux-gnu",
+            workflow,
+        )
         self.assertNotIn("ubuntu-26.04", workflow)
         self.assertNotIn(
             "- os: ubuntu-latest\n            target: x86_64-unknown-linux-gnu",

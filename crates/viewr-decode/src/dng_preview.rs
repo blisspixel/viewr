@@ -11,7 +11,9 @@ use std::io::Cursor;
 
 use image::ImageDecoder;
 use image::metadata::Orientation;
-use viewr_protocol::raw_preview::embedded_baseline_previews;
+use viewr_protocol::raw_preview::{
+    SparseBytes, SparsePreviewCandidate, embedded_baseline_previews,
+};
 use viewr_protocol::{MAX_DECODE_DIMENSION, WorkerColorProfile};
 
 use super::DecodedOutput;
@@ -36,6 +38,33 @@ pub(crate) fn decode_embedded_preview_for_format(
             continue;
         };
         let Some(jpeg) = bytes.get(candidate.offset..end) else {
+            continue;
+        };
+        let Some((width, height, rgba)) =
+            decode_baseline_jpeg(jpeg, candidate.container_orientation)
+        else {
+            continue;
+        };
+        if viewr_protocol::checked_rgba_len(width, height).ok() != Some(rgba.len()) {
+            continue;
+        }
+        return Some(DecodedOutput {
+            width,
+            height,
+            rgba,
+            color_profile: WorkerColorProfile::Unknown,
+        });
+    }
+    None
+}
+
+/// Decode the largest valid baseline JPEG preview from a [`SparseBytes`] view.
+pub(crate) fn decode_sparse_candidates(
+    sparse: &SparseBytes,
+    candidates: &[SparsePreviewCandidate],
+) -> Option<DecodedOutput> {
+    for candidate in candidates.iter().take(MAX_PREVIEW_DECODE_ATTEMPTS) {
+        let Some(jpeg) = sparse.slice(candidate.offset, candidate.len) else {
             continue;
         };
         let Some((width, height, rgba)) =

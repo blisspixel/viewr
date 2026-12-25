@@ -1194,48 +1194,72 @@ impl DecodedImage {
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_lowercase();
+        let route = decode_route(path);
+        let use_ranged_raw = matches!(route, DecodeRoute::SandboxedWorker)
+            && crate::fs::is_embedded_preview_candidate(path);
 
-        let opened = match source_open {
-            SourceOpen::Direct => {
-                crate::fs::ImageSource::open_while(path, || generation.is_current())
+        let opened = if use_ranged_raw {
+            match source_open {
+                SourceOpen::Direct => {
+                    crate::fs::ImageSource::open_preview_while(path, || generation.is_current())
+                }
+                SourceOpen::Scanned(provenance) => {
+                    crate::fs::ImageSource::open_scanned_preview_while(path, provenance, || {
+                        generation.is_current()
+                    })
+                }
+                SourceOpen::RefreshedRegular => {
+                    crate::fs::ImageSource::open_regular_preview_while(path, || {
+                        generation.is_current()
+                    })
+                }
             }
-            SourceOpen::Scanned(provenance) => {
-                crate::fs::ImageSource::open_scanned_while(path, provenance, || {
-                    generation.is_current()
-                })
-            }
-            SourceOpen::RefreshedRegular => {
-                crate::fs::ImageSource::open_regular_while(path, || generation.is_current())
+        } else {
+            match source_open {
+                SourceOpen::Direct => {
+                    crate::fs::ImageSource::open_while(path, || generation.is_current())
+                }
+                SourceOpen::Scanned(provenance) => {
+                    crate::fs::ImageSource::open_scanned_while(path, provenance, || {
+                        generation.is_current()
+                    })
+                }
+                SourceOpen::RefreshedRegular => {
+                    crate::fs::ImageSource::open_regular_while(path, || generation.is_current())
+                }
             }
         };
         if !generation.is_current() {
             return Ok(None);
         }
-        let source = Arc::new(
-            opened.map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?,
-        );
-        let file = source
-            .clone_for_decode()
-            .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
+        let mut source_owned =
+            opened.map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
 
         let started = Instant::now();
-        let route = decode_route(path);
-        let result = if matches!(route, DecodeRoute::SandboxedWorker) {
-            crate::sandbox::load_via_worker(path, file, generation)
-        } else if ext == "jxl" {
-            Self::load_jxl(file, generation)
-        } else if ext == "svg" {
-            Self::load_svg(file, generation)
-        } else if ext == "ico" {
-            Self::load_ico(file, generation)
-        } else if let Some(hint) = scale_hint
-            && matches!(ext.as_str(), "jpg" | "jpeg")
-        {
-            Self::load_scaled_jpeg_or_full(path, file, hint, generation)
+        let result = if use_ranged_raw {
+            crate::sandbox::load_via_worker_ranged_preview(path, &mut source_owned, generation)
         } else {
-            Self::load_core_image(path, file, generation)
+            let file = source_owned
+                .clone_for_decode()
+                .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
+            if matches!(route, DecodeRoute::SandboxedWorker) {
+                crate::sandbox::load_via_worker(path, file, generation)
+            } else if ext == "jxl" {
+                Self::load_jxl(file, generation)
+            } else if ext == "svg" {
+                Self::load_svg(file, generation)
+            } else if ext == "ico" {
+                Self::load_ico(file, generation)
+            } else if let Some(hint) = scale_hint
+                && matches!(ext.as_str(), "jpg" | "jpeg")
+            {
+                Self::load_scaled_jpeg_or_full(path, file, hint, generation)
+            } else {
+                Self::load_core_image(path, file, generation)
+            }
         };
         let duration = started.elapsed();
+        let source = Arc::new(source_owned);
 
         before_publish();
         if !source.version_is_current_while(|| generation.is_current()) {

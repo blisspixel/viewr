@@ -5,9 +5,10 @@ use std::io::Cursor;
 use arbitrary::{Arbitrary, Unstructured};
 use libfuzzer_sys::fuzz_target;
 use viewr_protocol::{
-    CicpColor, MAX_WORKER_ERROR_BYTES, WorkerColorProfile, WorkerResponse, checked_rgba_len,
-    read_ack, read_decode_request, read_worker_response, write_ack, write_decode_request,
-    write_worker_response,
+    ByteRange, CicpColor, MAX_RAW_PREFIX_BYTES, MAX_WORKER_ERROR_BYTES, RangeChunk,
+    WorkerColorProfile, WorkerResponse, checked_rgba_len, read_ack, read_decode_request,
+    read_range_reply, read_worker_request, read_worker_response, write_ack, write_decode_request,
+    write_range_reply, write_ranged_preview_start, write_worker_response,
 };
 
 const MAX_FUZZ_INPUT_BYTES: usize = 1024 * 1024;
@@ -21,7 +22,7 @@ fuzz_target!(|data: &[u8]| {
     let selector = u8::arbitrary(&mut unstructured).unwrap_or_default();
     let payload = unstructured.take_rest();
 
-    match selector % 10 {
+    match selector % 13 {
         0 => {
             let _ = read_decode_request(&mut Cursor::new(payload));
         }
@@ -40,6 +41,12 @@ fuzz_target!(|data: &[u8]| {
         6 => round_trip_shape(payload),
         7 => round_trip_probe(),
         8 => exercise_raw_previews(payload),
+        9 => {
+            let _ = read_worker_request(&mut Cursor::new(payload));
+            let _ = read_range_reply(&mut Cursor::new(payload));
+        }
+        10 => round_trip_ranged_frames(payload),
+        11 => exercise_sparse_raw_previews(payload),
         _ => {
             let mut truncated = b"VWI2".to_vec();
             truncated.extend_from_slice(payload);
@@ -167,4 +174,91 @@ fn dimensions(payload: &[u8]) -> Option<(u32, u32)> {
         u32::from_le_bytes(bytes[..4].try_into().ok()?),
         u32::from_le_bytes(bytes[4..].try_into().ok()?),
     ))
+}
+
+fn round_trip_ranged_frames(payload: &[u8]) {
+    const RAW_FORMATS: [&str; 8] = ["dng", "arw", "cr2", "cr3", "nef", "raf", "orf", "rw2"];
+    let format =
+        RAW_FORMATS[payload.first().copied().unwrap_or_default() as usize % RAW_FORMATS.len()];
+    let prefix = payload
+        .get(1..)
+        .unwrap_or_default()
+        .get(..payload.len().saturating_sub(1).min(MAX_RAW_PREFIX_BYTES))
+        .unwrap_or_default();
+    let total_len = u64::try_from(prefix.len()).unwrap_or(0);
+    let mut frame = Vec::new();
+    if write_ranged_preview_start(&mut frame, format, total_len, prefix).is_ok() {
+        let _ = read_worker_request(&mut Cursor::new(frame))
+            .expect("valid ranged start frame must decode");
+    }
+    if !prefix.is_empty() {
+        let ranges = vec![ByteRange {
+            offset: 0,
+            len: u64::try_from(prefix.len()).unwrap_or(1),
+        }];
+        let mut resp = Vec::new();
+        write_worker_response(&mut resp, &WorkerResponse::NeedRanges(ranges.clone()))
+            .expect("valid NeedRanges must encode");
+        assert_eq!(
+            read_worker_response(&mut Cursor::new(resp)).expect("NeedRanges must decode"),
+            WorkerResponse::NeedRanges(ranges)
+        );
+        let chunks = vec![RangeChunk {
+            offset: 0,
+            bytes: prefix.to_vec(),
+        }];
+        let mut reply = Vec::new();
+        write_range_reply(&mut reply, &chunks).expect("valid range reply must encode");
+        assert_eq!(
+            read_range_reply(&mut Cursor::new(reply)).expect("range reply must decode"),
+            chunks
+        );
+    }
+    let mut fb = Vec::new();
+    write_worker_response(&mut fb, &WorkerResponse::FallbackWholeFile)
+        .expect("FallbackWholeFile must encode");
+    assert_eq!(
+        read_worker_response(&mut Cursor::new(fb)).expect("FallbackWholeFile must decode"),
+        WorkerResponse::FallbackWholeFile
+    );
+}
+
+fn exercise_sparse_raw_previews(payload: &[u8]) {
+    const RAW_FORMATS: [&str; 8] = ["dng", "arw", "cr2", "cr3", "nef", "raf", "orf", "rw2"];
+    let format =
+        RAW_FORMATS[payload.first().copied().unwrap_or_default() as usize % RAW_FORMATS.len()];
+    let data = payload.get(1..).unwrap_or_default();
+    let prefix_len = data.len().min(512);
+    let mut sparse = viewr_protocol::raw_preview::SparseBytes::new(
+        u64::try_from(data.len()).unwrap_or(0),
+        data[..prefix_len].to_vec(),
+    );
+    for _ in 0..viewr_protocol::MAX_RANGE_ROUNDS {
+        match viewr_protocol::raw_preview::plan_sparse_raw_previews(format, &sparse) {
+            viewr_protocol::raw_preview::SparsePreviewPlan::NeedRanges(ranges) => {
+                for range in ranges {
+                    let Some(start) = usize::try_from(range.offset).ok() else {
+                        return;
+                    };
+                    let Some(len) = usize::try_from(range.len).ok() else {
+                        return;
+                    };
+                    let Some(slice) = start.checked_add(len).and_then(|end| data.get(start..end))
+                    else {
+                        return;
+                    };
+                    sparse.add_chunk(range.offset, slice.to_vec());
+                }
+            }
+            viewr_protocol::raw_preview::SparsePreviewPlan::Ready(candidates) => {
+                for candidate in candidates {
+                    assert!(sparse.slice(candidate.offset, candidate.len).is_some());
+                    assert!(checked_rgba_len(candidate.width, candidate.height).is_ok());
+                }
+                return;
+            }
+            viewr_protocol::raw_preview::SparsePreviewPlan::FallbackWholeFile
+            | viewr_protocol::raw_preview::SparsePreviewPlan::NoPreview => return,
+        }
+    }
 }

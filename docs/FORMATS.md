@@ -86,7 +86,13 @@ returns no authority for file mutation.
 
 - A bounded, valid embedded RGB ICC profile is converted to the current sRGB
   working path before GPU upload. The same conversion applies to supported
-  animated frames. Missing profiles are treated as sRGB; invalid, oversized, or
+  animated frames. When a JPEG omits an embedded ICC profile but its bounded
+  EXIF declares DCF 2.0 Adobe RGB (`ColorSpace` `0xFFFF` Uncalibrated plus
+  Interoperability IFD `InteropIndex` `"R03"`), viewr converts from Adobe RGB
+  (1998) to sRGB on both full and reduced-IDCT decode paths, and lossless
+  metadata-strip Save As routes through pixel re-encode instead of dropping the
+  EXIF color declaration. Missing profiles without a DCF Adobe RGB declaration
+  are treated as sRGB; invalid, oversized, or
   unsupported profiles produce an explicit fallback status in Image Information.
   PNG and WebP containers are preflighted before decoder allocation. JPEG XL's
   locally reviewed `jxl-color` boundary rejects encoded, declared, or amplified
@@ -100,11 +106,23 @@ returns no authority for file mutation.
   conversion entry points, and preserves the first parallel transform error.
 - Source pixels, normalized working pixels, and presentation are separate typed
   stages. Successful normalization produces only validated RGBA8 sRGB working
-  pixels. Crop and pixel transforms preserve that encoding; preview generation,
-  thumbnails, export, and renderer upload reject an incompatible encoding before
-  applying sRGB math or touching an output destination. The renderer accepts the
-  matching sRGB-to-sRGB output contract and refuses a surface without an sRGB
-  format. This is an explicit SDR limit, not a wide-gamut or HDR claim.
+  pixels, while `WorkingColorSpace::DisplayP3`, `WorkingPixelFormat::Rgba16Float`,
+  and `OutputColorSpace::DisplayP3` are represented explicitly in the color
+  contract so future wide-gamut and 10-bit surfaces can never slip past SDR
+  validation. Crop and pixel transforms preserve the working encoding; preview
+  generation, thumbnails, export, and renderer upload reject an incompatible
+  encoding before applying sRGB math or touching an output destination. The
+  renderer accepts the matching sRGB-to-sRGB output contract and refuses a
+  surface without an sRGB format. This is an explicit SDR limit, not a
+  wide-gamut or HDR claim.
+- Print preview includes session-only ICC soft-proofing using the same bounded
+  ICC structural validator (`<= 10 MiB`, regular-file open without following
+  final symlinks). Users can simulate a local RGB, CMYK, or Grayscale printer
+  profile or the built-in Grayscale (Gamma 2.2) target with selectable
+  Relative Colorimetric or Perceptual rendering intent and an out-of-gamut
+  warning overlay. Soft-proofing affects only the Print preview textures; printed
+  and PDF output remain unchanged sRGB and no profile path or setting is
+  persisted.
 - SVG currently enters the sRGB path without a complete source-to-output color
   description. Worker protocol V2 carries either a bounded ICC profile, H.273
   CICP values, or an explicit unknown status with every RGBA8 stream. AVIF keeps
@@ -171,7 +189,7 @@ is and exits, because there is no protocol frame on a terminal to answer.
 | HEIC / HEIF | `.heic`, `.heif` | This build can't open HEIC photos. | `--features heic` (+ system libheif) |
 | DNG preview | `.dng` | Largest decodable embedded baseline JPEG, labelled Preview with its pixel size. A larger frame that cannot be shown does not hide a smaller one. A DNG with no such preview uses the camera RAW sentence. Page navigation does not run. | Preview only. The sensor image is not decoded. A sensor IFD is not a page. |
 | ARW preview | `.arw` | Same reduced-resolution baseline JPEG rules as DNG. An ARW with no such preview uses the camera RAW sentence. Page navigation does not run. | Preview only. The sensor image is not decoded. An unreduced sensor IFD stays unread, including Sony compression 7 and compression 32767. |
-| Camera RAW previews | `.cr2`, `.cr3`, `.nef`, `.raf`, `.orf`, `.rw2` | Largest decodable embedded baseline `SOF0` JPEG (`TIFF`/SubIFD/`513`+`514`/`273`+`279`, Olympus `RO`/`RS` + `0x2020`, Panasonic `0x55` + `0x002E`, Fujifilm `RAF` header, Canon `CR3` BMFF `PRVW`/`THMB` + `CMT1`), labelled Preview with pixel size. Files without a valid preview return the camera RAW deferred notice. | Preview only (`viewr-protocol::raw_preview` + pure-Rust JPEG decoder). Sensor data and full RAW develop remain deferred from 1.0 in [#185](https://github.com/blisspixel/viewr/issues/185); `raw` feature reserved. |
+| Camera RAW previews | `.cr2`, `.cr3`, `.nef`, `.raf`, `.orf`, `.rw2` | Largest decodable embedded baseline `SOF0` JPEG (`TIFF`/SubIFD/`513`+`514`/`273`+`279`, Olympus `RO`/`RS` + `0x2020`, Panasonic `0x55` + `0x002E`, Fujifilm `RAF` header, Canon `CR3` BMFF `PRVW`/`THMB` + `CMT1`), labelled Preview with pixel size. Containers larger than 1 MiB transfer only their bounded prefix and requested directory/preview byte ranges over worker IPC (`VWR2`/`VRC2`) with transparent fallback to whole-file transfer, witnessing the exact bytes read. Files without a valid preview return the camera RAW deferred notice. | Preview only (`viewr-protocol::raw_preview` + pure-Rust JPEG decoder). Sensor data and full RAW develop remain deferred from 1.0 in [#185](https://github.com/blisspixel/viewr/issues/185); `raw` feature reserved. |
 
 Those RAW names stay in a folder. Opening the folder selects the first photo
 viewr can show, and stays on the first file when every file is deferred. A DNG,

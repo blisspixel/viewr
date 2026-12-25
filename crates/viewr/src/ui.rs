@@ -226,6 +226,16 @@ pub(crate) enum UiAction {
     PrintSubmit,
     /// Export an exact-point lossless PDF locally.
     PrintExportPdf,
+    /// Disable Print preview soft-proofing.
+    PrintSoftProofOff,
+    /// Enable built-in Grayscale (Gamma 2.2) soft-proofing in Print preview.
+    PrintSoftProofGrayscale,
+    /// Choose a local `.icc`/`.icm` profile for session-only Print preview soft-proofing.
+    PrintSoftProofLoadIcc,
+    /// Change rendering intent for Print preview soft-proofing.
+    PrintSoftProofSetIntent(crate::color::SoftProofIntent),
+    /// Toggle out-of-gamut highlight overlay in Print preview.
+    PrintSoftProofSetGamutWarning(bool),
     /// Confirm replacement of the exact captured Save As destination.
     ConfirmSaveOverwrite,
     /// Cancel a pending Save As overwrite without changing the destination.
@@ -418,6 +428,9 @@ pub(crate) struct UiFrameOwned {
     pub background_override: crate::theme::ImageBackground,
     /// Whether the decoded image has any alpha byte below 255.
     pub has_transparency: bool,
+    /// Whether the currently displayed photo is a reduced-IDCT neighbor preview
+    /// while full resolution loads in the background.
+    pub reduced_preview: bool,
     /// User-selected appearance preference.
     pub theme_preference: crate::theme::Preference,
     /// Resolved appearance after applying the system choice.
@@ -864,6 +877,11 @@ pub(crate) struct PrintUiState {
     pub numeric_input_invalid: bool,
     pub notice: Option<PrintNotice>,
     pub busy: bool,
+    pub soft_proof_label: Option<String>,
+    pub soft_proof_grayscale: bool,
+    pub soft_proof_intent: crate::color::SoftProofIntent,
+    pub soft_proof_gamut_warning: bool,
+    pub soft_proof_out_of_gamut_percent: Option<f32>,
 }
 
 /// One cell in the progressive bottom filmstrip.
@@ -938,6 +956,11 @@ pub(crate) const fn print_modal_action_allowed(action: &UiAction) -> bool {
             | UiAction::PrintOmitTrimMarks
             | UiAction::PrintSubmit
             | UiAction::PrintExportPdf
+            | UiAction::PrintSoftProofOff
+            | UiAction::PrintSoftProofGrayscale
+            | UiAction::PrintSoftProofLoadIcc
+            | UiAction::PrintSoftProofSetIntent(_)
+            | UiAction::PrintSoftProofSetGamutWarning(_)
     )
 }
 
@@ -5960,6 +5983,78 @@ fn render_print_controls(
     if print.multi_photo {
         render_print_multi_controls(ui, actions, frame, print, colors);
     }
+    render_print_soft_proof_controls(ui, actions, frame, print, colors);
+}
+
+fn render_print_soft_proof_controls(
+    ui: &mut egui::Ui,
+    actions: &mut Vec<UiAction>,
+    frame: &UiFrameOwned,
+    print: &PrintUiState,
+    colors: ChromeColors,
+) {
+    let active = print.soft_proof_label.is_some();
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(frame.text(tr!("Soft proof"))).color(colors.muted));
+        if ui.radio(!active, frame.text(tr!("Off"))).clicked() {
+            actions.push(UiAction::PrintSoftProofOff);
+        }
+        if ui
+            .radio(
+                print.soft_proof_grayscale,
+                frame.text(tr!("Grayscale (2.2)")),
+            )
+            .clicked()
+        {
+            actions.push(UiAction::PrintSoftProofGrayscale);
+        }
+        if ui.button(frame.text(tr!("ICC Profile..."))).clicked() {
+            actions.push(UiAction::PrintSoftProofLoadIcc);
+        }
+        if let Some(label) = print.soft_proof_label.as_deref()
+            && !print.soft_proof_grayscale
+        {
+            ui.label(RichText::new(label).size(11.5).color(colors.text));
+        }
+    });
+    if active {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(frame.text(tr!("Intent"))).color(colors.muted));
+            for intent in crate::color::SoftProofIntent::ALL {
+                if ui
+                    .radio(
+                        print.soft_proof_intent == intent,
+                        frame.text(intent.label()),
+                    )
+                    .clicked()
+                {
+                    actions.push(UiAction::PrintSoftProofSetIntent(intent));
+                }
+            }
+            let mut gamut = print.soft_proof_gamut_warning;
+            if ui
+                .checkbox(&mut gamut, frame.text(tr!("Gamut warning")))
+                .changed()
+            {
+                actions.push(UiAction::PrintSoftProofSetGamutWarning(gamut));
+            }
+            if let Some(percent) = print.soft_proof_out_of_gamut_percent {
+                let formatted = frame.language.format_decimal(f64::from(percent), 1);
+                let text = frame
+                    .language
+                    .fill(tr!("Out of gamut: {percent}%"), &[("percent", &formatted)])
+                    .into_string();
+                ui.label(RichText::new(text).size(11.5).color(colors.muted));
+            }
+        });
+        ui.label(
+            RichText::new(frame.text(tr!(
+                "Soft proof affects Print preview only; printed and PDF output stay sRGB."
+            )))
+            .size(11.0)
+            .color(colors.muted),
+        );
+    }
 }
 
 fn render_print_paper_controls(
@@ -7065,6 +7160,14 @@ fn render_file_info(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, frame: &UiFr
             ui.label(
                 RichText::new(frame.text(tr!("Embedded preview, not the full camera RAW.")))
                     .color(colors.muted),
+            );
+        }
+        if frame.reduced_preview {
+            ui.label(
+                RichText::new(frame.text(tr!(
+                    "Shown from a reduced preview; full resolution is loading."
+                )))
+                .color(colors.muted),
             );
         }
         if let Some(aspect) =
@@ -9568,6 +9671,10 @@ mod tests {
         ]
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "struct literal fixture initializing every UiFrameOwned field"
+    )]
     fn accessibility_test_frame() -> UiFrameOwned {
         UiFrameOwned {
             dock: accessibility_test_dock(),
@@ -9579,6 +9686,7 @@ mod tests {
             hidden_raw_twin_count: 0,
             background_override: crate::theme::ImageBackground::ThemeDefault,
             has_transparency: false,
+            reduced_preview: false,
             theme_preference: crate::theme::Preference::System,
             theme_mode: crate::theme::Mode::Dark,
             show_about: false,
@@ -15070,6 +15178,11 @@ mod tests {
             numeric_input_invalid: false,
             notice: None,
             busy: false,
+            soft_proof_label: Some("Grayscale (2.2) (Gray)".to_owned()),
+            soft_proof_grayscale: true,
+            soft_proof_intent: crate::color::SoftProofIntent::RelativeColorimetric,
+            soft_proof_gamut_warning: true,
+            soft_proof_out_of_gamut_percent: Some(12.5),
         });
     }
 

@@ -680,6 +680,10 @@ pub(crate) fn format_decode_milliseconds(duration: Duration) -> String {
 pub(crate) struct LoadedImage {
     pub(crate) image: Arc<DecodedImage>,
     pub(crate) source: Arc<crate::fs::ImageSource>,
+    /// Whether any pixel in `image` has alpha < 255 (computed off the UI thread).
+    pub(crate) has_transparency: bool,
+    /// Original full pixel dimensions when decoded at reduced JPEG IDCT scale.
+    pub(crate) reduced_from: Option<(u32, u32)>,
 }
 
 /// Color-management result attached to decoded pixels.
@@ -742,9 +746,29 @@ impl ColorNormalizer {
     }
 
     pub(crate) fn from_decoder(decoder: &mut impl image::ImageDecoder) -> Self {
+        Self::from_decoder_for_format(decoder, false)
+    }
+
+    pub(crate) fn from_decoder_for_format(
+        decoder: &mut impl image::ImageDecoder,
+        is_jpeg: bool,
+    ) -> Self {
         match decoder.icc_profile() {
             Ok(Some(profile)) => Self::from_icc_profile(&profile),
-            Ok(None) => Self::assumed_srgb(),
+            Ok(None) => {
+                if is_jpeg
+                    && decoder
+                        .exif_metadata()
+                        .ok()
+                        .flatten()
+                        .as_deref()
+                        .is_some_and(crate::jpeg_strip::exif_is_dcf_adobe_rgb)
+                {
+                    Self::from_color_profile(&moxcms::ColorProfile::new_adobe_rgb())
+                } else {
+                    Self::assumed_srgb()
+                }
+            }
             Err(_) => Self::unsupported_profile(),
         }
     }
@@ -862,15 +886,20 @@ fn take_decoded_image(loaded: LoadedImage) -> Result<DecodedImage, Error> {
         .map_err(|_| Error::Decode("decoded image ownership was unexpectedly shared".into()))
 }
 
+/// Minimum full-resolution RGBA byte size (32 MiB, ~8.4 MP) before single-photo
+/// neighbor prefetch opts into reduced-IDCT display-size JPEG decoding.
+pub(crate) const NEIGHBOR_SCALED_MIN_FULL_RGBA_BYTES: u64 = 32 * 1024 * 1024;
+
 /// Desired minimum pixel coverage for reduced-IDCT JPEG decoding.
 ///
-/// Only thumbnail and collage decodes opt into this hint; primary viewing,
-/// zoom, the `Z` loupe, Crop, Spot Heal, Save As, Print, and normal neighbor
-/// prefetch always decode at full resolution.
+/// Used by thumbnail, collage, and large-sensor neighbor prefetch decodes.
+/// Primary startup opens, zoom, the `Z` loupe, Crop, Spot Heal, Resize, Save As,
+/// Copy, Print, and Compare always require full resolution.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct JpegScaleHint {
     min_long_edge: u32,
     max_pixels: u64,
+    min_source_rgba_bytes: u64,
 }
 
 impl JpegScaleHint {
@@ -880,6 +909,7 @@ impl JpegScaleHint {
         Self {
             min_long_edge,
             max_pixels: u64::MAX,
+            min_source_rgba_bytes: 0,
         }
     }
 
@@ -889,6 +919,18 @@ impl JpegScaleHint {
         Self {
             min_long_edge: max_edge,
             max_pixels,
+            min_source_rgba_bytes: 0,
+        }
+    }
+
+    /// Cover the window's physical viewport long edge for large-sensor JPEG
+    /// neighbor prefetch so all burst neighbors fit inside the 256 MiB cache.
+    #[must_use]
+    pub(crate) const fn for_neighbor_viewport(viewport_long_edge: u32) -> Self {
+        Self {
+            min_long_edge: viewport_long_edge,
+            max_pixels: u64::MAX,
+            min_source_rgba_bytes: NEIGHBOR_SCALED_MIN_FULL_RGBA_BYTES,
         }
     }
 }
@@ -897,7 +939,8 @@ impl JpegScaleHint {
 ///
 /// Returns `None` when dimensions are not multiples of 16 (avoiding partial-MCU
 /// edge artifacts across 4:4:4, 4:2:2, 4:4:0, and 4:2:0 subsampling), when the
-/// source already fits inside `hint`, or when no reduced scale covers `hint`.
+/// source already fits inside `hint`, when below `min_source_rgba_bytes`, or
+/// when no reduced scale covers `hint`.
 #[must_use]
 pub(crate) fn choose_jpeg_dct_scale(
     width: u32,
@@ -911,6 +954,9 @@ pub(crate) fn choose_jpeg_dct_scale(
     }
     let long_edge = u64::from(width.max(height));
     let total_pixels = u64::from(width).saturating_mul(u64::from(height));
+    if total_pixels.saturating_mul(4) < hint.min_source_rgba_bytes {
+        return None;
+    }
     let edge_cap = u64::from(hint.min_long_edge.max(1));
     let edge_ratio = (edge_cap as f64 / long_edge as f64).min(1.0);
     let pixel_ratio = if hint.max_pixels == u64::MAX {
@@ -1035,8 +1081,10 @@ struct RawScaledJpeg {
     pixels: Vec<u8>,
     width: u32,
     height: u32,
+    full_dims: (u32, u32),
     out_cs: zune_core::colorspace::ColorSpace,
     icc: Option<Vec<u8>>,
+    dcf_adobe_rgb: bool,
     orientation: image::metadata::Orientation,
 }
 
@@ -1277,58 +1325,99 @@ impl DecodedImage {
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_lowercase();
+        let route = decode_route(path);
+        let use_ranged_raw = matches!(route, DecodeRoute::SandboxedWorker)
+            && crate::fs::is_embedded_preview_candidate(path);
 
-        let opened = match source_open {
-            SourceOpen::Direct => {
-                crate::fs::ImageSource::open_while(path, || generation.is_current())
+        let opened = if use_ranged_raw {
+            match source_open {
+                SourceOpen::Direct => {
+                    crate::fs::ImageSource::open_preview_while(path, || generation.is_current())
+                }
+                SourceOpen::Scanned(provenance) => {
+                    crate::fs::ImageSource::open_scanned_preview_while(path, provenance, || {
+                        generation.is_current()
+                    })
+                }
+                SourceOpen::RefreshedRegular => {
+                    crate::fs::ImageSource::open_regular_preview_while(path, || {
+                        generation.is_current()
+                    })
+                }
             }
-            SourceOpen::Scanned(provenance) => {
-                crate::fs::ImageSource::open_scanned_while(path, provenance, || {
-                    generation.is_current()
-                })
-            }
-            SourceOpen::RefreshedRegular => {
-                crate::fs::ImageSource::open_regular_while(path, || generation.is_current())
+        } else {
+            match source_open {
+                SourceOpen::Direct => {
+                    crate::fs::ImageSource::open_while(path, || generation.is_current())
+                }
+                SourceOpen::Scanned(provenance) => {
+                    crate::fs::ImageSource::open_scanned_while(path, provenance, || {
+                        generation.is_current()
+                    })
+                }
+                SourceOpen::RefreshedRegular => {
+                    crate::fs::ImageSource::open_regular_while(path, || generation.is_current())
+                }
             }
         };
         if !generation.is_current() {
             return Ok(None);
         }
-        let source = Arc::new(
-            opened.map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?,
-        );
-        let file = source
-            .clone_for_decode()
-            .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
+        let mut source_owned =
+            opened.map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
 
         let started = Instant::now();
-        let route = decode_route(path);
-        let result = if matches!(route, DecodeRoute::SandboxedWorker) {
-            crate::sandbox::load_via_worker(path, file, generation)
-        } else if ext == "jxl" {
-            Self::load_jxl(file, generation)
-        } else if ext == "svg" {
-            Self::load_svg(file, generation)
-        } else if ext == "ico" {
-            Self::load_ico(file, generation)
-        } else if let Some(hint) = scale_hint
-            && matches!(ext.as_str(), "jpg" | "jpeg")
-        {
-            Self::load_scaled_jpeg_or_full(path, file, hint, generation)
+        let mut reduced_from = None;
+        let result = if use_ranged_raw {
+            crate::sandbox::load_via_worker_ranged_preview(path, &mut source_owned, generation)
         } else {
-            Self::load_core_image(path, file, generation)
+            let file = source_owned
+                .clone_for_decode()
+                .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
+            if matches!(route, DecodeRoute::SandboxedWorker) {
+                crate::sandbox::load_via_worker(path, file, generation)
+            } else if ext == "jxl" {
+                Self::load_jxl(file, generation)
+            } else if ext == "svg" {
+                Self::load_svg(file, generation)
+            } else if ext == "ico" {
+                Self::load_ico(file, generation)
+            } else if let Some(hint) = scale_hint
+                && matches!(ext.as_str(), "jpg" | "jpeg")
+            {
+                Self::load_scaled_jpeg_or_full(path, file, hint, generation).map(
+                    |(img, reduced)| {
+                        reduced_from = reduced;
+                        img
+                    },
+                )
+            } else {
+                Self::load_core_image(path, file, generation)
+            }
         };
         let duration = started.elapsed();
+        let source = Arc::new(source_owned);
 
         before_publish();
         if !source.version_is_current_while(|| generation.is_current()) {
             return Ok(None);
         }
         result.map(|mut image| {
+            let known_opaque_format = matches!(
+                ext.as_str(),
+                "jpg" | "jpeg" | "bmp" | "ppm" | "pgm" | "pbm" | "pnm" | "hdr"
+            ) || crate::fs::is_embedded_preview_candidate(path);
+            let has_transparency = if known_opaque_format {
+                false
+            } else {
+                crate::image_info::rgba_has_transparency(&image.rgba)
+            };
             image.decode_proof = Some(DecodeProof { duration, route });
             Some(LoadedImage {
                 image: Arc::new(image),
                 source,
+                has_transparency,
+                reduced_from,
             })
         })
     }
@@ -1338,7 +1427,7 @@ impl DecodedImage {
         file: impl Read + Seek,
         hint: JpegScaleHint,
         generation: DecodeGeneration<'_>,
-    ) -> Result<Self, Error> {
+    ) -> Result<(Self, Option<(u32, u32)>), Error> {
         let mut reader = GenerationReader::new(
             BufReader::with_capacity(DECODE_READ_BUFFER_BYTES, file),
             generation,
@@ -1355,7 +1444,8 @@ impl DecodedImage {
             .rewind()
             .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
         if magic_len < 2 || magic != [0xFF, 0xD8] {
-            return Self::load_core_image(path, reader.inner.into_inner(), generation);
+            return Self::load_core_image(path, reader.inner.into_inner(), generation)
+                .map(|image| (image, None));
         }
         if !jpeg_stream_has_eoi(&mut reader)? {
             return Err(Error::Decode("the file is damaged or incomplete".into()));
@@ -1391,7 +1481,9 @@ impl DecodedImage {
             // Release both the encoded JPEG payload and zune-jpeg's internal
             // scratch buffer before orienting and converting to RGBA8.
             drop(encoded);
-            return Self::finish_scaled_jpeg(raw, generation);
+            let full_dims = raw.full_dims;
+            let image = Self::finish_scaled_jpeg(raw, generation)?;
+            return Ok((image, Some(full_dims)));
         }
         // Drop the buffered copy before image-rs buffers its own copy so we
         // never retain two full JPEG payloads simultaneously on fallback.
@@ -1401,18 +1493,24 @@ impl DecodedImage {
             .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
         let reader = image::ImageReader::with_format(reader, image::ImageFormat::Jpeg);
         Self::decode_image_reader_with_eoi_checked(reader, generation, true)
+            .map(|image| (image, None))
     }
 
     #[cfg(test)]
+    #[allow(
+        clippy::type_complexity,
+        reason = "internal helper returns decoded image paired with oriented full-resolution dimensions"
+    )]
     fn try_decode_jpeg_scaled(
         encoded: &[u8],
         hint: JpegScaleHint,
         generation: DecodeGeneration<'_>,
-    ) -> Result<Option<Self>, Error> {
+    ) -> Result<Option<(Self, (u32, u32))>, Error> {
         let Some(raw) = Self::try_decode_jpeg_scaled_raw(encoded, hint, generation)? else {
             return Ok(None);
         };
-        Self::finish_scaled_jpeg(raw, generation).map(Some)
+        let full_dims = raw.full_dims;
+        Self::finish_scaled_jpeg(raw, generation).map(|image| Some((image, full_dims)))
     }
 
     fn try_decode_jpeg_scaled_raw(
@@ -1459,10 +1557,21 @@ impl DecodedImage {
             return Ok(None);
         };
         let icc = decoder.icc_profile();
-        let orientation = decoder
-            .exif()
-            .and_then(|chunk| image::metadata::Orientation::from_exif_chunk(chunk))
+        let exif_chunk = decoder.exif().cloned();
+        let dcf_adobe_rgb = exif_chunk
+            .as_deref()
+            .is_some_and(crate::jpeg_strip::exif_is_dcf_adobe_rgb);
+        let orientation = exif_chunk
+            .as_deref()
+            .and_then(image::metadata::Orientation::from_exif_chunk)
             .unwrap_or(image::metadata::Orientation::NoTransforms);
+        let full_dims = match orientation {
+            image::metadata::Orientation::Rotate90
+            | image::metadata::Orientation::Rotate270
+            | image::metadata::Orientation::Rotate90FlipH
+            | image::metadata::Orientation::Rotate270FlipH => (height, width),
+            _ => (width, height),
+        };
         let updated = decoder.options().jpeg_set_out_colorspace(out_cs);
         decoder.set_options(updated);
         let Some((sw, sh)) = decoder.scaled_dimensions(scale) else {
@@ -1494,8 +1603,10 @@ impl DecodedImage {
             pixels,
             width: scaled_width,
             height: scaled_height,
+            full_dims,
             out_cs,
             icc,
+            dcf_adobe_rgb,
             orientation,
         }))
     }
@@ -1515,10 +1626,13 @@ impl DecodedImage {
         }
         .ok_or_else(|| Error::Decode("decoded scaled JPEG buffer size mismatch".into()))?;
         dynamic_image.apply_orientation(raw.orientation);
-        let color_normalizer = raw.icc.as_deref().map_or_else(
-            ColorNormalizer::assumed_srgb,
-            ColorNormalizer::from_icc_profile,
-        );
+        let color_normalizer = if let Some(profile) = raw.icc.as_deref() {
+            ColorNormalizer::from_icc_profile(profile)
+        } else if raw.dcf_adobe_rgb {
+            ColorNormalizer::from_color_profile(&moxcms::ColorProfile::new_adobe_rgb())
+        } else {
+            ColorNormalizer::assumed_srgb()
+        };
         color_normalizer
             .normalize_if_current(SourceImage::from_dynamic_image(dynamic_image)?, generation)
             .map_err(|error| Error::Decode(error.to_string()))
@@ -1683,11 +1797,12 @@ impl DecodedImage {
 
         reader.limits(decode_limits());
 
+        let is_jpeg = reader.format() == Some(image::ImageFormat::Jpeg);
         let mut decoder = reader
             .into_decoder()
             .map_err(|e| Error::Decode(format!("decode failed: {e}")))?;
         validate_decoder_allocation(&decoder)?;
-        let color_normalizer = ColorNormalizer::from_decoder(&mut decoder);
+        let color_normalizer = ColorNormalizer::from_decoder_for_format(&mut decoder, is_jpeg);
         let orientation = image::ImageDecoder::orientation(&mut decoder)
             .map_err(|e| Error::Decode(format!("could not read image orientation: {e}")))?;
         let mut dynamic_image = image::DynamicImage::from_decoder(decoder)
@@ -7630,7 +7745,7 @@ mod tests {
         for orientation in 1_u16..=8 {
             let oriented = inject_jpeg_segment(&base, 0xE1, &exif_orientation_payload(orientation));
             let full = DecodedImage::load_from_memory(&oriented).unwrap();
-            let scaled = DecodedImage::try_decode_jpeg_scaled(
+            let (scaled, full_dims) = DecodedImage::try_decode_jpeg_scaled(
                 &oriented,
                 thumb_hint,
                 super::DecodeGeneration::unconditional(),
@@ -7642,6 +7757,12 @@ mod tests {
             } else {
                 (200, 150)
             };
+            let expected_full = if orientation >= 5 {
+                (1200, 1600)
+            } else {
+                (1600, 1200)
+            };
+            assert_eq!(full_dims, expected_full, "orientation={orientation}");
             assert_eq!(
                 (scaled.width, scaled.height),
                 expected_dims,
@@ -7671,13 +7792,14 @@ mod tests {
 
         // Collage scale matches full decode closely at display size.
         let full = DecodedImage::load_from_memory(&base).unwrap();
-        let collage = DecodedImage::try_decode_jpeg_scaled(
+        let (collage, collage_full) = DecodedImage::try_decode_jpeg_scaled(
             &base,
             collage_hint,
             super::DecodeGeneration::unconditional(),
         )
         .unwrap()
         .expect("collage scaling applies to 1600x1200");
+        assert_eq!(collage_full, (1600, 1200));
         assert_eq!((collage.width, collage.height), (800, 600));
         let full_img = image::RgbaImage::from_raw(full.width, full.height, full.rgba).unwrap();
         let collage_img =
@@ -7715,7 +7837,7 @@ mod tests {
         let mut icc_payload = b"ICC_PROFILE\0\x01\x01".to_vec();
         icc_payload.extend_from_slice(&p3_icc);
         let with_icc = inject_jpeg_segment(&base, 0xE2, &icc_payload);
-        let icc_scaled = DecodedImage::try_decode_jpeg_scaled(
+        let (icc_scaled, _) = DecodedImage::try_decode_jpeg_scaled(
             &with_icc,
             thumb_hint,
             super::DecodeGeneration::unconditional(),
@@ -7734,7 +7856,7 @@ mod tests {
         let mut gray_bytes = Vec::new();
         gray.write_to(&mut Cursor::new(&mut gray_bytes), image::ImageFormat::Jpeg)
             .unwrap();
-        let gray_scaled = DecodedImage::try_decode_jpeg_scaled(
+        let (gray_scaled, _) = DecodedImage::try_decode_jpeg_scaled(
             &gray_bytes,
             thumb_hint,
             super::DecodeGeneration::unconditional(),
@@ -7745,7 +7867,7 @@ mod tests {
 
         // Non-16-multiple JPEG falls back transparently to full decode.
         let odd = synthetic_gradient_jpeg(1602, 1200);
-        let odd_loaded = DecodedImage::load_scaled_jpeg_or_full(
+        let (odd_loaded, odd_reduced) = DecodedImage::load_scaled_jpeg_or_full(
             std::path::Path::new("odd.jpg"),
             Cursor::new(&odd),
             thumb_hint,
@@ -7753,6 +7875,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!((odd_loaded.width, odd_loaded.height), (1602, 1200));
+        assert!(odd_reduced.is_none());
 
         // Truncated JPEG without EOI fails closed.
         let truncated = &base[..base.len() - 2];
@@ -7771,7 +7894,7 @@ mod tests {
         image::DynamicImage::new_rgba8(12, 8)
             .write_to(&mut Cursor::new(&mut png_bytes), image::ImageFormat::Png)
             .unwrap();
-        let misnamed = DecodedImage::load_scaled_jpeg_or_full(
+        let (misnamed, misnamed_reduced) = DecodedImage::load_scaled_jpeg_or_full(
             std::path::Path::new("fake.jpg"),
             Cursor::new(&png_bytes),
             thumb_hint,
@@ -7779,6 +7902,116 @@ mod tests {
         )
         .unwrap();
         assert_eq!((misnamed.width, misnamed.height), (12, 8));
+        assert!(misnamed_reduced.is_none());
+    }
+
+    fn build_dcf_exif_app1(color_space: u16, interop_index: [u8; 4]) -> Vec<u8> {
+        let mut tiff = Vec::new();
+        // Little-endian TIFF header + IFD0 offset at 8.
+        tiff.extend_from_slice(b"II\x2A\x00");
+        tiff.extend_from_slice(&8u32.to_le_bytes());
+        // IFD0 at 8: 1 entry -> ExifIFDPointer (0x8769) pointing to offset 26.
+        tiff.extend_from_slice(&1u16.to_le_bytes());
+        tiff.extend_from_slice(&0x8769u16.to_le_bytes());
+        tiff.extend_from_slice(&4u16.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&26u32.to_le_bytes());
+        tiff.extend_from_slice(&0u32.to_le_bytes());
+        // ExifIFD at 26: 2 entries -> ColorSpace (0xA001) and InteropIFDPointer (0xA005) at 56.
+        assert_eq!(tiff.len(), 26);
+        tiff.extend_from_slice(&2u16.to_le_bytes());
+        tiff.extend_from_slice(&0xA001u16.to_le_bytes());
+        tiff.extend_from_slice(&3u16.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&color_space.to_le_bytes());
+        tiff.extend_from_slice(&0u16.to_le_bytes());
+        tiff.extend_from_slice(&0xA005u16.to_le_bytes());
+        tiff.extend_from_slice(&4u16.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&56u32.to_le_bytes());
+        tiff.extend_from_slice(&0u32.to_le_bytes());
+        // InteropIFD at 56: 1 entry -> InteropIndex (0x0001) ASCII 4 bytes inline.
+        assert_eq!(tiff.len(), 56);
+        tiff.extend_from_slice(&1u16.to_le_bytes());
+        tiff.extend_from_slice(&0x0001u16.to_le_bytes());
+        tiff.extend_from_slice(&2u16.to_le_bytes());
+        tiff.extend_from_slice(&4u32.to_le_bytes());
+        tiff.extend_from_slice(&interop_index);
+        tiff.extend_from_slice(&0u32.to_le_bytes());
+
+        let mut app1 = b"Exif\0\0".to_vec();
+        app1.extend_from_slice(&tiff);
+        app1
+    }
+
+    #[test]
+    fn dcf_adobe_rgb_jpeg_converts_to_srgb_on_full_and_scaled_paths() {
+        // Pure green (0, 200, 0) in Adobe RGB maps to a noticeably brighter,
+        // more saturated green in sRGB than untagged sRGB (0, 200, 0).
+        let img = image::RgbImage::from_pixel(32, 32, image::Rgb([0, 200, 0]));
+        let mut base = Vec::new();
+        img.write_to(&mut Cursor::new(&mut base), image::ImageFormat::Jpeg)
+            .unwrap();
+        let dcf_app1 = build_dcf_exif_app1(0xFFFF, *b"R03\0");
+        let with_dcf = inject_jpeg_segment(&base, 0xE1, &dcf_app1);
+
+        let untagged = DecodedImage::load_from_memory(&base).unwrap();
+        assert!(matches!(
+            untagged.color_profile,
+            ColorProfileStatus::AssumedSrgb
+        ));
+
+        let converted = DecodedImage::load_from_memory(&with_dcf).unwrap();
+        assert!(matches!(
+            converted.color_profile,
+            ColorProfileStatus::ConvertedToSrgb
+        ));
+        // Adobe RGB green has wider chromaticity; converting to sRGB shifts RGB values.
+        assert_ne!(&converted.rgba[..3], &untagged.rgba[..3]);
+
+        // R98 (sRGB DCF) must remain AssumedSrgb.
+        let srgb_app1 = build_dcf_exif_app1(1, *b"R98\0");
+        let with_r98 = inject_jpeg_segment(&base, 0xE1, &srgb_app1);
+        let r98_decoded = DecodedImage::load_from_memory(&with_r98).unwrap();
+        assert!(matches!(
+            r98_decoded.color_profile,
+            ColorProfileStatus::AssumedSrgb
+        ));
+
+        // Scaled JPEG path honors DCF Adobe RGB too.
+        let large_base = synthetic_gradient_jpeg(1600, 1200);
+        let large_dcf = inject_jpeg_segment(&large_base, 0xE1, &dcf_app1);
+        let (scaled, full_dims) = DecodedImage::try_decode_jpeg_scaled(
+            &large_dcf,
+            super::JpegScaleHint::for_min_long_edge(400),
+            super::DecodeGeneration::unconditional(),
+        )
+        .unwrap()
+        .expect("large DCF JPEG scales");
+        assert_eq!(full_dims, (1600, 1200));
+        assert!(matches!(
+            scaled.color_profile,
+            ColorProfileStatus::ConvertedToSrgb
+        ));
+    }
+
+    #[test]
+    fn neighbor_viewport_hint_only_scales_large_sensor_jpegs() {
+        let hint = super::JpegScaleHint::for_neighbor_viewport(1920);
+        // 1600x1200 = 7.68 MiB RGBA (< 32 MiB threshold) -> stay full resolution.
+        assert_eq!(super::choose_jpeg_dct_scale(1600, 1200, hint), None);
+        // 4096x2048 = 33.5 MiB RGBA (> 32 MiB) -> 1/2 scale (2048x1024 covers 1920).
+        assert_eq!(
+            super::choose_jpeg_dct_scale(4096, 2048, hint),
+            Some(zune_jpeg::JpegScale::Half)
+        );
+        // 8192x5456 (multiple of 16, 179 MiB RGBA) -> 1/4 scale (2048x1364 covers 1920).
+        assert_eq!(
+            super::choose_jpeg_dct_scale(8192, 5456, hint),
+            Some(zune_jpeg::JpegScale::Quarter)
+        );
+        // Non-16-multiple height stays on full decode.
+        assert_eq!(super::choose_jpeg_dct_scale(8192, 5464, hint), None);
     }
 
     #[test]

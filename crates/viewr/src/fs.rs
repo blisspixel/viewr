@@ -147,7 +147,11 @@ pub(crate) struct DirectoryStamp {
     child_count: u32,
 }
 
+const DIRECTORY_STAMP_FAST_COUNT_THRESHOLD: u32 = 256;
+const DIRECTORY_STAMP_PERIODIC_RECOUNT_TICKS: u32 = 8;
+
 /// Snapshot the ordinary directory at `path` without following its final component.
+#[cfg(test)]
 #[must_use]
 pub(crate) fn directory_stamp(path: &Path) -> Option<DirectoryStamp> {
     let source = DirectorySource::open(path).ok()?;
@@ -163,6 +167,42 @@ pub(crate) fn directory_stamp(path: &Path) -> Option<DirectoryStamp> {
     Some(DirectoryStamp {
         identity: source.identity,
         version: file_version(&source.file, &metadata).ok()?,
+        child_count,
+    })
+}
+
+/// Version-first directory stamp for periodic coherence polling.
+///
+/// For folders with more than 256 entries, skips the full `read_dir` walk on
+/// ticks where the directory's native identity and version (`mtime`/`ctime`)
+/// match `previous`, while still recounting on every 8th tick to catch
+/// coarse-timestamp same-tick mutations.
+#[must_use]
+pub(crate) fn directory_stamp_for_watch(
+    path: &Path,
+    previous: Option<DirectoryStamp>,
+    poll_tick: u32,
+) -> Option<DirectoryStamp> {
+    let source = DirectorySource::open(path).ok()?;
+    let metadata = source.file.metadata().ok()?;
+    metadata_is_plain_directory(&metadata).then_some(())?;
+    let version = file_version(&source.file, &metadata).ok()?;
+    if let Some(prev) = previous
+        && prev.identity == source.identity
+        && prev.version == version
+        && prev.child_count > DIRECTORY_STAMP_FAST_COUNT_THRESHOLD
+        && !poll_tick.is_multiple_of(DIRECTORY_STAMP_PERIODIC_RECOUNT_TICKS)
+    {
+        return Some(prev);
+    }
+    let mut child_count = 0_u32;
+    for entry in std::fs::read_dir(path).ok()? {
+        let _ = entry;
+        child_count = child_count.saturating_add(1);
+    }
+    Some(DirectoryStamp {
+        identity: source.identity,
+        version,
         child_count,
     })
 }
@@ -422,12 +462,19 @@ fn cng_status_error(status: i32) -> io::Error {
 /// cached, or prepared for a guarded action. Identity values and paths are deliberately never exposed.
 /// An accepted source may also retain an in-memory SHA-256 of its bytes. That
 /// digest is not an identifier and is never logged or written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RangedContentWitness {
+    ranges: Vec<(u64, u64)>,
+    digest: [u8; SHA256_BYTES],
+}
+
 pub(crate) struct ImageSource {
     file: std::fs::File,
     cursor: Mutex<()>,
     identity: Option<FileIdentity>,
     version: Option<FileVersion>,
     content_digest: Option<[u8; SHA256_BYTES]>,
+    ranged_witness: Option<Box<RangedContentWitness>>,
     accepted_path: Option<PathBuf>,
     markable: bool,
 }
@@ -473,6 +520,7 @@ impl PathIdentitySource {
             identity: Some(identity),
             version: Some(version),
             content_digest: None,
+            ranged_witness: None,
             accepted_path: None,
             markable: true,
         }))
@@ -530,6 +578,17 @@ impl ImageSource {
         Self::open_with_witness_while(path, true, keep_going)
     }
 
+    /// Open a camera RAW preview container without hashing the full sensor file up front.
+    ///
+    /// Callers must attach either a ranged preview witness or full-file witness before
+    /// publishing pixels or authorizing any check on this source.
+    pub(crate) fn open_preview_while(
+        path: &Path,
+        keep_going: impl FnMut() -> bool,
+    ) -> io::Result<Self> {
+        Self::open_with_witness_while(path, false, keep_going)
+    }
+
     fn open_with_witness_while(
         path: &Path,
         capture_content_witness: bool,
@@ -582,6 +641,20 @@ impl ImageSource {
         )
     }
 
+    /// Open a regular camera RAW preview container without hashing up front.
+    pub(crate) fn open_regular_preview_while(
+        path: &Path,
+        keep_going: impl FnMut() -> bool,
+    ) -> io::Result<Self> {
+        Self::from_opened_file(
+            open_regular_no_follow(path)?,
+            true,
+            Some(path.to_path_buf()),
+            false,
+            keep_going,
+        )
+    }
+
     /// Open an automatically discovered entry without following its final link
     /// and require the same filesystem object observed by the folder scan.
     #[cfg(test)]
@@ -596,6 +669,15 @@ impl ImageSource {
         keep_going: impl FnMut() -> bool,
     ) -> io::Result<Self> {
         Self::open_scanned_with_witness_while(path, provenance, true, keep_going)
+    }
+
+    /// Open a scanned camera RAW preview container without hashing up front.
+    pub(crate) fn open_scanned_preview_while(
+        path: &Path,
+        provenance: ScanProvenance,
+        keep_going: impl FnMut() -> bool,
+    ) -> io::Result<Self> {
+        Self::open_scanned_with_witness_while(path, provenance, false, keep_going)
     }
 
     fn open_scanned_with_witness_while(
@@ -665,6 +747,24 @@ impl ImageSource {
     /// Reopen a renamed regular pathname only when it is still the exact same
     /// filesystem object with the exact same retained content witness.
     pub(crate) fn reopen_renamed_same_content(&self, path: &Path) -> io::Result<Self> {
+        if let Some(witness) = &self.ranged_witness {
+            let mut refreshed = Self::open_regular_preview_while(path, || true)?;
+            if !self.same_object(&refreshed) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "restored path does not name the retained source object",
+                ));
+            }
+            let current_digest = sha256_ranges_while(&refreshed.file, &witness.ranges, || true)?;
+            if current_digest == witness.digest {
+                refreshed.ranged_witness = Some(witness.clone());
+                return Ok(refreshed);
+            }
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "renamed path content changed from the retained source",
+            ));
+        }
         let refreshed = self.reopen_current_regular(path)?;
         if self.content_digest.is_some() && self.content_digest == refreshed.content_digest {
             Ok(refreshed)
@@ -674,6 +774,29 @@ impl ImageSource {
                 "renamed path content changed from the retained source",
             ))
         }
+    }
+
+    /// Attach a full-file SHA-256 witness computed from bytes already read from this handle.
+    pub(crate) fn set_full_witness(&mut self, digest: [u8; SHA256_BYTES]) {
+        self.content_digest = Some(digest);
+        self.ranged_witness = None;
+    }
+
+    /// Attach a ranged SHA-256 witness over the exact `(offset, len)` ranges read for a RAW preview.
+    pub(crate) fn set_ranged_witness(
+        &mut self,
+        ranges: Vec<(u64, u64)>,
+        digest: [u8; SHA256_BYTES],
+    ) {
+        self.content_digest = None;
+        self.ranged_witness = Some(Box::new(RangedContentWitness { ranges, digest }));
+    }
+
+    /// Duplicate the underlying file handle for scoped single-owner ranged preview reads.
+    pub(crate) fn try_clone_file(&self) -> io::Result<std::fs::File> {
+        let mut file = self.file.try_clone()?;
+        file.seek(SeekFrom::Start(0))?;
+        Ok(file)
     }
 
     fn from_opened_file(
@@ -721,6 +844,7 @@ impl ImageSource {
             identity,
             version,
             content_digest,
+            ranged_witness: None,
             accepted_path,
             markable,
         })
@@ -793,9 +917,9 @@ impl ImageSource {
         let Some(expected_version) = self.version else {
             return false;
         };
-        let Some(expected_digest) = self.content_digest else {
+        if self.content_digest.is_none() && self.ranged_witness.is_none() {
             return false;
-        };
+        }
         if !keep_going() {
             return false;
         }
@@ -807,11 +931,16 @@ impl ImageSource {
                 file_version(&self.file, &metadata).is_ok_and(|current| current == expected_version)
             })
         };
-        version_matches()
-            && sha256_file_while(&self.file, MAX_ACCEPTED_SOURCE_BYTES, &mut *keep_going)
+        let content_matches = if let Some(expected_digest) = self.content_digest {
+            sha256_file_while(&self.file, MAX_ACCEPTED_SOURCE_BYTES, &mut *keep_going)
                 .is_ok_and(|digest| digest == expected_digest)
-            && version_matches()
-            && keep_going()
+        } else if let Some(witness) = &self.ranged_witness {
+            sha256_ranges_while(&self.file, &witness.ranges, &mut *keep_going)
+                .is_ok_and(|digest| digest == witness.digest)
+        } else {
+            false
+        };
+        version_matches() && content_matches && version_matches() && keep_going()
     }
 
     /// Whether another retained source names the exact same filesystem object.
@@ -1109,11 +1238,15 @@ impl ImageSource {
         file: &std::fs::File,
         keep_going: &mut impl FnMut() -> bool,
     ) -> io::Result<bool> {
-        let expected_digest = self
-            .content_digest
-            .ok_or_else(|| io::Error::other("accepted source has no full content witness"))?;
-        sha256_file_while(file, MAX_ACCEPTED_SOURCE_BYTES, keep_going)
-            .map(|digest| digest == expected_digest)
+        if let Some(expected_digest) = self.content_digest {
+            return sha256_file_while(file, MAX_ACCEPTED_SOURCE_BYTES, keep_going)
+                .map(|digest| digest == expected_digest);
+        }
+        if let Some(witness) = &self.ranged_witness {
+            return sha256_ranges_while(file, &witness.ranges, keep_going)
+                .map(|digest| digest == witness.digest);
+        }
+        Err(io::Error::other("accepted source has no content witness"))
     }
 
     /// Whether `path` currently names the retained filesystem object, ignoring
@@ -2817,6 +2950,104 @@ fn digest_witness(
                 io::ErrorKind::InvalidData,
                 "image source grew while its content witness was computed",
             ));
+        }
+        ensure_source_work_current(keep_going)?;
+        hash.finalize_digest()
+    })();
+    let rewind = reader.seek(SeekFrom::Start(0));
+    match (digest, rewind) {
+        (Err(error), _) | (Ok(_), Err(error)) => Err(error),
+        (Ok(digest), Ok(_)) => Ok(digest),
+    }
+}
+
+/// Hash a slice sequence with the platform's hardware-accelerated SHA-256 witness.
+pub(crate) fn sha256_slices(slices: &[&[u8]]) -> io::Result<[u8; SHA256_BYTES]> {
+    #[cfg(target_os = "windows")]
+    {
+        let algorithm = Sha256Algorithm::open()?;
+        let mut hash = Sha256Hash::new(&algorithm)?;
+        for slice in slices {
+            hash.absorb(slice)?;
+        }
+        hash.finalize_digest()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let mut hash = ContentSha256::new();
+        for slice in slices {
+            hash.absorb(slice)?;
+        }
+        hash.finalize_digest()
+    }
+}
+
+fn sha256_ranges_while(
+    file: &std::fs::File,
+    ranges: &[(u64, u64)],
+    mut keep_going: impl FnMut() -> bool,
+) -> io::Result<[u8; SHA256_BYTES]> {
+    #[cfg(target_os = "windows")]
+    {
+        let algorithm = Sha256Algorithm::open()?;
+        let hash = Sha256Hash::new(&algorithm)?;
+        digest_ranges_witness(file, ranges, &mut keep_going, hash)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        digest_ranges_witness(file, ranges, &mut keep_going, ContentSha256::new())
+    }
+}
+
+fn digest_ranges_witness(
+    file: &std::fs::File,
+    ranges: &[(u64, u64)],
+    keep_going: &mut impl FnMut() -> bool,
+    mut hash: impl WitnessDigest,
+) -> io::Result<[u8; SHA256_BYTES]> {
+    ensure_source_work_current(keep_going)?;
+    let declared_bytes = file.metadata()?.len();
+    if declared_bytes > MAX_ACCEPTED_SOURCE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "image source exceeds the content-witness limit",
+        ));
+    }
+    let mut reader = file.try_clone()?;
+    let digest = (|| {
+        let mut buffer = vec![0_u8; CONTENT_WITNESS_CHUNK_BYTES];
+        for &(offset, len) in ranges {
+            if offset
+                .checked_add(len)
+                .is_none_or(|end| end > declared_bytes)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "ranged content witness exceeds current file size",
+                ));
+            }
+            reader.seek(SeekFrom::Start(offset))?;
+            let mut remaining = len;
+            while remaining != 0 {
+                ensure_source_work_current(keep_going)?;
+                let buffer_bytes = u64::try_from(buffer.len()).unwrap_or(u64::MAX);
+                let chunk = usize::try_from(remaining.min(buffer_bytes))
+                    .map_err(|_| io::Error::other("content-witness chunk is not representable"))?;
+                let read = reader.read(&mut buffer[..chunk])?;
+                ensure_source_work_current(keep_going)?;
+                if read == 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "image source shrank while ranged content witness was computed",
+                    ));
+                }
+                hash.absorb(&buffer[..read])?;
+                let read_u64 = u64::try_from(read)
+                    .map_err(|_| io::Error::other("content-witness read is not representable"))?;
+                remaining = remaining
+                    .checked_sub(read_u64)
+                    .ok_or_else(|| io::Error::other("content-witness read exceeded its bound"))?;
+            }
         }
         ensure_source_work_current(keep_going)?;
         hash.finalize_digest()
@@ -4931,5 +5162,65 @@ mod tests {
             source.open_verified_file_while(&path, || true).unwrap_err(),
             super::ImageSourceMatch::Changed
         );
+    }
+
+    #[test]
+    fn ranged_content_witness_verifies_ranges_reopens_renames_and_rejects_mutation() {
+        let workspace = TempWorkspace::new("ranged_witness").unwrap();
+        let path = workspace.path().join("sample.cr3");
+        let mut payload = vec![0x11_u8; 4096];
+        payload[2048..2064].copy_from_slice(b"preview-jpeg-dat");
+        fs::write(&path, &payload).unwrap();
+
+        let mut source = super::ImageSource::open_preview_while(&path, || true).unwrap();
+        assert!(!source.version_is_current());
+
+        let ranges = vec![(0_u64, 128_u64), (2048_u64, 16_u64)];
+        let digest = super::sha256_slices(&[&payload[..128], &payload[2048..2064]]).unwrap();
+        source.set_ranged_witness(ranges, digest);
+        assert!(source.version_is_current());
+        assert_eq!(source.matches_path(&path), super::ImageSourceMatch::Same);
+
+        let renamed = workspace.path().join("renamed.cr3");
+        fs::rename(&path, &renamed).unwrap();
+        let reopened = source.reopen_renamed_same_content(&renamed).unwrap();
+        assert!(reopened.version_is_current());
+
+        // Mutating bytes inside a witnessed range must fail verification.
+        let mut mutated = payload.clone();
+        mutated[2050] ^= 0xFF;
+        fs::write(&renamed, &mut mutated).unwrap();
+        assert!(!reopened.version_is_current());
+        assert!(reopened.reopen_renamed_same_content(&renamed).is_err());
+    }
+
+    #[test]
+    fn directory_stamp_for_watch_recounts_small_and_version_changed_folders() {
+        let workspace = tempfile::tempdir().unwrap();
+        fs::write(workspace.path().join("a.png"), b"a").unwrap();
+        let initial = super::directory_stamp(workspace.path()).unwrap();
+        assert_eq!(initial.child_count, 1);
+
+        // Small directory always recounts immediately on tick 1.
+        let unchanged =
+            super::directory_stamp_for_watch(workspace.path(), Some(initial), 1).unwrap();
+        assert!(unchanged == initial);
+
+        fs::write(workspace.path().join("b.png"), b"b").unwrap();
+        let updated = super::directory_stamp_for_watch(workspace.path(), Some(initial), 1).unwrap();
+        assert_eq!(updated.child_count, 2);
+
+        // Large-folder fast path skips read_dir when identity+version match on
+        // non-periodic ticks, then recounts on every 8th tick.
+        let simulated_large = super::DirectoryStamp {
+            child_count: 512,
+            ..updated
+        };
+        let fast =
+            super::directory_stamp_for_watch(workspace.path(), Some(simulated_large), 3).unwrap();
+        assert_eq!(fast.child_count, 512);
+        let periodic =
+            super::directory_stamp_for_watch(workspace.path(), Some(simulated_large), 8).unwrap();
+        assert_eq!(periodic.child_count, 2);
     }
 }

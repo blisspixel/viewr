@@ -16,8 +16,11 @@
 
 #![allow(missing_docs)] // binary entry; module docs live above
 
-use std::io::{IsTerminal, Write};
-use viewr_protocol::{WorkerColorProfile, WorkerResponse};
+use std::io::{IsTerminal, Read, Write};
+use viewr_protocol::raw_preview::{SparseBytes, SparsePreviewPlan, plan_sparse_raw_previews};
+use viewr_protocol::{
+    MAX_RANGE_ROUNDS, MAX_TOTAL_RANGE_BYTES, WorkerColorProfile, WorkerRequest, WorkerResponse,
+};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -81,7 +84,7 @@ fn main() {
     let mut input = stdin.lock();
 
     loop {
-        let request = match viewr_protocol::read_decode_request(&mut input) {
+        let request = match viewr_protocol::read_worker_request(&mut input) {
             Ok(Some(request)) => request,
             Ok(None) => break,
             Err(error) => {
@@ -93,51 +96,151 @@ fn main() {
             }
         };
 
-        if request.format == viewr_protocol::PROBE_FORMAT && request.encoded.is_empty() {
-            if !send_response(&mut stdout, &WorkerResponse::Probe) {
-                break;
-            }
-            continue;
-        }
-
-        match decode_input(&request.format, &request.encoded).and_then(validate_decoded) {
-            Ok(decoded) => {
-                let DecodedOutput {
-                    width,
-                    height,
-                    rgba,
-                    color_profile,
-                } = decoded;
-                if !send_response(
-                    &mut stdout,
-                    &WorkerResponse::PixelStream {
-                        width,
-                        height,
-                        color_profile,
-                    },
-                ) {
-                    break;
+        match request {
+            WorkerRequest::Whole(request) => {
+                if request.format == viewr_protocol::PROBE_FORMAT && request.encoded.is_empty() {
+                    if !send_response(&mut stdout, &WorkerResponse::Probe) {
+                        break;
+                    }
+                    continue;
                 }
-                if stdout
-                    .write_all(&rgba)
-                    .and_then(|()| stdout.flush())
-                    .is_err()
+                if !handle_whole_request(&mut input, &mut stdout, &request.format, &request.encoded)
                 {
                     break;
                 }
-                drop(rgba);
-
-                if viewr_protocol::read_ack(&mut input).is_err() {
-                    break;
-                }
             }
-            Err(e) => {
-                if !send_response(&mut stdout, &worker_error(e)) {
+            WorkerRequest::RangedPreviewStart {
+                format,
+                total_len,
+                prefix,
+            } => {
+                if !handle_ranged_preview_request(
+                    &mut input,
+                    &mut stdout,
+                    &format,
+                    total_len,
+                    prefix,
+                ) {
                     break;
                 }
             }
         }
     }
+}
+
+fn send_decoded_pixels(
+    input: &mut impl Read,
+    stdout: &mut impl Write,
+    decoded: DecodedOutput,
+) -> bool {
+    let DecodedOutput {
+        width,
+        height,
+        rgba,
+        color_profile,
+    } = decoded;
+    if !send_response(
+        stdout,
+        &WorkerResponse::PixelStream {
+            width,
+            height,
+            color_profile,
+        },
+    ) {
+        return false;
+    }
+    if stdout
+        .write_all(&rgba)
+        .and_then(|()| stdout.flush())
+        .is_err()
+    {
+        return false;
+    }
+    drop(rgba);
+    viewr_protocol::read_ack(input).is_ok()
+}
+
+fn handle_whole_request(
+    input: &mut impl Read,
+    stdout: &mut impl Write,
+    format: &str,
+    encoded: &[u8],
+) -> bool {
+    match decode_input(format, encoded).and_then(validate_decoded) {
+        Ok(decoded) => send_decoded_pixels(input, stdout, decoded),
+        Err(e) => send_response(stdout, &worker_error(e)),
+    }
+}
+
+fn handle_ranged_preview_request(
+    input: &mut impl Read,
+    stdout: &mut impl Write,
+    format: &str,
+    total_len: u64,
+    prefix: Vec<u8>,
+) -> bool {
+    if !matches!(
+        format,
+        "cr2" | "cr3" | "nef" | "arw" | "dng" | "rw2" | "orf" | "raf"
+    ) {
+        return send_response(
+            stdout,
+            &worker_error("ranged preview is only supported for camera RAW containers"),
+        );
+    }
+    let mut sparse = SparseBytes::new(total_len, prefix);
+    let mut fetched_bytes = 0_u64;
+
+    for round in 0..=MAX_RANGE_ROUNDS {
+        match plan_sparse_raw_previews(format, &sparse) {
+            SparsePreviewPlan::Ready(candidates) => {
+                if let Some(decoded) = dng_preview::decode_sparse_candidates(&sparse, &candidates)
+                    .and_then(|out| validate_decoded(out).ok())
+                {
+                    return send_decoded_pixels(input, stdout, decoded);
+                }
+                return send_response(
+                    stdout,
+                    &worker_error(viewr_protocol::FormatRefusal::Raw.message(raw_refusal_detail())),
+                );
+            }
+            SparsePreviewPlan::NoPreview => {
+                return send_response(
+                    stdout,
+                    &worker_error(viewr_protocol::FormatRefusal::Raw.message(raw_refusal_detail())),
+                );
+            }
+            SparsePreviewPlan::FallbackWholeFile => {
+                return send_response(stdout, &WorkerResponse::FallbackWholeFile);
+            }
+            SparsePreviewPlan::NeedRanges(ranges) => {
+                let round_bytes = ranges
+                    .iter()
+                    .try_fold(0_u64, |acc, r| acc.checked_add(r.len));
+                let within_budget = round < MAX_RANGE_ROUNDS
+                    && round_bytes
+                        .and_then(|bytes| fetched_bytes.checked_add(bytes))
+                        .is_some_and(|sum| sum <= MAX_TOTAL_RANGE_BYTES);
+                if !within_budget {
+                    return send_response(stdout, &WorkerResponse::FallbackWholeFile);
+                }
+                if !send_response(stdout, &WorkerResponse::NeedRanges(ranges)) {
+                    return false;
+                }
+                let Ok(chunks) = viewr_protocol::read_range_reply(input) else {
+                    return false;
+                };
+                for chunk in chunks {
+                    let Ok(len_u64) = u64::try_from(chunk.bytes.len()) else {
+                        return false;
+                    };
+                    fetched_bytes = fetched_bytes.saturating_add(len_u64);
+                    sparse.add_chunk(chunk.offset, chunk.bytes);
+                }
+            }
+        }
+    }
+    send_response(stdout, &WorkerResponse::FallbackWholeFile)
 }
 
 fn send_response(writer: &mut impl Write, response: &WorkerResponse) -> bool {

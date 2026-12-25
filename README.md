@@ -17,7 +17,8 @@ tool to check the official release page.
 ![viewr displaying an alpine lake in Dark appearance with File, Edit, View, Tools, and Help menus](docs/screenshots/viewr-dark-example.png)
 
 *Programmatic application-only capture of a repository-safe synthetic scene. For
-docked panels, appearance presets, collage, and Two-Up Compare, see
+docked panels with live histogram, Two-Up Compare, Full-Image Collage, Crop with
+composition guides and straighten, and Print Preview with soft-proofing, see
 [Design](docs/DESIGN.md).*
 
 ## Highlights
@@ -77,22 +78,27 @@ migration, or building from source, see [Installing viewr](docs/INSTALL.md).
 
 ## Capabilities
 
-- **Formats:** JPEG, PNG, GIF, WebP, TIFF, SVG, JPEG XL, OpenEXR, and common
-  bitmaps, with bounded animation and multi-page/icon navigation. DNG, ARW,
-  CR2, CR3, NEF, RAF, ORF, and RW2 files show their largest decodable embedded
-  baseline JPEG as a labelled preview; full camera RAW sensor decoding stays
-  tracked in [#185](https://github.com/blisspixel/viewr/issues/185). See
+- **Formats:** JPEG (including DCF 2.0 Adobe RGB EXIF conversion), PNG, GIF,
+  WebP, TIFF, SVG, JPEG XL, OpenEXR, and common bitmaps, with bounded animation
+  and multi-page/icon navigation. DNG, ARW, CR2, CR3, NEF, RAF, ORF, and RW2
+  files read only bounded header and preview ranges inside the sandboxed worker
+  to show their largest decodable embedded baseline JPEG as a labelled preview;
+  full camera RAW sensor decoding stays tracked in
+  [#185](https://github.com/blisspixel/viewr/issues/185). See
   [Formats](docs/FORMATS.md).
 - **Culling and ratings:** Standard 0-to-5 XMP ratings written directly to
   supported JPEG files with fail-closed identity checks, minimum-star and
-  Unrated session filters, optional Advance after rating, and system Trash with
-  receipt-bound Undo. See [Ratings](docs/RATINGS.md).
-- **Light editing and privacy:** Non-destructive in-memory rotate, flip, crop
-  with horizon straighten, and Spot Heal; Save As strips supported metadata by
+  Unrated session filters, session-only RAW+JPEG pair collapsing, optional
+  Advance after rating, and system Trash with receipt-bound Undo. See
+  [Ratings](docs/RATINGS.md).
+- **Light editing, printing, and privacy:** Non-destructive in-memory rotate,
+  flip, crop with composition guides and horizon straighten, resize, and Spot
+  Heal; actual-size Print preview with exact-point PDF export and session-only
+  ICC soft-proofing with gamut warning; Save As strips supported metadata by
   default (losslessly removing JPEG APP1/XMP/IPTC/COM/thumbnail segments when no
-  pixel edit, ICC profile, or non-identity orientation prevents it) and accepts
-  clipboard images via `Ctrl/Cmd+V` while showing a presence-only Source
-  Privacy summary.
+  pixel edit, ICC profile, DCF Adobe RGB tag, or non-identity orientation
+  prevents it) and accepts clipboard images via `Ctrl/Cmd+V` while showing a
+  presence-only Source Privacy summary.
 - **Localization and accessibility:** Follows OS language by default (English,
   Spanish, French, German in File > Preferences), supports OS text scaling, and
   exposes keyboard-first controls with AccessKit names. See

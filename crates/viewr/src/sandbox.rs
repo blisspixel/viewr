@@ -22,7 +22,7 @@ const WORKER_TERMINATION_GRACE: Duration = Duration::from_secs(2);
 const WORKER_CANCELLATION_POLL: Duration = Duration::from_millis(25);
 const MAX_IDLE_WORKERS: usize = 2;
 
-/// Decode via the isolated `viewr-decode` worker (AVIF / HEIC / RAW paths).
+/// Decode via the isolated `viewr-decode` worker (AVIF / HEIC paths).
 pub(crate) fn load_via_worker(
     path: &Path,
     file: crate::fs::ImageSourceReader<'_>,
@@ -49,6 +49,236 @@ pub(crate) fn load_via_worker(
         generation,
     )?;
     finish_worker_output(output, generation)
+}
+
+/// Decode a camera RAW embedded JPEG preview using bounded positional reads
+/// when the container exceeds the initial prefix, falling back transparently
+/// to whole-file transfer when a container layout requires it.
+///
+/// Attaches either a ranged content witness (covering every byte actually read)
+/// or a full-file content witness onto `source` before returning.
+pub(crate) fn load_via_worker_ranged_preview(
+    path: &Path,
+    source: &mut crate::fs::ImageSource,
+    generation: DecodeGeneration<'_>,
+) -> Result<DecodedImage, Error> {
+    let format = worker_format(path)?;
+    let file = source
+        .try_clone_file()
+        .map_err(|error| Error::Decode(format!("failed to clone worker input handle: {error}")))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| Error::Decode(format!("failed to inspect open worker input: {error}")))?;
+    if !metadata.is_file() {
+        return Err(Error::Decode("worker input must be a regular file".into()));
+    }
+    let total_len = metadata.len();
+    if total_len > viewr_protocol::MAX_ENCODED_INPUT_BYTES {
+        return Err(Error::Decode(
+            "encoded input exceeds worker safety limit".into(),
+        ));
+    }
+
+    let prefix_cap = u64::try_from(viewr_protocol::MAX_RAW_PREFIX_BYTES).unwrap_or(u64::MAX);
+    if total_len <= prefix_cap {
+        let reader = source
+            .clone_for_decode()
+            .map_err(|error| Error::Decode(format!("failed to open worker input: {error}")))?;
+        let encoded = read_bounded_input_if_current(reader, generation)?;
+        let digest = crate::fs::sha256_slices(&[&encoded])
+            .map_err(|error| Error::Decode(format!("failed to witness worker input: {error}")))?;
+        source.set_full_witness(digest);
+        generation
+            .ensure_current()
+            .map_err(|error| Error::Decode(error.to_string()))?;
+        let worker = get_worker()?;
+        generation
+            .ensure_current()
+            .map_err(|error| Error::Decode(error.to_string()))?;
+        let output = run_worker_request_with_timeout(
+            worker,
+            format,
+            encoded,
+            WORKER_REQUEST_TIMEOUT,
+            WORKER_TERMINATION_GRACE,
+            generation,
+        )?;
+        return finish_worker_output(output, generation);
+    }
+
+    generation
+        .ensure_current()
+        .map_err(|error| Error::Decode(error.to_string()))?;
+    let worker = get_worker()?;
+    generation
+        .ensure_current()
+        .map_err(|error| Error::Decode(error.to_string()))?;
+
+    let format_for_ranged = format.clone();
+    let ranged_result = run_worker_operation_with_cancellation(
+        worker,
+        WORKER_REQUEST_TIMEOUT,
+        WORKER_TERMINATION_GRACE,
+        generation,
+        move |worker| {
+            exchange_ranged_preview_with_worker(worker, &format_for_ranged, total_len, file)
+        },
+    )?;
+
+    match ranged_result {
+        RangedWorkerOutcome::Decoded {
+            output,
+            ranges,
+            digest,
+        } => {
+            source.set_ranged_witness(ranges, digest);
+            finish_worker_output(output, generation)
+        }
+        RangedWorkerOutcome::FallbackWholeFile => {
+            let reader = source
+                .clone_for_decode()
+                .map_err(|error| Error::Decode(format!("failed to open worker input: {error}")))?;
+            let encoded = read_bounded_input_if_current(reader, generation)?;
+            let digest = crate::fs::sha256_slices(&[&encoded]).map_err(|error| {
+                Error::Decode(format!("failed to witness worker input: {error}"))
+            })?;
+            source.set_full_witness(digest);
+            generation
+                .ensure_current()
+                .map_err(|error| Error::Decode(error.to_string()))?;
+            let worker = get_worker()?;
+            let output = run_worker_request_with_timeout(
+                worker,
+                format,
+                encoded,
+                WORKER_REQUEST_TIMEOUT,
+                WORKER_TERMINATION_GRACE,
+                generation,
+            )?;
+            finish_worker_output(output, generation)
+        }
+    }
+}
+
+enum RangedWorkerOutcome {
+    Decoded {
+        output: WorkerDecodedOutput,
+        ranges: Vec<(u64, u64)>,
+        digest: [u8; 32],
+    },
+    FallbackWholeFile,
+}
+
+fn read_exact_range_from_file(
+    file: &mut std::fs::File,
+    offset: u64,
+    len: u64,
+    total_len: u64,
+) -> Result<Vec<u8>, Error> {
+    use std::io::{Seek, SeekFrom};
+
+    if len == 0 || offset.checked_add(len).is_none_or(|end| end > total_len) {
+        return Err(Error::Decode(
+            "worker requested out-of-bounds byte range".into(),
+        ));
+    }
+    let len_usize = usize::try_from(len)
+        .map_err(|_| Error::Decode("worker byte range is not representable".into()))?;
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(len_usize)
+        .map_err(|_| Error::Decode("not enough memory for worker byte range".into()))?;
+    buf.resize(len_usize, 0);
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|error| Error::Decode(format!("failed to seek worker input: {error}")))?;
+    file.read_exact(&mut buf)
+        .map_err(|error| Error::Decode(format!("failed to read worker range: {error}")))?;
+    Ok(buf)
+}
+
+fn exchange_ranged_preview_with_worker(
+    worker: &mut DaemonWorker,
+    format: &str,
+    total_len: u64,
+    mut file: std::fs::File,
+) -> Result<RangedWorkerOutcome, Error> {
+    use std::io::Write;
+
+    let prefix_len =
+        total_len.min(u64::try_from(viewr_protocol::MAX_RAW_PREFIX_BYTES).unwrap_or(u64::MAX));
+    let prefix = read_exact_range_from_file(&mut file, 0, prefix_len, total_len)?;
+    let mut witnessed_ranges: Vec<(u64, u64)> = vec![(0, prefix_len)];
+    let mut witnessed_chunks: Vec<Vec<u8>> = vec![prefix.clone()];
+
+    viewr_protocol::write_ranged_preview_start(&mut worker.stdin, format, total_len, &prefix)
+        .map_err(|error| Error::Decode(format!("failed to send ranged worker input: {error}")))?;
+    worker
+        .stdin
+        .flush()
+        .map_err(|error| Error::Decode(format!("failed to flush ranged worker input: {error}")))?;
+    drop(prefix);
+
+    let mut total_served = 0_u64;
+    for _round in 0..=viewr_protocol::MAX_RANGE_ROUNDS {
+        let response = viewr_protocol::read_worker_response(&mut worker.stdout)
+            .map_err(|error| Error::Decode(format!("failed to read worker response: {error}")))?;
+        match response {
+            viewr_protocol::WorkerResponse::PixelStream {
+                width,
+                height,
+                color_profile,
+            } => {
+                let output = receive_pixel_stream(worker, width, height, color_profile)?;
+                let slices: Vec<&[u8]> = witnessed_chunks.iter().map(Vec::as_slice).collect();
+                let digest = crate::fs::sha256_slices(&slices).map_err(|error| {
+                    Error::Decode(format!("failed to witness ranged worker input: {error}"))
+                })?;
+                return Ok(RangedWorkerOutcome::Decoded {
+                    output,
+                    ranges: witnessed_ranges,
+                    digest,
+                });
+            }
+            viewr_protocol::WorkerResponse::NeedRanges(ranges) => {
+                let mut reply_chunks = Vec::with_capacity(ranges.len());
+                for range in ranges {
+                    total_served = total_served
+                        .checked_add(range.len)
+                        .filter(|&sum| sum <= viewr_protocol::MAX_TOTAL_RANGE_BYTES)
+                        .ok_or_else(|| {
+                            Error::Decode("worker exceeded ranged preview byte limit".into())
+                        })?;
+                    let bytes =
+                        read_exact_range_from_file(&mut file, range.offset, range.len, total_len)?;
+                    witnessed_ranges.push((range.offset, range.len));
+                    witnessed_chunks.push(bytes.clone());
+                    reply_chunks.push(viewr_protocol::RangeChunk {
+                        offset: range.offset,
+                        bytes,
+                    });
+                }
+                viewr_protocol::write_range_reply(&mut worker.stdin, &reply_chunks).map_err(
+                    |error| Error::Decode(format!("failed to send worker range reply: {error}")),
+                )?;
+                worker.stdin.flush().map_err(|error| {
+                    Error::Decode(format!("failed to flush worker range reply: {error}"))
+                })?;
+            }
+            viewr_protocol::WorkerResponse::FallbackWholeFile => {
+                return Ok(RangedWorkerOutcome::FallbackWholeFile);
+            }
+            viewr_protocol::WorkerResponse::Error(message) => {
+                return Err(Error::Decode(format!("worker error: {message}")));
+            }
+            viewr_protocol::WorkerResponse::Probe => {
+                return Err(Error::Decode(
+                    "worker sent an unexpected protocol-probe response".into(),
+                ));
+            }
+        }
+    }
+    Err(Error::Decode(
+        "worker exceeded ranged preview round limit".into(),
+    ))
 }
 
 /// Verify that the packaged worker can start and complete one bounded IPC request.
@@ -350,15 +580,44 @@ fn probe_worker_exchange(worker: &mut DaemonWorker) -> Result<(), Error> {
         viewr_protocol::WorkerResponse::Error(_) => Err(Error::Decode(
             "worker rejected the encoded-input protocol probe".into(),
         )),
-        viewr_protocol::WorkerResponse::PixelStream { .. } => Err(Error::Decode(
-            "worker returned pixels for the encoded-input protocol probe".into(),
+        viewr_protocol::WorkerResponse::PixelStream { .. }
+        | viewr_protocol::WorkerResponse::NeedRanges(_)
+        | viewr_protocol::WorkerResponse::FallbackWholeFile => Err(Error::Decode(
+            "worker returned unexpected response for the encoded-input protocol probe".into(),
         )),
     }
 }
 
-fn receive_worker_output(worker: &mut DaemonWorker) -> Result<WorkerDecodedOutput, Error> {
+fn receive_pixel_stream(
+    worker: &mut DaemonWorker,
+    width: u32,
+    height: u32,
+    color_profile: viewr_protocol::WorkerColorProfile,
+) -> Result<WorkerDecodedOutput, Error> {
     use std::io::{Read, Write};
 
+    let expected_size = viewr_protocol::checked_rgba_len(width, height)
+        .map_err(|error| Error::Decode(error.to_string()))?;
+    let mut rgba = Vec::new();
+    rgba.try_reserve_exact(expected_size)
+        .map_err(|_| Error::Decode("not enough memory for worker pixels".into()))?;
+    rgba.resize(expected_size, 0);
+    worker
+        .stdout
+        .read_exact(&mut rgba)
+        .map_err(|e| Error::Decode(format!("failed to read worker pixels: {e}")))?;
+
+    viewr_protocol::write_ack(&mut worker.stdin)
+        .and_then(|()| worker.stdin.flush())
+        .map_err(|e| Error::Decode(format!("failed to acknowledge worker output: {e}")))?;
+
+    Ok(WorkerDecodedOutput {
+        source: crate::decode::SourceImage::new(rgba, width, height)?,
+        color_profile,
+    })
+}
+
+fn receive_worker_output(worker: &mut DaemonWorker) -> Result<WorkerDecodedOutput, Error> {
     let response = viewr_protocol::read_worker_response(&mut worker.stdout)
         .map_err(|e| Error::Decode(format!("failed to read worker response: {e}")))?;
 
@@ -367,32 +626,14 @@ fn receive_worker_output(worker: &mut DaemonWorker) -> Result<WorkerDecodedOutpu
             width,
             height,
             color_profile,
-        } => {
-            let expected_size = viewr_protocol::checked_rgba_len(width, height)
-                .map_err(|error| Error::Decode(error.to_string()))?;
-            let mut rgba = Vec::new();
-            rgba.try_reserve_exact(expected_size)
-                .map_err(|_| Error::Decode("not enough memory for worker pixels".into()))?;
-            rgba.resize(expected_size, 0);
-            worker
-                .stdout
-                .read_exact(&mut rgba)
-                .map_err(|e| Error::Decode(format!("failed to read worker pixels: {e}")))?;
-
-            viewr_protocol::write_ack(&mut worker.stdin)
-                .and_then(|()| worker.stdin.flush())
-                .map_err(|e| Error::Decode(format!("failed to acknowledge worker output: {e}")))?;
-
-            Ok(WorkerDecodedOutput {
-                source: crate::decode::SourceImage::new(rgba, width, height)?,
-                color_profile,
-            })
-        }
+        } => receive_pixel_stream(worker, width, height, color_profile),
         viewr_protocol::WorkerResponse::Error(message) => {
             Err(Error::Decode(format!("worker error: {message}")))
         }
-        viewr_protocol::WorkerResponse::Probe => Err(Error::Decode(
-            "worker sent an unexpected protocol-probe response".into(),
+        viewr_protocol::WorkerResponse::Probe
+        | viewr_protocol::WorkerResponse::NeedRanges(_)
+        | viewr_protocol::WorkerResponse::FallbackWholeFile => Err(Error::Decode(
+            "worker sent an unexpected protocol response".into(),
         )),
     }
 }

@@ -335,6 +335,7 @@ fn run_internal(
         retain_exif: false,
         bg_override: ImageBackground::default(),
         presented_has_transparency: false,
+        presented_reduced_from: None,
         theme_preference: appearance.preference(),
         preference_recovery_notice: startup_preference_recovery_notice(
             appearance_recovery,
@@ -387,6 +388,7 @@ fn run_internal(
             prefetch::DEFAULT_MAX_BYTES,
         ),
         prefetch_sources: HashMap::new(),
+        prefetch_meta: HashMap::new(),
         prefetch_schedule: prefetch::PrefetchSchedule::default(),
         navigation_velocity: prefetch::NavigationVelocity::default(),
         event_proxy,
@@ -713,6 +715,8 @@ struct PreviewJobContext {
     kind: PresentationKind,
     source: Option<Arc<crate::fs::ImageSource>>,
     crop_recovery: Option<CropRecovery>,
+    known_has_transparency: Option<bool>,
+    reduced_from: Option<(u32, u32)>,
 }
 
 enum PreviewJobResult {
@@ -1302,6 +1306,7 @@ struct PrintSlotData {
     texture: Option<egui::TextureHandle>,
 }
 
+#[allow(clippy::struct_excessive_bools)] // independent UI control states for Print preview
 struct PrintDialogState {
     dialog_id: u64,
     source_path: Option<PathBuf>,
@@ -1327,6 +1332,11 @@ struct PrintDialogState {
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     printer_devnames_bytes: Option<Vec<u8>>,
     notice: Option<crate::ui::PrintNotice>,
+    soft_proof_profile: Option<crate::color::SoftProofProfile>,
+    soft_proof_grayscale: bool,
+    soft_proof_intent: crate::color::SoftProofIntent,
+    soft_proof_gamut_warning: bool,
+    soft_proof_out_of_gamut_percent: Option<f32>,
 }
 
 struct PrintSlotJobContext {
@@ -1450,6 +1460,11 @@ impl PrintDialogState {
             printer_devmode_bytes: None,
             printer_devnames_bytes: None,
             notice: None,
+            soft_proof_profile: None,
+            soft_proof_grayscale: false,
+            soft_proof_intent: crate::color::SoftProofIntent::default(),
+            soft_proof_gamut_warning: false,
+            soft_proof_out_of_gamut_percent: None,
         }
     }
 
@@ -1685,6 +1700,14 @@ impl PrintDialogState {
             numeric_input_invalid,
             notice: self.notice.clone(),
             busy,
+            soft_proof_label: self
+                .soft_proof_profile
+                .as_ref()
+                .map(crate::color::SoftProofProfile::display_label),
+            soft_proof_grayscale: self.soft_proof_grayscale,
+            soft_proof_intent: self.soft_proof_intent,
+            soft_proof_gamut_warning: self.soft_proof_gamut_warning,
+            soft_proof_out_of_gamut_percent: self.soft_proof_out_of_gamut_percent,
         }
     }
 }
@@ -1838,6 +1861,8 @@ struct App {
     bg_override: ImageBackground,
     /// True when the presented working buffer has any alpha byte below 255.
     presented_has_transparency: bool,
+    /// Full source pixel dimensions when the presented frame is a reduced-IDCT preview upgrading to full resolution.
+    presented_reduced_from: Option<(u32, u32)>,
     /// Persisted application-chrome and default-canvas appearance.
     theme_preference: Preference,
     /// Abnormal preference fallback to announce once the first window is ready.
@@ -1917,6 +1942,8 @@ struct App {
     prefetch: PrefetchCache,
     /// Source handles paired with every path retained by the decoded-image cache.
     prefetch_sources: HashMap<PathBuf, Arc<crate::fs::ImageSource>>,
+    /// Precomputed opacity and reduced-preview metadata paired with cached images.
+    prefetch_meta: HashMap<PathBuf, (bool, Option<(u32, u32)>)>,
     /// Bounded owners, generations, cancellation, and terminal prefetch state.
     prefetch_schedule: prefetch::PrefetchSchedule,
     /// Direction and burst velocity of recent folder navigation; prefetch leads this way.
@@ -2079,26 +2106,30 @@ fn run_coherence_watch(
         CoherenceObservation, FolderObservation, merge_observation, source_observation,
     };
     let mut last_sent = None;
+    let mut poll_tick: u32 = 0;
     while !cancel.load(Ordering::Acquire) {
         std::thread::sleep(std::time::Duration::from_millis(400));
         if cancel.load(Ordering::Acquire) {
             return;
         }
+        poll_tick = poll_tick.wrapping_add(1);
         let source = source_observation(source.matches_path_native(&path));
         let folder = match folder.as_deref() {
             None => FolderObservation::Unchanged,
-            Some(folder) => match crate::fs::directory_stamp(folder) {
-                None => FolderObservation::Unavailable,
-                Some(stamp) => {
-                    let changed = folder_stamp.is_some_and(|previous| previous != stamp);
-                    folder_stamp = Some(stamp);
-                    if changed {
-                        FolderObservation::Changed
-                    } else {
-                        FolderObservation::Unchanged
+            Some(folder) => {
+                match crate::fs::directory_stamp_for_watch(folder, folder_stamp, poll_tick) {
+                    None => FolderObservation::Unavailable,
+                    Some(stamp) => {
+                        let changed = folder_stamp.is_some_and(|previous| previous != stamp);
+                        folder_stamp = Some(stamp);
+                        if changed {
+                            FolderObservation::Changed
+                        } else {
+                            FolderObservation::Unchanged
+                        }
                     }
                 }
-            },
+            }
         };
         let observation = CoherenceObservation { source, folder };
         if matches!(
@@ -2414,6 +2445,7 @@ impl App {
         self.prefetch
             .set_limits(prefetch::DEFAULT_CAPACITY, prefetch::DEFAULT_MAX_BYTES);
         self.prefetch_sources.clear();
+        self.prefetch_meta.clear();
         self.prefetch_schedule.reset();
     }
 
@@ -2502,25 +2534,38 @@ impl App {
 
     fn take_prefetched_image(&mut self, path: &Path) -> Option<LoadedImage> {
         let image = self.prefetch.take(path)?;
+        let meta = self.prefetch_meta.remove(path);
         let Some(source) = self.prefetch_sources.remove(path) else {
             log::error!("prefetch source invariant failed");
             return None;
         };
-        Some(LoadedImage { image, source })
+        let (has_transparency, reduced_from) =
+            meta.unwrap_or_else(|| (crate::image_info::rgba_has_transparency(&image.rgba), None));
+        Some(LoadedImage {
+            image,
+            source,
+            has_transparency,
+            reduced_from,
+        })
     }
 
     fn remove_prefetched_image(&mut self, path: &Path) {
         let _ = self.prefetch.take(path);
         self.prefetch_sources.remove(path);
+        self.prefetch_meta.remove(path);
     }
 
     fn insert_prefetched_image(&mut self, path: PathBuf, loaded: LoadedImage) -> bool {
         let retained = self.prefetch.insert(path.clone(), loaded.image);
         if retained {
-            self.prefetch_sources.insert(path, loaded.source);
+            self.prefetch_sources.insert(path.clone(), loaded.source);
+            self.prefetch_meta
+                .insert(path, (loaded.has_transparency, loaded.reduced_from));
         }
         let prefetch = &self.prefetch;
         self.prefetch_sources
+            .retain(|cached_path, _| prefetch.contains(cached_path));
+        self.prefetch_meta
             .retain(|cached_path, _| prefetch.contains(cached_path));
         retained
     }
@@ -2539,10 +2584,14 @@ impl App {
             .prefetch
             .insert_ranked(path.clone(), loaded.image, &window);
         if retained {
-            self.prefetch_sources.insert(path, loaded.source);
+            self.prefetch_sources.insert(path.clone(), loaded.source);
+            self.prefetch_meta
+                .insert(path, (loaded.has_transparency, loaded.reduced_from));
         }
         let prefetch = &self.prefetch;
         self.prefetch_sources
+            .retain(|cached_path, _| prefetch.contains(cached_path));
+        self.prefetch_meta
             .retain(|cached_path, _| prefetch.contains(cached_path));
         retained
     }
@@ -2550,7 +2599,9 @@ impl App {
     fn insert_mosaic_image_if_fits(&mut self, path: PathBuf, loaded: LoadedImage) -> bool {
         let retained = self.prefetch.insert_if_fits(path.clone(), loaded.image);
         if retained {
-            self.prefetch_sources.insert(path, loaded.source);
+            self.prefetch_sources.insert(path.clone(), loaded.source);
+            self.prefetch_meta
+                .insert(path, (loaded.has_transparency, loaded.reduced_from));
         }
         retained
     }
@@ -3421,11 +3472,14 @@ impl App {
         if let Some(playlist) = self.playlist.as_mut() {
             bind_playlist_source_provenance(playlist, path, &loaded.source, true);
         }
-        self.present_image(
+        self.present_image_with_options(
             path,
             loaded.image,
             Some(loaded.source),
             PresentationKind::Loaded,
+            None,
+            Some(loaded.has_transparency),
+            loaded.reduced_from,
         );
     }
 
@@ -3436,7 +3490,7 @@ impl App {
         source: Option<Arc<crate::fs::ImageSource>>,
         kind: PresentationKind,
     ) {
-        self.present_image_with_crop_recovery(path, image, source, kind, None);
+        self.present_image_with_options(path, image, source, kind, None, None, None);
     }
 
     fn present_cropped_image(
@@ -3446,22 +3500,30 @@ impl App {
         recovery: CropRecovery,
     ) {
         let source = self.current_source.clone();
-        self.present_image_with_crop_recovery(
+        self.present_image_with_options(
             path,
             image,
             source,
             PresentationKind::Cropped,
             Some(recovery),
+            None,
+            None,
         );
     }
 
-    fn present_image_with_crop_recovery(
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "internal presentation pipeline carries source, recovery, and precomputed opacity/preview flags"
+    )]
+    fn present_image_with_options(
         &mut self,
         path: &Path,
         image: Arc<DecodedImage>,
         source: Option<Arc<crate::fs::ImageSource>>,
         kind: PresentationKind,
         crop_recovery: Option<CropRecovery>,
+        known_has_transparency: Option<bool>,
+        reduced_from: Option<(u32, u32)>,
     ) {
         if crop_recovery
             .as_ref()
@@ -3475,7 +3537,16 @@ impl App {
             .as_ref()
             .and_then(|renderer| renderer.required_preview(&image));
         let Some(spec) = required else {
-            self.finish_image_presentation(path, image, source, None, kind, crop_recovery);
+            self.finish_image_presentation(
+                path,
+                image,
+                source,
+                None,
+                kind,
+                crop_recovery,
+                known_has_transparency,
+                reduced_from,
+            );
             return;
         };
         if self.preview_recovery_unsettled {
@@ -3492,6 +3563,8 @@ impl App {
             kind,
             source,
             crop_recovery,
+            known_has_transparency,
+            reduced_from,
         };
         let notify_proxy = self.event_proxy.clone();
         let (completion, job) = OneShotJob::new(context, move || {
@@ -3587,10 +3660,22 @@ impl App {
     }
 
     fn set_current_image(&mut self, image: Option<Arc<DecodedImage>>) {
+        self.set_current_image_with_transparency(image, None, None);
+    }
+
+    fn set_current_image_with_transparency(
+        &mut self,
+        image: Option<Arc<DecodedImage>>,
+        known_has_transparency: Option<bool>,
+        reduced_from: Option<(u32, u32)>,
+    ) {
         let _ = self.loupe.end();
-        self.presented_has_transparency = image
-            .as_ref()
-            .is_some_and(|image| crate::image_info::rgba_has_transparency(&image.rgba));
+        self.presented_has_transparency = match (&image, known_has_transparency) {
+            (Some(_), Some(has_alpha)) => has_alpha,
+            (Some(image), None) => crate::image_info::rgba_has_transparency(&image.rgba),
+            (None, _) => false,
+        };
+        self.presented_reduced_from = if image.is_some() { reduced_from } else { None };
         self.presented_histogram = None;
         self.current_image = image;
     }
@@ -3603,6 +3688,10 @@ impl App {
         self.presented_histogram = None;
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "presentation finalizer binds precomputed opacity and reduced-preview metadata"
+    )]
     fn finish_image_presentation(
         &mut self,
         path: &Path,
@@ -3611,6 +3700,8 @@ impl App {
         preview: Option<&ImagePreview>,
         kind: PresentationKind,
         crop_recovery: Option<CropRecovery>,
+        known_has_transparency: Option<bool>,
+        reduced_from: Option<(u32, u32)>,
     ) {
         if crop_recovery
             .as_ref()
@@ -3620,7 +3711,7 @@ impl App {
             return;
         }
         let full_resolution = if let Some(renderer) = self.renderer.as_mut() {
-            match renderer.set_image(&image, preview) {
+            match renderer.set_image_with_transparency(&image, preview, known_has_transparency) {
                 Ok(full_resolution) => full_resolution,
                 Err(error) => {
                     if kind == PresentationKind::Cropped {
@@ -3645,10 +3736,14 @@ impl App {
         if kind == PresentationKind::Loaded {
             self.opened_decode_proof = image.decode_proof;
         }
-        self.set_current_image(Some(image));
+        self.set_current_image_with_transparency(Some(image), known_has_transparency, reduced_from);
         self.current_preview = preview.cloned();
         self.current_source = source;
-        self.current_image_reuse = kind.image_reuse();
+        self.current_image_reuse = if reduced_from.is_some() {
+            ImageReuseEligibility::Ineligible
+        } else {
+            kind.image_reuse()
+        };
         let same_photo = self.session.presented_path.as_deref() == Some(path);
         if !same_photo || matches!(kind, PresentationKind::Loaded) {
             self.current_rating_capability = RatingWriteCapability::UnsafeSource;
@@ -3742,6 +3837,8 @@ impl App {
             let prefetch = &self.prefetch;
             self.prefetch_sources
                 .retain(|candidate, _| prefetch.contains(candidate));
+            self.prefetch_meta
+                .retain(|candidate, _| prefetch.contains(candidate));
             for slot in 0..2 {
                 if self.compare.prepared_previews[slot]
                     .as_ref()
@@ -3761,6 +3858,8 @@ impl App {
             self.prefetch.set_limits(page_size, neighbor_budget);
             let prefetch = &self.prefetch;
             self.prefetch_sources
+                .retain(|candidate, _| prefetch.contains(candidate));
+            self.prefetch_meta
                 .retain(|candidate, _| prefetch.contains(candidate));
             self.mosaic.memory_limited = current_bytes >= crate::mosaic::MAX_CACHE_BYTES;
             self.mosaic.uploaded_paths.fill(None);
@@ -3788,6 +3887,8 @@ impl App {
             kind,
             source,
             crop_recovery,
+            known_has_transparency,
+            reduced_from,
         } = context;
         if !preview_job_matches(
             generation,
@@ -3809,6 +3910,8 @@ impl App {
                     Some(&preview),
                     kind,
                     crop_recovery,
+                    known_has_transparency,
+                    reduced_from,
                 );
                 self.request_redraw();
             }
@@ -6019,6 +6122,7 @@ impl App {
         self.prefetch_schedule.reset();
         self.prefetch.clear();
         self.prefetch_sources.clear();
+        self.prefetch_meta.clear();
         self.prefetch.set_limits(page.page_size, neighbor_budget);
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.set_mosaic_slot_count(page.indices.len());
@@ -6183,6 +6287,7 @@ impl App {
         let prefetch = &self.prefetch;
         self.prefetch_sources
             .retain(|path, _| prefetch.contains(path));
+        self.prefetch_meta.retain(|path, _| prefetch.contains(path));
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.set_mosaic_slot_count(2);
         }
@@ -6289,6 +6394,7 @@ impl App {
         self.prefetch_schedule.reset();
         self.prefetch.clear();
         self.prefetch_sources.clear();
+        self.prefetch_meta.clear();
         self.prefetch
             .set_limits(prefetch::DEFAULT_CAPACITY, prefetch::DEFAULT_MAX_BYTES);
         self.compare = CompareView::default();
@@ -7076,6 +7182,7 @@ impl App {
         self.prefetch_schedule.reset();
         self.prefetch.clear();
         self.prefetch_sources.clear();
+        self.prefetch_meta.clear();
         self.prefetch
             .set_limits(prefetch::DEFAULT_CAPACITY, prefetch::DEFAULT_MAX_BYTES);
         self.mosaic = MosaicView::default();
@@ -7810,7 +7917,15 @@ impl App {
         // image, so cache pressure cannot evict the image the user selected.
         let cached_target = self.take_prefetched_image(&next_path);
         if let Some((path, image, source)) = retained_image
-            && self.insert_ranked_neighbor(path.clone(), LoadedImage { image, source })
+            && self.insert_ranked_neighbor(
+                path.clone(),
+                LoadedImage {
+                    image,
+                    source,
+                    has_transparency: self.presented_has_transparency,
+                    reduced_from: self.presented_reduced_from,
+                },
+            )
         {
             // Cancel any speculative decode that could replace the exact
             // trusted pixels retained above.
@@ -7838,7 +7953,7 @@ impl App {
     /// Decode nearby playlist entries into the in-memory cache (no disk writes).
     fn kick_prefetch(&mut self) {
         if !neighbor_decode_may_start(
-            self.session.is_loading(),
+            self.session.is_loading() && self.presented_reduced_from.is_none(),
             self.mosaic.is_active() || self.compare.is_active(),
         ) {
             return;
@@ -7897,44 +8012,64 @@ impl App {
             return;
         }
 
+        let neighbor_viewport_edge = if self.compare.is_active() {
+            0
+        } else {
+            self.renderer.as_ref().map_or(0, |renderer| {
+                let size = renderer.window_size();
+                size.width.max(size.height)
+            })
+        };
         for (path, provenance) in targets {
-            let event_proxy = self.event_proxy.clone();
-            let notify = move || {
-                let _ = event_proxy.send_event(UserEvent::Wake);
-            };
-            let _ = match (provenance, collage_limits) {
-                (Some(provenance), Some((max_edge, pixels))) => {
-                    self.prefetch_schedule.request_collage_scanned_with_limits(
-                        path,
-                        provenance,
-                        max_edge,
-                        pixels,
-                        notify,
-                        crate::decode::schedule_background_decode,
-                    )
-                }
-                (None, Some((max_edge, pixels))) => {
-                    self.prefetch_schedule.request_collage_with_limits(
-                        path,
-                        max_edge,
-                        pixels,
-                        notify,
-                        crate::decode::schedule_background_decode,
-                    )
-                }
-                (Some(provenance), None) => self.prefetch_schedule.request_scanned(
+            self.submit_prefetch_target(path, provenance, collage_limits, neighbor_viewport_edge);
+        }
+    }
+
+    fn submit_prefetch_target(
+        &mut self,
+        path: PathBuf,
+        provenance: Option<crate::fs::ScanProvenance>,
+        collage_limits: Option<(u32, u64)>,
+        neighbor_viewport_edge: u32,
+    ) {
+        let event_proxy = self.event_proxy.clone();
+        let notify = move || {
+            let _ = event_proxy.send_event(UserEvent::Wake);
+        };
+        let _ = match (provenance, collage_limits) {
+            (Some(provenance), Some((max_edge, pixels))) => {
+                self.prefetch_schedule.request_collage_scanned_with_limits(
                     path,
                     provenance,
+                    max_edge,
+                    pixels,
                     notify,
                     crate::decode::schedule_background_decode,
-                ),
-                (None, None) => self.prefetch_schedule.request(
+                )
+            }
+            (None, Some((max_edge, pixels))) => self.prefetch_schedule.request_collage_with_limits(
+                path,
+                max_edge,
+                pixels,
+                notify,
+                crate::decode::schedule_background_decode,
+            ),
+            (Some(provenance), None) => self
+                .prefetch_schedule
+                .request_scanned_neighbor_for_viewport(
                     path,
+                    provenance,
+                    neighbor_viewport_edge,
                     notify,
                     crate::decode::schedule_background_decode,
                 ),
-            };
-        }
+            (None, None) => self.prefetch_schedule.request_neighbor_for_viewport(
+                path,
+                neighbor_viewport_edge,
+                notify,
+                crate::decode::schedule_background_decode,
+            ),
+        };
     }
 
     fn record_non_retained_prefetch(
@@ -7993,9 +8128,23 @@ impl App {
                 Ok(Some(_)) if superseded => false,
                 Ok(Some(image)) => match destination {
                     PrefetchDestination::PresentSelected => {
-                        self.session.cancel_pending_load();
-                        self.display_loaded_image(&path, image);
-                        presented = true;
+                        if image.reduced_from.is_none() {
+                            self.session.cancel_pending_load();
+                            self.display_loaded_image(&path, image);
+                            presented = true;
+                        } else if self.session.presented_path.as_deref() != Some(path.as_path()) {
+                            if self.session.is_loading() {
+                                self.display_loaded_image(&path, image);
+                            } else {
+                                self.spawn_image_load_with_cached(
+                                    path.clone(),
+                                    Some(image),
+                                    false,
+                                    false,
+                                );
+                            }
+                            presented = true;
+                        }
                         false
                     }
                     PrefetchDestination::CacheNeighbor => {
@@ -9681,7 +9830,22 @@ impl App {
         }
     }
 
+    fn block_if_reduced_preview(&mut self) -> bool {
+        if self.presented_reduced_from.is_some() {
+            self.show_toast(
+                self.language
+                    .localize(tr!("Wait for full resolution to finish loading")),
+            );
+            self.request_redraw();
+            return true;
+        }
+        false
+    }
+
     fn set_actual_size(&mut self) {
+        if self.block_if_reduced_preview() {
+            return;
+        }
         let _ = self.loupe.end();
         let Some(renderer) = self.renderer.as_ref() else {
             return;
@@ -10346,13 +10510,19 @@ impl App {
 
         // Prefer RAM cache even for non-navigate loads (undo, filmstrip jump).
         if let Some(image) = cached_image {
+            let needs_full_res_upgrade = image.reduced_from.is_some();
             self.display_loaded_image(&path, image);
-            self.session.receiver = None;
-            self.kick_prefetch();
+            if !needs_full_res_upgrade {
+                self.session.receiver = None;
+                self.kick_prefetch();
+                if let Some(r) = self.renderer.as_ref() {
+                    r.window().request_redraw();
+                }
+                return;
+            }
             if let Some(r) = self.renderer.as_ref() {
                 r.window().request_redraw();
             }
-            return;
         }
         self.prefetch_schedule
             .prepare_for_foreground_load(&path, refresh_scanned);
@@ -10900,7 +11070,7 @@ impl App {
                 }
             }
         };
-        let texture = self.make_print_slot_texture(&oriented, "print_slot_0");
+        let (texture, _) = self.make_print_slot_texture(&oriented, "print_slot_0", None, None);
         self.show_about = false;
         self.show_keyboard_shortcuts = false;
         self.show_update = false;
@@ -10938,8 +11108,12 @@ impl App {
         &self,
         image: &DecodedImage,
         texture_name: &str,
-    ) -> Option<egui::TextureHandle> {
-        let renderer = self.renderer.as_ref()?;
+        soft_proof: Option<&crate::color::SoftProofProfile>,
+        soft_proof_options: Option<crate::color::SoftProofOptions>,
+    ) -> (Option<egui::TextureHandle>, Option<f32>) {
+        let Some(renderer) = self.renderer.as_ref() else {
+            return (None, None);
+        };
         let preview_pixels = if let Some(spec) =
             crate::gpu_image::preview_spec((image.width, image.height), 1024, 1024 * 1024)
         {
@@ -10951,15 +11125,92 @@ impl App {
             None
         };
         let src = preview_pixels.as_ref().unwrap_or(image);
+        let (rgba_slice, out_of_gamut_percent) =
+            if let (Some(profile), Some(options)) = (soft_proof, soft_proof_options) {
+                match crate::color::soft_proof_srgb_rgba8(&src.rgba, profile, options) {
+                    Ok(proofed) => {
+                        let pct = proofed.out_of_gamut_percent();
+                        (std::borrow::Cow::Owned(proofed.rgba), Some(pct))
+                    }
+                    Err(_) => (std::borrow::Cow::Borrowed(src.rgba.as_slice()), None),
+                }
+            } else {
+                (std::borrow::Cow::Borrowed(src.rgba.as_slice()), None)
+            };
         let color_image = egui::ColorImage::from_rgba_unmultiplied(
             [src.width as usize, src.height as usize],
-            &src.rgba,
+            rgba_slice.as_ref(),
         );
-        Some(renderer.egui_ctx.load_texture(
-            texture_name,
-            color_image,
-            egui::TextureOptions::LINEAR,
-        ))
+        (
+            Some(renderer.egui_ctx.load_texture(
+                texture_name,
+                color_image,
+                egui::TextureOptions::LINEAR,
+            )),
+            out_of_gamut_percent,
+        )
+    }
+
+    fn refresh_print_slot_textures(&mut self) {
+        let Some(dialog) = self.print_dialog.as_ref() else {
+            return;
+        };
+        let profile = dialog.soft_proof_profile.clone();
+        let options = profile.as_ref().map(|_| crate::color::SoftProofOptions {
+            intent: dialog.soft_proof_intent,
+            gamut_warning: dialog.soft_proof_gamut_warning,
+        });
+        let images: Vec<Arc<DecodedImage>> = dialog
+            .slots
+            .iter()
+            .map(|slot| Arc::clone(&slot.image))
+            .collect();
+        let mut rebuilt = Vec::with_capacity(images.len());
+        let mut first_oog = None;
+        for (idx, image) in images.iter().enumerate() {
+            let (tex, oog) = self.make_print_slot_texture(
+                image,
+                &format!("print_slot_{idx}"),
+                profile.as_ref(),
+                options,
+            );
+            if idx == 0 {
+                first_oog = oog;
+            }
+            rebuilt.push(tex);
+        }
+        if let Some(dialog) = self.print_dialog.as_mut() {
+            for (slot, tex) in dialog.slots.iter_mut().zip(rebuilt) {
+                slot.texture = tex;
+            }
+            dialog.soft_proof_out_of_gamut_percent = first_oog;
+        }
+    }
+
+    fn pick_print_soft_proof_icc(&mut self) {
+        let mut fd = rfd::FileDialog::new()
+            .add_filter(self.language.text(tr!("ICC Profiles")), &["icc", "icm"]);
+        if let Some(renderer) = &self.renderer {
+            fd = fd.set_parent(renderer.window().as_ref());
+        }
+        let Some(path) = fd.pick_file() else {
+            return;
+        };
+        match crate::color::SoftProofProfile::load_from_path(&path) {
+            Ok(profile) => {
+                if let Some(dialog) = self.print_dialog.as_mut() {
+                    dialog.soft_proof_profile = Some(profile);
+                    dialog.soft_proof_grayscale = false;
+                }
+                self.refresh_print_slot_textures();
+            }
+            Err(reason) => {
+                self.show_toast(self.language.fill(
+                    tr!("Could not load ICC profile: {reason}"),
+                    &[("reason", reason)],
+                ));
+            }
+        }
     }
 
     fn add_next_folder_print_slot(&mut self) {
@@ -10988,7 +11239,18 @@ impl App {
         let current_slot_count = dialog.slots.len();
         if let Some(cached) = self.prefetch.get_shared(&path) {
             let slot_id = format!("print_slot_{current_slot_count}");
-            let texture = self.make_print_slot_texture(&cached, &slot_id);
+            let (profile, options) = self.print_dialog.as_ref().map_or((None, None), |d| {
+                let opts = d
+                    .soft_proof_profile
+                    .as_ref()
+                    .map(|_| crate::color::SoftProofOptions {
+                        intent: d.soft_proof_intent,
+                        gamut_warning: d.soft_proof_gamut_warning,
+                    });
+                (d.soft_proof_profile.clone(), opts)
+            });
+            let (texture, _) =
+                self.make_print_slot_texture(&cached, &slot_id, profile.as_ref(), options);
             if let Some(dialog) = self.print_dialog.as_mut()
                 && dialog.dialog_id == dialog_id
             {
@@ -11069,8 +11331,22 @@ impl App {
                     .as_ref()
                     .map_or(0, |dialog| dialog.slots.len());
                 if slot_len < crate::print_layout::MAX_MULTI_PHOTO_TILES {
-                    let texture = self
-                        .make_print_slot_texture(&loaded.image, &format!("print_slot_{slot_len}"));
+                    let (profile, options) = self.print_dialog.as_ref().map_or((None, None), |d| {
+                        let opts =
+                            d.soft_proof_profile
+                                .as_ref()
+                                .map(|_| crate::color::SoftProofOptions {
+                                    intent: d.soft_proof_intent,
+                                    gamut_warning: d.soft_proof_gamut_warning,
+                                });
+                        (d.soft_proof_profile.clone(), opts)
+                    });
+                    let (texture, _) = self.make_print_slot_texture(
+                        &loaded.image,
+                        &format!("print_slot_{slot_len}"),
+                        profile.as_ref(),
+                        options,
+                    );
                     if let Some(dialog) = self.print_dialog.as_mut() {
                         dialog.slots.push(PrintSlotData {
                             name,
@@ -11118,6 +11394,37 @@ impl App {
                 self.export_print_pdf();
                 self.request_redraw();
                 return;
+            }
+            crate::ui::UiAction::PrintSoftProofOff => {
+                if let Some(dialog) = self.print_dialog.as_mut() {
+                    dialog.soft_proof_profile = None;
+                    dialog.soft_proof_grayscale = false;
+                    dialog.soft_proof_out_of_gamut_percent = None;
+                }
+                self.refresh_print_slot_textures();
+            }
+            crate::ui::UiAction::PrintSoftProofGrayscale => {
+                if let Some(dialog) = self.print_dialog.as_mut() {
+                    dialog.soft_proof_profile =
+                        Some(crate::color::SoftProofProfile::grayscale_gamma_2_2());
+                    dialog.soft_proof_grayscale = true;
+                }
+                self.refresh_print_slot_textures();
+            }
+            crate::ui::UiAction::PrintSoftProofLoadIcc => {
+                self.pick_print_soft_proof_icc();
+            }
+            crate::ui::UiAction::PrintSoftProofSetIntent(intent) => {
+                if let Some(dialog) = self.print_dialog.as_mut() {
+                    dialog.soft_proof_intent = intent;
+                }
+                self.refresh_print_slot_textures();
+            }
+            crate::ui::UiAction::PrintSoftProofSetGamutWarning(enabled) => {
+                if let Some(dialog) = self.print_dialog.as_mut() {
+                    dialog.soft_proof_gamut_warning = enabled;
+                }
+                self.refresh_print_slot_textures();
             }
             other => {
                 if let Some(dialog) = self.print_dialog.as_mut() {
@@ -11349,6 +11656,11 @@ impl App {
                         printer_devmode_bytes: None,
                         printer_devnames_bytes: None,
                         notice: None,
+                        soft_proof_profile: None,
+                        soft_proof_grayscale: false,
+                        soft_proof_intent: crate::color::SoftProofIntent::default(),
+                        soft_proof_gamut_warning: false,
+                        soft_proof_out_of_gamut_percent: None,
                     };
                     let _ = &mut preview_copy;
                     preview_copy.compute_plan().0
@@ -11852,6 +12164,9 @@ impl App {
         if self.current_image.is_none() || self.mosaic.is_active() {
             return;
         }
+        if self.block_if_reduced_preview() {
+            return;
+        }
         let enabled = self.inspect.toggle_clipping_zebras();
         let message = if enabled {
             tr!("Exposure clipping overlay on")
@@ -11864,6 +12179,9 @@ impl App {
 
     fn toggle_focus_peaking(&mut self) {
         if self.current_image.is_none() || self.mosaic.is_active() {
+            return;
+        }
+        if self.block_if_reduced_preview() {
             return;
         }
         let enabled = self.inspect.toggle_focus_peaking();
@@ -11883,6 +12201,9 @@ impl App {
             || self.transform.is_cropping
             || self.heal.active
         {
+            return;
+        }
+        if self.block_if_reduced_preview() {
             return;
         }
         let Some(renderer) = self.renderer.as_ref() else {
@@ -12103,11 +12424,13 @@ impl App {
             JobPoll::Ready(Ok(resized)) => {
                 self.resize_dialog = None;
                 let source = self.current_source.clone();
-                self.present_image_with_crop_recovery(
+                self.present_image_with_options(
                     &context.path,
                     Arc::new(resized),
                     source,
                     PresentationKind::Resized,
+                    None,
+                    None,
                     None,
                 );
             }
@@ -14518,6 +14841,7 @@ impl ApplicationHandler<UserEvent> for App {
                             .presented_path
                             .as_deref()
                             .is_some_and(crate::fs::is_embedded_preview_candidate),
+                    reduced_preview: self.presented_reduced_from.is_some(),
                     animation,
                     pages,
                     details,
@@ -14825,7 +15149,12 @@ impl ApplicationHandler<UserEvent> for App {
                         | crate::ui::UiAction::PrintSetTrimMarks(_)
                         | crate::ui::UiAction::PrintOmitTrimMarks
                         | crate::ui::UiAction::PrintSubmit
-                        | crate::ui::UiAction::PrintExportPdf) => {
+                        | crate::ui::UiAction::PrintExportPdf
+                        | crate::ui::UiAction::PrintSoftProofOff
+                        | crate::ui::UiAction::PrintSoftProofGrayscale
+                        | crate::ui::UiAction::PrintSoftProofLoadIcc
+                        | crate::ui::UiAction::PrintSoftProofSetIntent(_)
+                        | crate::ui::UiAction::PrintSoftProofSetGamutWarning(_)) => {
                             self.handle_print_ui_action(action);
                         }
                         crate::ui::UiAction::ConfirmSaveOverwrite => {

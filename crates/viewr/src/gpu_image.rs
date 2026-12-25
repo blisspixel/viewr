@@ -291,11 +291,24 @@ pub(crate) enum PatchUploadBytes<'a> {
 ///
 /// Opaque buffers are borrowed unchanged. Any alpha byte below 255 selects a
 /// new premultiplied linear buffer. The input is not modified.
+#[cfg(test)]
 pub(crate) fn prepare_texture_upload(straight_srgb: &[u8]) -> Result<TextureUpload<'_>, Error> {
+    prepare_texture_upload_with_hint(straight_srgb, None)
+}
+
+/// Choose the display texture for straight sRGB working pixels, optionally
+/// skipping the full-frame alpha scan when `known_has_transparency` was
+/// already proven off the UI thread.
+pub(crate) fn prepare_texture_upload_with_hint(
+    straight_srgb: &[u8],
+    known_has_transparency: Option<bool>,
+) -> Result<TextureUpload<'_>, Error> {
     if !straight_srgb.len().is_multiple_of(4) {
         return Err(Error::Gpu("display pixels are not packed RGBA".to_owned()));
     }
-    if !crate::image_info::rgba_has_transparency(straight_srgb) {
+    let has_transparency = known_has_transparency
+        .unwrap_or_else(|| crate::image_info::rgba_has_transparency(straight_srgb));
+    if !has_transparency {
         return Ok(TextureUpload {
             premultiplied: false,
             rgba: Cow::Borrowed(straight_srgb),
@@ -788,5 +801,21 @@ mod tests {
             WorkingColorEncoding::DISPLAY_P3_RGBA8,
         );
         assert!(!preview.matches_image(&p3_image, spec));
+    }
+
+    #[test]
+    fn prepare_texture_upload_with_hint_avoids_scanning_known_opaque_frames() {
+        let opaque = vec![20, 40, 60, 255, 80, 100, 120, 255];
+        let borrowed = super::prepare_texture_upload_with_hint(&opaque, Some(false)).unwrap();
+        assert!(!borrowed.premultiplied);
+        assert!(matches!(borrowed.rgba, std::borrow::Cow::Borrowed(_)));
+        assert_eq!(borrowed.rgba.as_ref(), opaque.as_slice());
+
+        let translucent = vec![255, 0, 0, 128, 0, 255, 0, 255];
+        let hinted = super::prepare_texture_upload_with_hint(&translucent, Some(true)).unwrap();
+        let scanned = prepare_texture_upload(&translucent).unwrap();
+        assert!(hinted.premultiplied);
+        assert!(matches!(hinted.rgba, std::borrow::Cow::Owned(_)));
+        assert_eq!(hinted.rgba.as_ref(), scanned.rgba.as_ref());
     }
 }

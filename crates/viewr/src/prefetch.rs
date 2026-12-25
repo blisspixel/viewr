@@ -258,6 +258,66 @@ impl PrefetchSchedule {
         })
     }
 
+    /// Submit a speculative neighbor decode, using reduced-IDCT JPEG scaling for
+    /// large-sensor JPEGs (> 32 MiB full RGBA) covering `viewport_long_edge`.
+    pub(crate) fn request_neighbor_for_viewport<N, S>(
+        &mut self,
+        path: PathBuf,
+        viewport_long_edge: u32,
+        notify: N,
+        schedule: S,
+    ) -> bool
+    where
+        N: FnOnce() + Send + 'static,
+        S: FnOnce(Box<dyn FnOnce() + Send>) -> bool,
+    {
+        if viewport_long_edge == 0 {
+            return self.request(path, notify, schedule);
+        }
+        let hint = crate::decode::JpegScaleHint::for_neighbor_viewport(viewport_long_edge);
+        self.request_with(path, notify, schedule, move |path, cancellation| {
+            DecodedImage::load_background_scaled_if_current_with_hook(
+                path,
+                hint,
+                cancellation,
+                0,
+                || {},
+            )
+            .map_err(|_| PrefetchFailure::Decode)
+        })
+    }
+
+    /// Submit a scan-bound speculative neighbor decode, using reduced-IDCT JPEG
+    /// scaling for large-sensor JPEGs (> 32 MiB full RGBA) covering `viewport_long_edge`.
+    pub(crate) fn request_scanned_neighbor_for_viewport<N, S>(
+        &mut self,
+        path: PathBuf,
+        provenance: crate::fs::ScanProvenance,
+        viewport_long_edge: u32,
+        notify: N,
+        schedule: S,
+    ) -> bool
+    where
+        N: FnOnce() + Send + 'static,
+        S: FnOnce(Box<dyn FnOnce() + Send>) -> bool,
+    {
+        if viewport_long_edge == 0 {
+            return self.request_scanned(path, provenance, notify, schedule);
+        }
+        let hint = crate::decode::JpegScaleHint::for_neighbor_viewport(viewport_long_edge);
+        self.request_with(path, notify, schedule, move |path, cancellation| {
+            DecodedImage::load_scanned_background_scaled_if_current_with_hook(
+                path,
+                provenance,
+                hint,
+                cancellation,
+                0,
+                || {},
+            )
+            .map_err(|_| PrefetchFailure::Decode)
+        })
+    }
+
     /// Submit a speculative decode bound to the regular object observed by scanning.
     pub(crate) fn request_scanned<N, S>(
         &mut self,

@@ -32,7 +32,24 @@ aspect-preserving preview; full decoded pixels remain available for export. The
 preview worker borrows the source buffer and fallibly allocates only its bounded
 output, avoiding a second full-resolution RGBA copy. Its linear-light,
 alpha-correct area resampling is generation-cancellable between output rows. The
-window thread never performs the resize.
+window thread never performs the resize. Opacity detection (`has_transparency`)
+runs once on the decode worker thread and travels with the decoded frame into
+both texture upload selection and UI state, avoiding duplicate full-frame alpha
+scans on the UI thread.
+
+Single-image neighbor prefetch uses reduced-IDCT JPEG decoding (`1/2`, `1/4`, or
+`1/8`) when a neighboring JPEG's full RGBA buffer would exceed 32 MiB and a
+smaller IDCT scale still covers the current viewport long edge. Stepping onto a
+reduced-IDCT neighbor displays it immediately while the foreground full-resolution
+decode upgrades it transparently; pixel-exact actions (100% zoom, hold loupe,
+exposure clipping, focus peaking, crop, heal, resize, copy, save, print, and
+trash) wait for the full-resolution frame. Two-Up Compare keeps full-resolution
+neighbor decodes, and smaller JPEGs remain full resolution on prefetch.
+
+Folder coherence polling skips per-tick `read_dir` walks on folders with more
+than 256 entries while directory identity and native version (`mtime`/`ctime`)
+are unchanged, recounting every 8th tick to catch coarse-timestamp same-tick
+mutations.
 
 Full-Image Collage prepares complete, color-correct display images on background
 workers and uses the normal mipmapped texture path. It never calls the Folder

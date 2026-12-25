@@ -286,7 +286,9 @@ A promise you can verify beats a promise you have to trust.
 - Deletes go to the **system trash**, so your OS (not viewr) holds the recoverable
   copy under its normal rules. Permanent delete requires an explicit confirmation
   dialog with Delete permanently and Cancel actions, then skips the trash. Its
-  filename is bounded, path-free, control-safe, bidi-safe, and quote-safe.
+  filename is bounded, path-free, control-safe, bidi-safe, and quote-safe,
+  and its worker confirms the object immediately before Unix `unlinkat` or
+  Windows handle-bound `FileDispositionInfoEx` deletion.
   Single Trash verifies the retained source that supplied accepted pixels on its
   worker before calling the platform. Permanent delete applies a bounded native
   check before confirmation, then its worker applies the full check immediately
@@ -420,14 +422,14 @@ Normal browsing opens no Internet sockets. Installer scripts and an explicit
 - **Linux:** `strace -f -e trace=network viewr <folder>` should show only
   local Unix-domain sockets. An Internet socket returns `EPERM` when the
   packaged sandbox is active. A 2026-11-16 observation of that result was
-  made on an earlier preview. It is not a measurement of the v0.8.4
+  made on an earlier preview. It is not a measurement of the v0.8.8
   binaries.
 - **macOS:** Monitor `viewr` in `nettop` or a firewall while browsing a folder.
 - **Windows:** Filter Resource Monitor's Network tab to `viewr.exe` while
   browsing a folder.
 
 These checks describe what to look for. They are not a fresh measurement of
-the published v0.8.4 archives.
+the published v0.8.8 archives.
 
 ## Updates
 

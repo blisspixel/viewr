@@ -5,7 +5,16 @@
 //! confirmation in the UI.
 
 use std::collections::HashSet;
-#[cfg(any(test, target_os = "windows"))]
+#[cfg(any(
+    test,
+    target_os = "windows",
+    all(
+        unix,
+        not(target_os = "macos"),
+        not(target_os = "ios"),
+        not(target_os = "android")
+    )
+))]
 use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -519,8 +528,22 @@ impl TrashReceiptCapture {
             }
         }
 
+        #[cfg(target_os = "linux")]
+        {
+            let receipts_vec: Vec<&'a mut TrashReceipt> = receipts.into_iter().collect();
+            let original_paths: Vec<PathBuf> = receipts_vec
+                .iter()
+                .map(|receipt| receipt.original_path.clone())
+                .collect();
+            Self::bind_receipts_with(receipts_vec, || {
+                let refs: Vec<&Path> = original_paths.iter().map(PathBuf::as_path).collect();
+                linux_list_trash_for_paths(&refs)
+            });
+        }
+
         #[cfg(all(
             unix,
+            not(target_os = "linux"),
             not(target_os = "macos"),
             not(target_os = "ios"),
             not(target_os = "android")
@@ -759,6 +782,7 @@ pub fn restore_from_trash(receipt: &TrashReceipt) -> Result<(), String> {
     target_os = "windows",
     all(
         unix,
+        not(target_os = "linux"),
         not(target_os = "macos"),
         not(target_os = "ios"),
         not(target_os = "android")
@@ -776,6 +800,7 @@ pub(crate) fn restore_trash_batch(records: Vec<TrashedFile>) -> TrashRestoreOutc
     target_os = "windows",
     all(
         unix,
+        not(target_os = "linux"),
         not(target_os = "macos"),
         not(target_os = "ios"),
         not(target_os = "android")
@@ -807,6 +832,7 @@ fn restore_trash_batch_with(
     target_os = "windows",
     all(
         unix,
+        not(target_os = "linux"),
         not(target_os = "macos"),
         not(target_os = "ios"),
         not(target_os = "android")
@@ -852,6 +878,7 @@ fn restore_from_trash_platform(receipt: &TrashReceipt) -> Result<(), TrashRestor
     target_os = "windows",
     all(
         unix,
+        not(target_os = "linux"),
         not(target_os = "macos"),
         not(target_os = "ios"),
         not(target_os = "android")
@@ -862,10 +889,443 @@ fn restore_from_trash_platform(receipt: &TrashReceipt) -> Result<(), TrashRestor
     restore_from_trash_snapshot(receipt, &mut items)
 }
 
+#[cfg(target_os = "linux")]
+fn restore_from_trash_platform(receipt: &TrashReceipt) -> Result<(), TrashRestoreError> {
+    let expected_id = receipt
+        .platform_id
+        .as_ref()
+        .ok_or(TrashRestoreError::InvalidReceipt)?;
+    let restore_source = receipt
+        .restore_source
+        .as_deref()
+        .ok_or(TrashRestoreError::InvalidReceipt)?;
+    let info_path = Path::new(expected_id);
+    if !info_path.is_absolute()
+        || info_path.parent().and_then(Path::file_name) != Some(OsStr::new("info"))
+        || info_path.extension() != Some(OsStr::new("trashinfo"))
+        || info_path
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return Err(TrashRestoreError::InvalidReceipt);
+    }
+    let relative_base = derive_trashinfo_relative_base(info_path);
+    let item = parse_trashinfo_file(info_path, relative_base.as_deref())?;
+    if !same_trash_origin(&receipt.original_path, &item.original_path()) {
+        return Err(TrashRestoreError::InvalidReceipt);
+    }
+    if !trash_item_matches_source(&item, restore_source) {
+        return Err(TrashRestoreError::InvalidReceipt);
+    }
+    let item = restore_item_at_receipt(item, receipt);
+    trash::os_limited::restore_all([item]).map_err(|error| trash_restore_error(&error))
+}
+
+#[cfg(target_os = "linux")]
+const MAX_TRASHINFO_BYTES: u64 = 64 * 1024;
+
+#[cfg(target_os = "linux")]
+fn linux_list_trash_for_paths(paths: &[&Path]) -> Result<Vec<trash::TrashItem>, ()> {
+    use std::os::unix::fs::MetadataExt;
+
+    let uid = std::fs::metadata("/proc/self")
+        .map(|meta| meta.uid())
+        .map_err(|_| ())?;
+    // Reading /proc/mounts as raw bytes avoids dropping the table on non-UTF-8 lines
+    // and never stats or blocks on unrelated FUSE/network mounts.
+    let mounts_bytes = std::fs::read("/proc/mounts").unwrap_or_default();
+    let mounts = parse_proc_mounts(&mounts_bytes);
+    let home = linux_home_trash_dir();
+    let candidates = candidate_trash_dirs_for_paths(paths, home, &mounts, uid);
+    if candidates.is_empty() {
+        return Err(());
+    }
+    let expected_names: HashSet<&OsStr> =
+        paths.iter().filter_map(|path| path.file_name()).collect();
+    let expected_mounts: Vec<&Path> = mounts
+        .iter()
+        .map(PathBuf::as_path)
+        .filter(|mount| {
+            paths
+                .iter()
+                .any(|path| longest_mount_prefix(path, &mounts) == Some(*mount))
+        })
+        .collect();
+    let mut items = Vec::new();
+    let mut read_any_dir = false;
+    for (trash_dir, relative_base) in candidates {
+        let info_dir = trash_dir.join("info");
+        let Ok(entries) = std::fs::read_dir(&info_dir) else {
+            continue;
+        };
+        read_any_dir = true;
+        for entry in entries.flatten() {
+            let entry_path = entry.path();
+            if entry_path.extension() != Some(OsStr::new("trashinfo")) {
+                continue;
+            }
+            let Ok(item) = parse_trashinfo_file(&entry_path, relative_base.as_deref()) else {
+                continue;
+            };
+            // Filter in memory before classify_trash_item_id calls canonicalize(),
+            // so unrelated home-trash entries pointing at hung remote mounts are untouched.
+            if !expected_names.contains(item.name.as_os_str()) {
+                continue;
+            }
+            if !expected_mounts.is_empty() {
+                let item_mount = longest_mount_prefix(&item.original_path(), &mounts);
+                if item_mount.is_some_and(|mount| !expected_mounts.contains(&mount)) {
+                    continue;
+                }
+            }
+            items.push(item);
+        }
+    }
+    if read_any_dir { Ok(items) } else { Err(()) }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_home_trash_dir() -> Option<PathBuf> {
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|value| !value.is_empty()) {
+        let path = PathBuf::from(xdg);
+        if path.is_absolute() {
+            return Some(path.join("Trash"));
+        }
+    }
+    let home = std::env::var_os("HOME").filter(|value| !value.is_empty())?;
+    let path = PathBuf::from(home);
+    path.is_absolute()
+        .then(|| path.join(".local").join("share").join("Trash"))
+}
+
+#[cfg(target_os = "linux")]
+fn parse_proc_mounts(contents: &[u8]) -> Vec<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+
+    let mut mounts = Vec::new();
+    for raw_line in contents.split(|byte| *byte == b'\n') {
+        let line = raw_line.trim_ascii_start();
+        if line.is_empty() || line.starts_with(b"#") {
+            continue;
+        }
+        let Some(encoded_mount) = line
+            .split(|byte| matches!(byte, b' ' | b'\t'))
+            .filter(|field| !field.is_empty())
+            .nth(1)
+        else {
+            continue;
+        };
+        let Some(decoded) = decode_proc_mount_field(encoded_mount) else {
+            continue;
+        };
+        if decoded.first() == Some(&b'/') {
+            mounts.push(PathBuf::from(OsString::from_vec(decoded)));
+        }
+    }
+    mounts
+}
+
+#[cfg(target_os = "linux")]
+fn decode_proc_mount_field(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'\\' {
+            if bytes.get(index + 1) == Some(&b'\\') {
+                decoded.push(b'\\');
+                index += 2;
+                continue;
+            }
+            if index + 3 < bytes.len()
+                && bytes[index + 1..index + 4]
+                    .iter()
+                    .all(|byte| matches!(byte, b'0'..=b'7'))
+            {
+                let value = u16::from(bytes[index + 1] - b'0') * 64
+                    + u16::from(bytes[index + 2] - b'0') * 8
+                    + u16::from(bytes[index + 3] - b'0');
+                let byte = u8::try_from(value).ok()?;
+                if byte == 0 {
+                    return None;
+                }
+                decoded.push(byte);
+                index += 4;
+                continue;
+            }
+            decoded.push(b'\\');
+            index += 1;
+        } else {
+            if bytes[index] == 0 {
+                return None;
+            }
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    Some(decoded)
+}
+
+#[cfg(target_os = "linux")]
+fn longest_mount_prefix<'a>(path: &Path, mounts: &'a [PathBuf]) -> Option<&'a Path> {
+    use std::os::unix::ffi::OsStrExt;
+
+    mounts
+        .iter()
+        .filter(|mount| path.starts_with(mount))
+        .max_by_key(|mount| mount.as_os_str().as_bytes().len())
+        .map(PathBuf::as_path)
+}
+
+#[cfg(target_os = "linux")]
+fn candidate_trash_dirs_for_paths(
+    paths: &[&Path],
+    home_trash: Option<PathBuf>,
+    mounts: &[PathBuf],
+    uid: u32,
+) -> Vec<(PathBuf, Option<PathBuf>)> {
+    use std::os::unix::fs::MetadataExt;
+
+    let mut dirs = Vec::new();
+    let mut push_unique = |trash_dir: PathBuf, relative_base: Option<PathBuf>| {
+        if !dirs.iter().any(|(existing, _)| existing == &trash_dir) {
+            dirs.push((trash_dir, relative_base));
+        }
+    };
+    let home_topdir = home_trash.as_deref().and_then(|home| {
+        let canonical = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+        longest_mount_prefix(&canonical, mounts)
+    });
+    if let Some(home) = home_trash {
+        let base = home.parent().map(Path::to_path_buf);
+        push_unique(home, base);
+    }
+    for path in paths {
+        let Some(topdir) = longest_mount_prefix(path, mounts) else {
+            continue;
+        };
+        if Some(topdir) == home_topdir {
+            continue;
+        }
+        let shared_root = topdir.join(".Trash");
+        if let Ok(meta) = std::fs::symlink_metadata(&shared_root)
+            && meta.is_dir()
+            && (meta.mode() & 0o1000) != 0
+        {
+            let shared_user = shared_root.join(uid.to_string());
+            if let Ok(user_meta) = std::fs::symlink_metadata(&shared_user)
+                && user_meta.is_dir()
+                && user_meta.uid() == uid
+            {
+                push_unique(shared_user, Some(topdir.to_path_buf()));
+            }
+        }
+        let private_root = topdir.join(format!(".Trash-{uid}"));
+        if let Ok(meta) = std::fs::symlink_metadata(&private_root)
+            && meta.is_dir()
+            && meta.uid() == uid
+        {
+            push_unique(private_root, Some(topdir.to_path_buf()));
+        }
+    }
+    dirs
+}
+
+#[cfg(target_os = "linux")]
+fn derive_trashinfo_relative_base(info_path: &Path) -> Option<PathBuf> {
+    let trash_dir = info_path.parent()?.parent()?;
+    let trash_name = trash_dir.file_name()?;
+    let trash_parent = trash_dir.parent()?;
+    if trash_parent.file_name() == Some(OsStr::new(".Trash")) {
+        return trash_parent.parent().map(Path::to_path_buf);
+    }
+    if trash_name.as_encoded_bytes().starts_with(b".Trash-") {
+        return Some(trash_parent.to_path_buf());
+    }
+    Some(trash_parent.to_path_buf())
+}
+
+#[cfg(target_os = "linux")]
+fn decode_percent_bytes(input: &str) -> Option<Vec<u8>> {
+    let bytes = input.as_bytes();
+    let mut output = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let value = if bytes[index] == b'%' {
+            let hi = hex_nibble(*bytes.get(index + 1)?)?;
+            let lo = hex_nibble(*bytes.get(index + 2)?)?;
+            index += 3;
+            (hi << 4) | lo
+        } else {
+            let byte = bytes[index];
+            index += 1;
+            byte
+        };
+        if value == 0 {
+            return None;
+        }
+        output.push(value);
+    }
+    Some(output)
+}
+
+#[cfg(target_os = "linux")]
+const fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn parse_ascii_digits(bytes: &[u8]) -> Option<i64> {
+    if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let mut value = 0_i64;
+    for &byte in bytes {
+        value = value.checked_mul(10)?.checked_add(i64::from(byte - b'0'))?;
+    }
+    Some(value)
+}
+
+#[cfg(target_os = "linux")]
+fn parse_deletion_date(value: &str) -> i64 {
+    let bytes = value.trim().as_bytes();
+    let bytes = if bytes.len() == 20 && bytes[19] == b'Z' {
+        &bytes[..19]
+    } else if bytes.len() == 19 {
+        bytes
+    } else {
+        return 0;
+    };
+    if bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return 0;
+    }
+    let (Some(year), Some(month), Some(day), Some(hour), Some(minute), Some(second)) = (
+        parse_ascii_digits(&bytes[0..4]),
+        parse_ascii_digits(&bytes[5..7]),
+        parse_ascii_digits(&bytes[8..10]),
+        parse_ascii_digits(&bytes[11..13]),
+        parse_ascii_digits(&bytes[14..16]),
+        parse_ascii_digits(&bytes[17..19]),
+    ) else {
+        return 0;
+    };
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=60).contains(&second)
+    {
+        return 0;
+    }
+    // Howard Hinnant's civil-from-days inverse formula for proleptic Gregorian dates.
+    let adjusted_year = year - i64::from(month <= 2);
+    let era = adjusted_year.div_euclid(400);
+    let yoe = adjusted_year - era * 400;
+    let adjusted_month = month + if month > 2 { -3 } else { 9 };
+    let doy = (153 * adjusted_month + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    days * 86_400 + hour * 3_600 + minute * 60 + second
+}
+
+#[cfg(target_os = "linux")]
+fn parse_trashinfo_file(
+    info_path: &Path,
+    relative_base: Option<&Path>,
+) -> Result<trash::TrashItem, TrashRestoreError> {
+    use std::io::Read;
+    use std::os::unix::ffi::OsStringExt;
+
+    let meta = std::fs::symlink_metadata(info_path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            TrashRestoreError::MissingFromTrash
+        } else {
+            restore_io_error(error.kind())
+        }
+    })?;
+    if !meta.file_type().is_file() || meta.len() > MAX_TRASHINFO_BYTES {
+        return Err(TrashRestoreError::InvalidReceipt);
+    }
+    let file = crate::fs::open_regular_file_no_follow(info_path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            TrashRestoreError::MissingFromTrash
+        } else {
+            restore_io_error(error.kind())
+        }
+    })?;
+    let mut contents = String::new();
+    file.take(MAX_TRASHINFO_BYTES + 1)
+        .read_to_string(&mut contents)
+        .map_err(|_| TrashRestoreError::InvalidReceipt)?;
+    if contents.len() as u64 > MAX_TRASHINFO_BYTES {
+        return Err(TrashRestoreError::InvalidReceipt);
+    }
+    let mut lines = contents.lines();
+    if lines.next().map(str::trim) != Some("[Trash Info]") {
+        return Err(TrashRestoreError::InvalidReceipt);
+    }
+    let mut path_raw = None;
+    let mut time_deleted = None;
+    for line in lines {
+        if let Some(value) = line.strip_prefix("Path=") {
+            // Freedesktop Trash spec section 6: first occurrence wins.
+            if path_raw.is_none() {
+                path_raw = Some(value.trim());
+            }
+        } else if let Some(value) = line.strip_prefix("DeletionDate=")
+            && time_deleted.is_none()
+        {
+            time_deleted = Some(parse_deletion_date(value));
+        }
+    }
+    let decoded = path_raw
+        .and_then(decode_percent_bytes)
+        .ok_or(TrashRestoreError::InvalidReceipt)?;
+    let parsed_path = PathBuf::from(OsString::from_vec(decoded));
+    let original_path = if parsed_path.is_absolute() {
+        parsed_path
+    } else {
+        if parsed_path
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+        {
+            return Err(TrashRestoreError::InvalidReceipt);
+        }
+        relative_base
+            .ok_or(TrashRestoreError::InvalidReceipt)?
+            .join(parsed_path)
+    };
+    let name = original_path
+        .file_name()
+        .filter(|name| !name.is_empty())
+        .map(OsStr::to_os_string)
+        .ok_or(TrashRestoreError::InvalidReceipt)?;
+    let original_parent = original_path
+        .parent()
+        .ok_or(TrashRestoreError::InvalidReceipt)?
+        .to_path_buf();
+    Ok(trash::TrashItem {
+        id: info_path.as_os_str().to_os_string(),
+        name,
+        original_parent,
+        time_deleted: time_deleted.unwrap_or(0),
+    })
+}
+
 #[cfg(any(
     target_os = "windows",
     all(
         unix,
+        not(target_os = "linux"),
         not(target_os = "macos"),
         not(target_os = "ios"),
         not(target_os = "android")
@@ -967,10 +1427,12 @@ fn exact_trash_item(
     target_os = "windows",
     all(
         unix,
+        not(target_os = "linux"),
         not(target_os = "macos"),
         not(target_os = "ios"),
         not(target_os = "android")
-    )
+    ),
+    all(test, target_os = "linux")
 ))]
 fn take_exact_trash_item(
     items: &mut Vec<trash::TrashItem>,
@@ -2444,6 +2906,133 @@ mod tests {
             }
             Err(error) => panic!("current accepted source should pass preflight: {error:?}"),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_mount_scoped_trash_parses_mounts_and_trashinfo_without_scanning_remotes() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let mounts = super::parse_proc_mounts(
+            b"# comment line\n\
+              rootfs / rootfs rw 0 0\n\
+              /dev/nvme0n1p2 /home ext4 rw 0 0\n\
+              bad /mnt/\xffinvalid ext4 rw 0 0\n\
+              bad /mnt/over\\777flow ext4 rw 0 0\n\
+              bad /mnt/nul\\000byte ext4 rw 0 0\n\
+              onedrive: /home/user/OneDrive\\040Work fuse.rclone rw 0 0\n\
+              /dev/sda1 /mnt/data\\\\disk ext4 rw 0 0\n",
+        );
+        assert_eq!(
+            mounts,
+            vec![
+                PathBuf::from("/"),
+                PathBuf::from("/home"),
+                PathBuf::from(std::ffi::OsStr::from_bytes(b"/mnt/\xffinvalid")),
+                PathBuf::from("/home/user/OneDrive Work"),
+                PathBuf::from(r"/mnt/data\disk"),
+            ]
+        );
+        assert_eq!(
+            super::longest_mount_prefix(Path::new("/home/user/photos/a.jpg"), &mounts),
+            Some(Path::new("/home"))
+        );
+        assert_eq!(
+            super::longest_mount_prefix(Path::new(r"/mnt/data\disk/b.png"), &mounts),
+            Some(Path::new(r"/mnt/data\disk"))
+        );
+
+        // Non-ASCII UTF-8, missing colons, signs, and trailing junk return 0 without panicking.
+        assert_eq!(super::parse_deletion_date("2026-12-25T10:20:3é"), 0);
+        assert_eq!(super::parse_deletion_date("2026-12-25T10;20:30"), 0);
+        assert_eq!(super::parse_deletion_date("+026-12-25T10:20:30"), 0);
+        assert_eq!(super::parse_deletion_date("2026-12-25T10:20:30xyz"), 0);
+        assert!(super::parse_deletion_date("2026-12-25T10:20:30Z") > 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_trashinfo_validation_and_shared_dir_guards() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let trash_dir = dir.path().join("Trash");
+        let info_dir = trash_dir.join("info");
+        std::fs::create_dir_all(&info_dir).expect("create info dir");
+        let abs_info = info_dir.join("abs.trashinfo");
+        std::fs::write(
+            &abs_info,
+            "[Trash Info]\nPath=/tmp/hello%20world.png\nPath=/tmp/ignored.png\nDeletionDate=2026-12-25T10:20:30\n",
+        )
+        .expect("write abs trashinfo");
+        let item = super::parse_trashinfo_file(&abs_info, None).expect("parse abs trashinfo");
+        assert_eq!(item.id, abs_info.as_os_str());
+        assert_eq!(item.original_path(), Path::new("/tmp/hello world.png"));
+        assert!(item.time_deleted > 0);
+
+        let traversal_info = info_dir.join("traversal.trashinfo");
+        std::fs::write(
+            &traversal_info,
+            "[Trash Info]\nPath=../escape/photo.jpg\nDeletionDate=2026-12-25T10:20:30\n",
+        )
+        .expect("write traversal trashinfo");
+        assert_eq!(
+            super::parse_trashinfo_file(&traversal_info, Some(dir.path())).unwrap_err(),
+            super::TrashRestoreError::InvalidReceipt
+        );
+
+        let nul_info = info_dir.join("nul.trashinfo");
+        std::fs::write(
+            &nul_info,
+            "[Trash Info]\nPath=/tmp/bad%00name.png\nDeletionDate=2026-12-25T10:20:30\n",
+        )
+        .expect("write nul trashinfo");
+        assert_eq!(
+            super::parse_trashinfo_file(&nul_info, None).unwrap_err(),
+            super::TrashRestoreError::InvalidReceipt
+        );
+
+        let rel_info = info_dir.join("rel.trashinfo");
+        std::fs::write(
+            &rel_info,
+            "[Trash Info]\nPath=photos/cat%201.jpg\nDeletionDate=2026-12-25T10:20:30\n",
+        )
+        .expect("write rel trashinfo");
+        let rel_item = super::parse_trashinfo_file(
+            &rel_info,
+            super::derive_trashinfo_relative_base(&rel_info).as_deref(),
+        )
+        .expect("parse rel trashinfo");
+        assert_eq!(
+            rel_item.original_path(),
+            dir.path().join("photos/cat 1.jpg")
+        );
+
+        let missing = info_dir.join("missing.trashinfo");
+        assert_eq!(
+            super::parse_trashinfo_file(&missing, None).unwrap_err(),
+            super::TrashRestoreError::MissingFromTrash
+        );
+
+        // Shared .Trash/$uid is rejected when missing or a symlink.
+        let volume = dir.path().join("vol");
+        let shared = volume.join(".Trash");
+        std::fs::create_dir_all(&shared).expect("create .Trash");
+        let decoys = dir.path().join("decoy");
+        std::fs::create_dir_all(&decoys).expect("create decoy");
+        std::os::unix::fs::symlink(&decoys, shared.join("1000")).expect("symlink .Trash/1000");
+        let vol_mounts = vec![PathBuf::from("/"), volume.clone()];
+        let candidates = super::candidate_trash_dirs_for_paths(
+            &[&volume.join("a.jpg")],
+            Some(PathBuf::from("/home/user/.local/share/Trash")),
+            &vol_mounts,
+            1000,
+        );
+        assert_eq!(
+            candidates,
+            vec![(
+                PathBuf::from("/home/user/.local/share/Trash"),
+                Some(PathBuf::from("/home/user/.local/share")),
+            )]
+        );
     }
 
     #[cfg(target_os = "windows")]

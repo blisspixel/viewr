@@ -223,7 +223,8 @@ digest exists only inside the live source object, is never logged or persisted,
 and is not exposed as an image identifier.
 
 Windows hashes through the existing `windows-sys` CNG boundary. Other platforms
-use an in-tree SHA-256 so the dependency graph stays free of a hashing crate.
+use an in-tree SHA-256 (with runtime-detected SHA-NI on x86_64 and Armv8 SHA-2
+on AArch64) so the dependency graph stays free of a hashing crate.
 Both use fixed 64 KiB streaming reads without buffering the image, and detected
 mutation fails closed. The shared 512 MiB encoded-input ceiling is enforced
 before hashing. Decode-generation
@@ -251,7 +252,8 @@ binding. Default CI cannot carry LibRaw. Redistributable, representative camera
 samples are not in the tree. A DNG-only TIFF walk that presented itself
 as a camera RAW develop would claim RAW without meeting that bar.
 
-A DNG or Sony ARW can also carry a reduced-resolution baseline JPEG preview.
+A DNG, CR2, CR3, NEF, ARW, RAF, ORF, or RW2 can also carry a reduced-resolution
+baseline JPEG preview.
 viewr shows the largest decodable preview through the path-free worker and
 labels its pixel size as a preview. A larger frame that cannot be shown does
 not hide a smaller one. An unreduced sensor IFD stays unread, including Sony
@@ -259,9 +261,10 @@ compression 7 and compression 32767. That path does not read the sensor
 image, does not enable `libraw-rs`, and does not call the preview a camera
 RAW develop.
 
-Folder navigation still steps onto `.cr2`, `.nef`, `.arw`, `.dng`, `.rw2`,
-`.orf`, and `.raf`. A DNG or ARW with an embedded preview shows that preview.
-The other names, and a DNG or ARW with no preview, show the failure instead
+Folder navigation still steps onto `.cr2`, `.nef`, `.arw`, `.dng`, `.cr3`,
+`.rw2`, `.orf`, and `.raf`. Any of those eight formats with a supported
+embedded preview shows that preview.
+A file with no decodable embedded preview shows the failure instead
 of disappearing from the folder. The `raw` feature continues to compile the
 same honest error. Post-1.0 may reopen sensor decode only when a backend
 meets the isolated-worker bar.
@@ -281,6 +284,7 @@ meets the isolated-worker bar.
 | Text rendering | `egui` | immediate-mode GUI overlay on 0.38, including the bundled icon font for the page-step triangles |
 | Accessibility | `accesskit` / `accesskit_winit` | semantic tree and native delivery on Windows/macOS/Linux; `accesskit_winit` 0.34 matches egui's accesskit 0.25; Linux local IPC is runtime confined |
 | Decode (common formats) | `image` | pure-Rust |
+| Scaled JPEG IDCT decode | `zune-jpeg` | direct dependency for reduced-IDCT (`<= 1/2`) single-scan baseline JPEG thumbnails and collage slots |
 | Decode JPEG XL | `jxl-oxide` | pure-Rust; reviewed local `jxl-color` and `jxl-render` patches enforce the 10 MiB ICC initialization ceiling and reject a malformed unused LF-frame level without panicking |
 | Input ICC conversion | `moxcms` | bounded pure-Rust RGB profile transform into the current sRGB path; stays on the 0.8.x line (0.8.2) because image and jxl-oxide require that line |
 | Trash / recycle | `trash` | recoverable deletes |

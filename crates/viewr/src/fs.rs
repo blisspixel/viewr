@@ -1088,6 +1088,53 @@ impl ImageSource {
         self.matches_path_inner(path, false, true, &mut keep_going)
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn open_verified_file_while(
+        &self,
+        path: &Path,
+        mut keep_going: impl FnMut() -> bool,
+    ) -> Result<std::fs::File, ImageSourceMatch> {
+        if !keep_going() {
+            return Err(ImageSourceMatch::Unavailable);
+        }
+        if !self.markable {
+            return Err(ImageSourceMatch::Unsupported);
+        }
+        let Some(expected_identity) = self.identity else {
+            return Err(ImageSourceMatch::Unavailable);
+        };
+        let Some(expected_version) = self.version else {
+            return Err(ImageSourceMatch::Unavailable);
+        };
+        let entry = std::fs::symlink_metadata(path).map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                ImageSourceMatch::Missing
+            } else {
+                ImageSourceMatch::Unavailable
+            }
+        })?;
+        if !metadata_is_markable_regular(&entry) {
+            return Err(ImageSourceMatch::Unsupported);
+        }
+        let file = open_regular_no_follow(path).map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                ImageSourceMatch::Missing
+            } else {
+                ImageSourceMatch::Unavailable
+            }
+        })?;
+        match self.verify_open_file_while(
+            &file,
+            expected_identity,
+            expected_version,
+            true,
+            &mut keep_going,
+        ) {
+            ImageSourceMatch::Same => Ok(file),
+            other => Err(other),
+        }
+    }
+
     fn matches_path_inner(
         &self,
         path: &Path,
@@ -1126,12 +1173,29 @@ impl ImageSource {
             }
             Err(_) => return ImageSourceMatch::Unavailable,
         };
+        self.verify_open_file_while(
+            &file,
+            expected_identity,
+            expected_version,
+            require_content_match,
+            keep_going,
+        )
+    }
+
+    fn verify_open_file_while(
+        &self,
+        file: &std::fs::File,
+        expected_identity: FileIdentity,
+        expected_version: FileVersion,
+        require_content_match: bool,
+        keep_going: &mut impl FnMut() -> bool,
+    ) -> ImageSourceMatch {
         let opened = match file.metadata() {
             Ok(opened) if metadata_is_markable_regular(&opened) => opened,
             Ok(_) => return ImageSourceMatch::Unsupported,
             Err(_) => return ImageSourceMatch::Unavailable,
         };
-        match (file_identity(&file, &opened), file_version(&file, &opened)) {
+        match (file_identity(file, &opened), file_version(file, &opened)) {
             (Ok(identity), Ok(version))
                 if identity == expected_identity && version == expected_version => {}
             (Ok(_), Ok(_)) => return ImageSourceMatch::Changed,
@@ -1141,7 +1205,7 @@ impl ImageSource {
             if !keep_going() {
                 return ImageSourceMatch::Unavailable;
             }
-            match self.content_matches_while(&file, keep_going) {
+            match self.content_matches_while(file, keep_going) {
                 Ok(true) => {}
                 Ok(false) => return ImageSourceMatch::Changed,
                 Err(_) => return ImageSourceMatch::Unavailable,
@@ -1156,8 +1220,8 @@ impl ImageSource {
             Err(_) => return ImageSourceMatch::Unavailable,
         };
         match (
-            file_identity(&file, &refreshed),
-            file_version(&file, &refreshed),
+            file_identity(file, &refreshed),
+            file_version(file, &refreshed),
         ) {
             (Ok(identity), Ok(version))
                 if identity == expected_identity && version == expected_version =>
@@ -1530,6 +1594,30 @@ fn open_directory_no_follow(path: &Path) -> io::Result<std::fs::File> {
     options.open(path)
 }
 
+fn validate_single_entry_name(name: &OsStr) -> io::Result<()> {
+    let bytes = name.as_encoded_bytes();
+    if bytes.is_empty() || bytes == b"." || bytes == b".." || bytes.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "folder entry name must be a single path component",
+        ));
+    }
+    if bytes.contains(&b'/') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "folder entry name must not contain path separators",
+        ));
+    }
+    #[cfg(target_os = "windows")]
+    if bytes.contains(&b'\\') || bytes.contains(&b':') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "folder entry name must not contain Windows separators or stream syntax",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 #[allow(unsafe_code)] // one audited handle-relative, no-follow folder-entry open
 fn open_regular_at(directory: &std::fs::File, name: &OsStr) -> io::Result<std::fs::File> {
@@ -1537,6 +1625,7 @@ fn open_regular_at(directory: &std::fs::File, name: &OsStr) -> io::Result<std::f
     use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::ffi::OsStrExt;
 
+    validate_single_entry_name(name)?;
     let name = CString::new(name.as_bytes()).map_err(|_| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -2160,6 +2249,7 @@ fn open_regular_at(directory: &std::fs::File, name: &OsStr) -> io::Result<std::f
     };
     use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
+    validate_single_entry_name(name)?;
     let mut name = name.encode_wide().collect::<Vec<_>>();
     let byte_length = name
         .len()
@@ -5018,6 +5108,60 @@ mod tests {
         let fresh = super::ImageSource::open_regular(&moved).unwrap();
         super::delete_regular_file_if_same_object(&moved, &fresh, true).unwrap();
         assert!(!moved.exists());
+    }
+
+    #[test]
+    fn validate_single_entry_name_rejects_separators_dots_empty_and_nul() {
+        for bad in ["", ".", "..", "a/b", "sub/file.png", "file\0.png"] {
+            let err = super::validate_single_entry_name(std::ffi::OsStr::new(bad))
+                .expect_err("invalid single entry name must be rejected");
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        }
+        #[cfg(target_os = "windows")]
+        for bad in [r"a\b", "file.png:stream"] {
+            let err = super::validate_single_entry_name(std::ffi::OsStr::new(bad))
+                .expect_err("invalid Windows entry name must be rejected");
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        }
+        assert!(super::validate_single_entry_name(std::ffi::OsStr::new("photo.jpg")).is_ok());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn open_verified_file_while_returns_matching_fd_and_rejects_changes_or_symlinks() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let path = dir.path().join("photo.png");
+        fs::write(&path, b"original-bytes").unwrap();
+        let source = super::ImageSource::open_regular(&path).unwrap();
+
+        let verified = source
+            .open_verified_file_while(&path, || true)
+            .expect("matching file opens with verified fd");
+        assert_eq!(
+            verified.metadata().unwrap().len(),
+            b"original-bytes".len() as u64
+        );
+
+        let missing = dir.path().join("missing.png");
+        assert_eq!(
+            source
+                .open_verified_file_while(&missing, || true)
+                .unwrap_err(),
+            super::ImageSourceMatch::Missing
+        );
+
+        let link = dir.path().join("link.png");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert_eq!(
+            source.open_verified_file_while(&link, || true).unwrap_err(),
+            super::ImageSourceMatch::Unsupported
+        );
+
+        fs::write(&path, b"tampered-bytes").unwrap();
+        assert_eq!(
+            source.open_verified_file_while(&path, || true).unwrap_err(),
+            super::ImageSourceMatch::Changed
+        );
     }
 
     #[test]

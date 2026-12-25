@@ -59,9 +59,11 @@ to 11 other group photos, or 12 when the retained current photo is outside the
 group; each is capped at 4 Mi pixels and 4096 pixels on either edge. The
 current GPU texture is reused when it belongs to the group. Other textures are
 uploaded at most one per redraw, so entering the view does not issue one burst of
-12 event-loop uploads. At most two collage jobs decode at once. Each briefly
-holds a full image before reducing it to its retained display size, so process
-peak memory can exceed 640 MiB while the group loads. A completion that cannot
+12 event-loop uploads. At most two collage jobs decode at once. Eligible
+single-scan baseline JPEG slots decode at reduced IDCT scale (`<= 1/2`) via
+`zune-jpeg`; non-JPEG or fallback slots briefly hold a full image before
+reducing it to their retained display size, so process peak memory can exceed
+640 MiB while the group loads. A completion that cannot
 fit does not evict an already accepted group photo and trigger decode churn.
 Collage cache entries are cleared on exit so selecting a photo loads the
 full-resolution source. Level-zero mosaic

@@ -478,7 +478,9 @@ Shipped:
   without growing or relocating the TIFF directory. The transaction snapshots the
   retained accepted source, stages beside it, revalidates identity and bytes,
   replaces the pathname, reopens and verifies the candidate, and either removes
-  the retained original or restores it. Windows uses `ReplaceFileW` and copies
+  by its platform transaction. Windows commits via handle-bound `FileRenameInfoEx`
+  (`POSIX_SEMANTICS`), falling back to `FileRenameInfo` and then `ReplaceFileW`
+  on filesystems that do not support handle-bound POSIX rename, and copies
   source ACLs onto staging files. Unix preserves mode, refuses extra hard links,
   and replaces by rename after a same-directory backup.
 - **`playlist`**: one canonical folder catalog in the selected session order plus
@@ -807,11 +809,12 @@ Delete permanently and Cancel as its two actions. Single Trash and permanent
 delete reuse the retained source handle that supplied accepted pixels. Single
 Trash performs the full comparison on its worker. Permanent delete performs a
 bounded native-only comparison before opening confirmation, then its worker
-repeats the full identity and content comparison immediately before `remove_file`.
-Entries detected as changed,
-missing, linked, or identity-unavailable do not reach either sink. The final
-platform calls still consume a pathname, so the narrower post-comparison race
-remains explicit.
+repeats the full identity and content comparison immediately before Unix
+handle-relative `unlinkat` (after `open_image_identity` matches the accepted
+object) or Windows handle-bound `FileDispositionInfoEx` deletion. Entries
+detected as changed, missing, linked, or identity-unavailable do not reach
+either sink. Single Trash still consumes a pathname, so the narrower
+post-comparison race remains explicit on that path.
 Successful permanent deletion preserves an older valid Trash receipt and reports
 that `U` refers only to that prior action. Restore failures are typed as immediate
 retry, resolve-then-retry, manual system Trash review, or terminal. Only the first
@@ -823,11 +826,13 @@ Foreground load or preview work, crop, Save As, an active heal stroke, and a hea
 worker own current state, so delete and restore shortcuts wait with a specific
 reason instead of racing them. Windows embeds the Common Controls v6 activation
 manifest required by the native custom-button dialog and requests only the
-caller's current privilege. Windows and Linux receipt capture synchronously list
-Trash once after the move. The moved item receives one fixed
-path-private capture result: bound, baseline
-listing failed, final listing failed, no new same-origin candidate, ambiguous
-identity-bound candidates, or retained-source identity mismatch. The matcher
+caller's current privilege. Windows receipt capture synchronously lists Trash once after the move; Linux
+performs a mount-scoped lookup that parses `/proc/mounts` as text and scans only
+the home Trash and the moved item's own mount point (avoiding unrelated FUSE or
+network mounts), and Undo reads only the single recorded `.trashinfo` file. The
+moved item receives one fixed path-private capture result: bound, final listing
+failed, no new same-origin candidate, ambiguous identity-bound candidates, or
+retained-source identity mismatch. The matcher
 still accepts exactly one new same-origin item only after native identity matches;
 classification adds evidence, not a fallback. A Windows listing that hides the
 extension still counts as that origin only for the filename stem, and the restore

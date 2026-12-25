@@ -1,17 +1,20 @@
 //! User-mediated Open With choosers.
 //!
 //! Windows uses `SHOpenWithDialog`. macOS uses an application picker plus
-//! `NSWorkspace`. Linux uses the desktop-portal `OpenURI` chooser with `ask`.
+//! `NSWorkspace`. Linux uses the desktop-portal `OpenURI.OpenFile` chooser with
+//! `ask` and a verified open file descriptor.
 //! None of these paths constructs a shell command or silently launches a
 //! default application.
 #![allow(unsafe_code)]
 
+#[cfg(not(target_os = "linux"))]
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum OpenWithOutcome {
     Launched,
     Cancelled,
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     InvalidPath,
     Failed,
 }
@@ -34,10 +37,10 @@ pub(crate) fn show_open_with_dialog(
 
 #[cfg(target_os = "linux")]
 pub(crate) fn show_open_with_dialog(
-    path: &Path,
+    file: &std::fs::File,
     _language: crate::locale::Language,
 ) -> OpenWithOutcome {
-    show_linux_open_with_dialog(path)
+    show_linux_open_with_dialog(file)
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
@@ -89,17 +92,14 @@ const PORTAL_DESKTOP_DEST: &str = "org.freedesktop.portal.Desktop";
 const PORTAL_DESKTOP_PATH: &str = "/org/freedesktop/portal/desktop";
 #[cfg(target_os = "linux")]
 const PORTAL_OPEN_URI_INTERFACE: &str = "org.freedesktop.portal.OpenURI";
-/// `OpenURI` takes a URI string. `OpenFile` takes a file descriptor and must
-/// not be called with a `file://` path.
+/// `OpenFile` accepts a verified open file descriptor, avoiding `file://`
+/// symlink-swap races and supporting sandboxed `xdg-desktop-portal` hosts.
 #[cfg(target_os = "linux")]
-const PORTAL_OPEN_URI_METHOD: &str = "OpenURI";
+const PORTAL_OPEN_FILE_METHOD: &str = "OpenFile";
 
 #[cfg(target_os = "linux")]
-fn show_linux_open_with_dialog(path: &Path) -> OpenWithOutcome {
-    match file_uri(path) {
-        None => OpenWithOutcome::InvalidPath,
-        Some(uri) => linux_open_uri(&uri).unwrap_or(OpenWithOutcome::Failed),
-    }
+fn show_linux_open_with_dialog(file: &std::fs::File) -> OpenWithOutcome {
+    linux_open_file(file).unwrap_or(OpenWithOutcome::Failed)
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -126,11 +126,12 @@ fn portal_request_path(unique_name: &str, handle_token: &str) -> Option<String> 
 }
 
 #[cfg(target_os = "linux")]
-fn linux_open_uri(uri: &str) -> Option<OpenWithOutcome> {
+fn linux_open_file(file: &std::fs::File) -> Option<OpenWithOutcome> {
     use std::collections::HashMap;
+    use std::os::fd::AsFd;
     use std::sync::atomic::{AtomicU64, Ordering};
     use zbus::blocking::Connection;
-    use zbus::zvariant::{ObjectPath, OwnedObjectPath, Value};
+    use zbus::zvariant::{Fd, OwnedObjectPath, Value};
 
     static TOKEN_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -140,7 +141,7 @@ fn linux_open_uri(uri: &str) -> Option<OpenWithOutcome> {
         std::process::id(),
         TOKEN_COUNTER.fetch_add(1, Ordering::Relaxed)
     );
-    // Subscribe to the deterministic request path before calling OpenURI so an
+    // Subscribe to the deterministic request path before calling OpenFile so an
     // immediate portal Response signal cannot be missed and hang the call.
     let expected_path = connection
         .unique_name()
@@ -167,23 +168,15 @@ fn linux_open_uri(uri: &str) -> Option<OpenWithOutcome> {
     options.insert("ask", Value::from(true));
     options.insert("handle_token", Value::from(handle_token.as_str()));
     let handle: OwnedObjectPath = proxy
-        .call(PORTAL_OPEN_URI_METHOD, &("", uri, options))
-        .ok()?;
-    let signal = if expected_path.as_deref() == Some(handle.as_str())
-        && let Some(signal) = expected_signal
-    {
-        signal
-    } else {
-        let handle = ObjectPath::try_from(handle.as_str()).ok()?;
-        let request = zbus::blocking::Proxy::new(
-            &connection,
-            PORTAL_DESKTOP_DEST,
-            handle.as_str(),
-            "org.freedesktop.portal.Request",
+        .call(
+            PORTAL_OPEN_FILE_METHOD,
+            &("", Fd::Borrowed(file.as_fd()), options),
         )
         .ok()?;
-        request.receive_signal("Response").ok()?
-    };
+    if expected_path.as_deref() != Some(handle.as_str()) {
+        return None;
+    }
+    let signal = expected_signal?;
     let message = signal.into_iter().next()?;
     let (code, _results): (u32, HashMap<String, Value<'_>>) = message.body().deserialize().ok()?;
     Some(match code {
@@ -191,26 +184,6 @@ fn linux_open_uri(uri: &str) -> Option<OpenWithOutcome> {
         1 => OpenWithOutcome::Cancelled,
         _ => OpenWithOutcome::Failed,
     })
-}
-
-#[cfg(target_os = "linux")]
-fn file_uri(path: &Path) -> Option<String> {
-    use std::fmt::Write;
-    use std::os::unix::ffi::OsStrExt;
-
-    let path = path.canonicalize().ok()?;
-    let mut uri = String::from("file://");
-    for &byte in path.as_os_str().as_bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => {
-                uri.push(char::from(byte));
-            }
-            _ => {
-                let _ = write!(uri, "%{byte:02X}");
-            }
-        }
-    }
-    Some(uri)
 }
 
 #[cfg(test)]
@@ -236,24 +209,12 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn linux_open_with_uses_open_uri_with_ask_not_open_file() {
-        assert_eq!(super::PORTAL_OPEN_URI_METHOD, "OpenURI");
+    fn linux_open_with_uses_open_file_fd_portal() {
+        assert_eq!(super::PORTAL_OPEN_FILE_METHOD, "OpenFile");
         assert_eq!(
             super::PORTAL_OPEN_URI_INTERFACE,
             "org.freedesktop.portal.OpenURI"
         );
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn linux_file_uri_percent_encodes_only_untrusted_bytes() {
-        let dir = tempfile::TempDir::new().expect("temp dir");
-        let path = dir.path().join("hello world.png");
-        std::fs::write(&path, b"fixture").expect("write spaced name");
-        let uri = super::file_uri(&path).expect("canonicalize spaced path");
-        assert!(uri.starts_with("file://"));
-        assert!(uri.contains("hello%20world.png"));
-        assert!(!uri.contains(' '));
     }
 
     #[test]

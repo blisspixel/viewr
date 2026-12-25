@@ -1424,7 +1424,6 @@ fn exact_trash_item(
 }
 
 #[cfg(any(
-    test,
     target_os = "windows",
     all(
         unix,
@@ -1432,7 +1431,8 @@ fn exact_trash_item(
         not(target_os = "macos"),
         not(target_os = "ios"),
         not(target_os = "android")
-    )
+    ),
+    all(test, target_os = "linux")
 ))]
 fn take_exact_trash_item(
     items: &mut Vec<trash::TrashItem>,

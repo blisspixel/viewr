@@ -112,7 +112,11 @@ class ProductQualityEvidenceTests(unittest.TestCase):
     def verify_test_archive(path: Path) -> dict[str, object]:
         target = next(
             target
-            for target in (*TARGETS.values(), "x86_64-apple-darwin")
+            for target in (
+                *TARGETS.values(),
+                "x86_64-apple-darwin",
+                "aarch64-unknown-linux-gnu",
+            )
             if path.name == f"viewr-{VERSION}-{target}.zip"
         )
         prefix = path.name.removesuffix(".zip")
@@ -431,20 +435,19 @@ class ProductQualityEvidenceTests(unittest.TestCase):
                     session, platform, main_digest, decoder_digest
                 )
 
-        intel_target = "x86_64-apple-darwin"
-        intel_directory = artifact_root / f"viewr-{intel_target}"
-        intel_directory.mkdir(parents=True, exist_ok=True)
-        intel_archive = intel_directory / f"viewr-{VERSION}-{intel_target}.zip"
-        intel_prefix = intel_archive.name.removesuffix(".zip")
-        with zipfile.ZipFile(intel_archive, "w") as package:
-            package.writestr(f"{intel_prefix}/bin/viewr", b"synthetic Intel binary")
-            package.writestr(
-                f"{intel_prefix}/bin/viewr-decode", b"synthetic Intel worker"
+        # Published targets that carry no platform evidence record of their own.
+        for target in ("x86_64-apple-darwin", "aarch64-unknown-linux-gnu"):
+            directory = artifact_root / f"viewr-{target}"
+            directory.mkdir(parents=True, exist_ok=True)
+            archive = directory / f"viewr-{VERSION}-{target}.zip"
+            prefix = archive.name.removesuffix(".zip")
+            with zipfile.ZipFile(archive, "w") as package:
+                package.writestr(f"{prefix}/bin/viewr", b"synthetic binary")
+                package.writestr(f"{prefix}/bin/viewr-decode", b"synthetic worker")
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            archive.with_suffix(".zip.sha256").write_bytes(
+                f"{digest}  {archive.name}\n".encode("ascii")
             )
-        intel_digest = hashlib.sha256(intel_archive.read_bytes()).hexdigest()
-        intel_archive.with_suffix(".zip.sha256").write_bytes(
-            f"{intel_digest}  {intel_archive.name}\n".encode("ascii")
-        )
         return artifact_root
 
     @staticmethod

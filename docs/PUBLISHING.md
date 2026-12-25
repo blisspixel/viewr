@@ -411,7 +411,7 @@ production environment.
    exact clean `main` commit only after CI and fuzz pass there, and retain both
    run links.
 5. Dispatch one non-publishing `Release artifacts` run for that commit. Verify
-   all four archives and the fixture as one exact candidate. For v0.9.0, complete
+   all five archives and the fixture as one exact candidate. For v0.9.0, complete
    the publisher-authentication, representative-hardware, native assistive-
    technology, application-bundle, interactive association, and original-M1
    evidence assigned in the [Roadmap](ROADMAP.md). The exact procedures remain in
@@ -437,9 +437,9 @@ production environment.
    Use `git tag -s` when a configured signing identity is available. Do not weaken
    local Git verification merely to produce a signed tag.
 
-9. Let the tag workflow rerun CI and fuzzing, build the exact four-target archive
+9. Let the tag workflow rerun CI and fuzzing, build the exact five-target archive
    set, verify every archive and SHA-256 sidecar, add the fixed-version installer
-   scripts and their sidecars, attest all 12 assets, and verify each attestation
+   scripts and their sidecars, attest all 14 assets, and verify each attestation
    before the draft is cleared. Publication happens only after that verification
    succeeds, and a following job downloads the public assets and checks them
    again. A manual workflow run is inspection-only and must never publish.

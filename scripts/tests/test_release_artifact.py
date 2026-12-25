@@ -160,11 +160,12 @@ class ReleaseArtifactTests(unittest.TestCase):
             header[220:224] = len(header).to_bytes(4, "little")
             header[236:240] = (0x60000020).to_bytes(4, "little")
             return bytes(header) + payload
-        if target == "x86_64-unknown-linux-gnu":
+        if target in release_artifact.LINUX_MACHINES:
             header = bytearray(120)
             header[:7] = b"\x7fELF\x02\x01\x01"
             header[16:18] = (3).to_bytes(2, "little")
-            header[18:20] = (0x3E).to_bytes(2, "little")
+            machine = release_artifact.LINUX_MACHINES[target][0]
+            header[18:20] = machine.to_bytes(2, "little")
             header[20:24] = (1).to_bytes(4, "little")
             header[24:32] = (0x400078).to_bytes(8, "little")
             header[32:40] = (64).to_bytes(8, "little")
@@ -405,6 +406,7 @@ class ReleaseArtifactTests(unittest.TestCase):
         cases = (
             ("x86_64-pc-windows-msvc", 236, 0x40000020, 4),
             ("x86_64-unknown-linux-gnu", 68, 4, 4),
+            ("aarch64-unknown-linux-gnu", 68, 4, 4),
             ("x86_64-apple-darwin", 92, 1, 4),
             ("aarch64-apple-darwin", 92, 1, 4),
         )
@@ -425,7 +427,7 @@ class ReleaseArtifactTests(unittest.TestCase):
                 binary = bytearray(self.binary_bytes(target, b"payload"))
                 if target == "x86_64-pc-windows-msvc":
                     binary[104:108] = (0x2000).to_bytes(4, "little")
-                elif target == "x86_64-unknown-linux-gnu":
+                elif target in release_artifact.LINUX_MACHINES:
                     binary[24:32] = (0x500000).to_bytes(8, "little")
                 else:
                     binary[112:120] = len(binary).to_bytes(8, "little")
@@ -470,7 +472,14 @@ class ReleaseArtifactTests(unittest.TestCase):
         assert_invalid(linux, b"\x7fELF", "complete x86-64 ELF")
         invalid_machine = bytearray(self.binary_bytes(linux, b"payload"))
         invalid_machine[18:20] = (0xB7).to_bytes(2, "little")
-        assert_invalid(linux, invalid_machine, "structurally valid")
+        assert_invalid(linux, invalid_machine, "structurally valid x86-64")
+        linux_arm = "aarch64-unknown-linux-gnu"
+        assert_invalid(linux_arm, b"\x7fELF", "complete AArch64 ELF")
+        assert_invalid(
+            linux_arm,
+            self.binary_bytes(linux, b"payload"),
+            "structurally valid AArch64",
+        )
         invalid_segment = bytearray(self.binary_bytes(linux, b"payload"))
         invalid_size = len(invalid_segment) + 1
         invalid_segment[96:104] = invalid_size.to_bytes(8, "little")
@@ -1385,7 +1394,7 @@ class ReleaseArtifactTests(unittest.TestCase):
                 f"{digest}  {script}\n", encoding="ascii"
             )
 
-    def test_verify_published_release_dir_checks_exact_twelve_assets_and_installers(
+    def test_verify_published_release_dir_checks_exact_assets_and_installers(
         self,
     ) -> None:
         published = self.repository / "published"
@@ -1415,7 +1424,7 @@ class ReleaseArtifactTests(unittest.TestCase):
                 published, f"v{TEST_WORKSPACE_VERSION}"
             )
 
-        # Restoring installer and adding an extra asset fails the exact-12 set check.
+        # Restoring installer and adding an extra asset fails the exact set check.
         self._populate_published_release_dir(published)
         extra = published / "extra.txt"
         extra.write_text("unexpected\n", encoding="utf-8")
@@ -1432,6 +1441,17 @@ class ReleaseArtifactTests(unittest.TestCase):
         ):
             release_artifact.verify_published_release_dir(
                 self.repository / "missing", f"v{TEST_WORKSPACE_VERSION}"
+            )
+
+    def test_published_targets_keep_older_releases_verifiable(self) -> None:
+        arm = "aarch64-unknown-linux-gnu"
+        for version in ("0.7.4", "0.8.7"):
+            targets = release_artifact.published_targets(version)
+            self.assertEqual(targets, release_artifact.SUPPORTED_TARGETS - {arm})
+        for version in ("0.8.8", "0.9.0-rc.1", "0.10.0", "1.0.0"):
+            self.assertEqual(
+                release_artifact.published_targets(version),
+                release_artifact.SUPPORTED_TARGETS,
             )
 
     def test_verify_published_release_invokes_gh_release_and_attestation_checks(
@@ -1471,8 +1491,8 @@ class ReleaseArtifactTests(unittest.TestCase):
         attestation_calls = [
             c for c in calls if c[:3] == ["gh", "attestation", "verify"]
         ]
-        self.assertEqual(len(verify_asset_calls), 12)
-        self.assertEqual(len(attestation_calls), 12)
+        self.assertEqual(len(verify_asset_calls), 14)
+        self.assertEqual(len(attestation_calls), 14)
         for call in attestation_calls:
             self.assertIn("--deny-self-hosted-runners", call)
             self.assertIn(f"refs/tags/v{TEST_WORKSPACE_VERSION}", call)

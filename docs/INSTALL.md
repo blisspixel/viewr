@@ -78,11 +78,11 @@ unexpected files, linked entries, or a changed ownership marker. Move personal
 files out of the release directory before retrying; the installer does not delete
 them.
 
-Supported release targets are macOS Intel, macOS Apple Silicon, and Linux x86-64
-glibc. This preview's Linux archive was linked on Ubuntu 24.04 and its measured
+Supported release targets are macOS Intel, macOS Apple Silicon, and Linux glibc on
+x86-64 and ARM64. Linux ARM64 archives start after 0.8.7. This preview's Linux
+archive was linked on Ubuntu 24.04 and its measured
 GLIBC floor is 2.39. The already published v0.7.8 archive still needs glibc 2.43.
-v0.7.7 needs glibc 2.39. Linux ARM64 and musl users must build from source
-for now.
+v0.7.7 needs glibc 2.39. musl users must build from source for now.
 
 To pin a release or override the user-local locations:
 
@@ -128,6 +128,7 @@ names are:
 
 - `viewr-<version>-x86_64-pc-windows-msvc.zip`
 - `viewr-<version>-x86_64-unknown-linux-gnu.zip`
+- `viewr-<version>-aarch64-unknown-linux-gnu.zip` (after 0.8.7)
 - `viewr-<version>-x86_64-apple-darwin.zip`
 - `viewr-<version>-aarch64-apple-darwin.zip`
 

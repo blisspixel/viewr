@@ -29,6 +29,7 @@ REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
 SUPPORTED_TARGETS = frozenset(
     {
         "aarch64-apple-darwin",
+        "aarch64-unknown-linux-gnu",
         "x86_64-apple-darwin",
         "x86_64-pc-windows-msvc",
         "x86_64-unknown-linux-gnu",
@@ -118,7 +119,14 @@ class ReleaseError(ValueError):
     """A release artifact violated the repository's packaging contract."""
 
 
-LINUX_TARGET = "x86_64-unknown-linux-gnu"
+# ELF machine number and name for each Linux target.
+LINUX_MACHINES = {
+    "aarch64-unknown-linux-gnu": (0xB7, "AArch64"),
+    "x86_64-unknown-linux-gnu": (0x3E, "x86-64"),
+}
+# Targets added after a published version. Releases up to and including that
+# version stay verifiable without them.
+TARGET_ADDED_AFTER = {"aarch64-unknown-linux-gnu": (0, 8, 7)}
 LINUX_GLIBC_FLOOR_MAXIMUM = (2, 39)
 _GLIBC_COMPONENT_LIMIT = 4
 
@@ -613,10 +621,11 @@ def _require_binary_target_bytes(
             )
         return
 
-    if target == "x86_64-unknown-linux-gnu":
+    if target in LINUX_MACHINES:
+        machine, machine_name = LINUX_MACHINES[target]
         if len(header) < 64:
             raise ReleaseError(
-                f"binary is not a complete x86-64 ELF executable: {description}"
+                f"binary is not a complete {machine_name} ELF executable: {description}"
             )
         program_offset = int.from_bytes(header[32:40], "little")
         program_entry_size = int.from_bytes(header[54:56], "little")
@@ -625,7 +634,7 @@ def _require_binary_target_bytes(
         if (
             header[:7] != b"\x7fELF\x02\x01\x01"
             or int.from_bytes(header[16:18], "little") not in {2, 3}
-            or int.from_bytes(header[18:20], "little") != 0x3E
+            or int.from_bytes(header[18:20], "little") != machine
             or int.from_bytes(header[20:24], "little") != 1
             or int.from_bytes(header[52:54], "little") != 64
             or program_offset < 64
@@ -635,7 +644,7 @@ def _require_binary_target_bytes(
             or program_table_end > file_size
         ):
             raise ReleaseError(
-                f"binary is not a structurally valid x86-64 little-endian ELF executable: {description}"
+                f"binary is not a structurally valid {machine_name} little-endian ELF executable: {description}"
             )
         entry_address = int.from_bytes(header[24:32], "little")
         entry_is_executable = False
@@ -964,8 +973,8 @@ def _validated_manifest(
     if not isinstance(target, str) or target not in SUPPORTED_TARGETS:
         raise ReleaseError("release manifest has an unsupported target")
     if floor_value is not None:
-        if target != LINUX_TARGET:
-            raise ReleaseError("linux_glibc_floor is only valid on the Linux archive")
+        if target not in LINUX_MACHINES:
+            raise ReleaseError("linux_glibc_floor is only valid on a Linux archive")
         parse_linux_glibc_floor(floor_value)
     if not isinstance(toolchain, str) or TOOLCHAIN_PATTERN.fullmatch(toolchain) is None:
         raise ReleaseError("release manifest has an unpinned toolchain")
@@ -1168,7 +1177,7 @@ def build_release_artifact(
         "target": target,
         "version": version,
     }
-    if target == LINUX_TARGET:
+    if target in LINUX_MACHINES:
         measured_floor = os.environ.get("VIEWR_LINUX_GLIBC_FLOOR")
         if measured_floor:
             manifest["linux_glibc_floor"] = parse_linux_glibc_floor(measured_floor)
@@ -1329,11 +1338,23 @@ def verify_release_set(
     return manifests
 
 
+def published_targets(version: str) -> frozenset[str]:
+    """Return the targets that a published version must contain."""
+
+    core = tuple(int(part) for part in re.split(r"[-+]", version)[0].split("."))
+    return frozenset(
+        target
+        for target in SUPPORTED_TARGETS
+        if target not in TARGET_ADDED_AFTER or core > TARGET_ADDED_AFTER[target]
+    )
+
+
 def verify_published_release_dir(
     directory: Path, expected_tag: str
 ) -> dict[str, dict[str, object]]:
-    """Verify the complete 12-asset published release directory for one tag."""
+    """Verify the complete published release directory for one tag."""
     version = _validate_release_tag(expected_tag)
+    targets = published_targets(version)
     try:
         if _is_reparse_point(directory):
             raise ReleaseError(
@@ -1351,7 +1372,7 @@ def verify_published_release_dir(
 
     expected_names = {
         name
-        for target in SUPPORTED_TARGETS
+        for target in targets
         for name in (
             f"viewr-{version}-{target}.zip",
             f"viewr-{version}-{target}.zip.sha256",
@@ -1376,7 +1397,7 @@ def verify_published_release_dir(
         _verify_sha256_sidecar(directory / script, f"installer script {script}")
 
     manifests: dict[str, dict[str, object]] = {}
-    for target in sorted(SUPPORTED_TARGETS):
+    for target in sorted(targets):
         archive = directory / f"viewr-{version}-{target}.zip"
         manifest = verify_release_artifact(archive)
         if manifest.get("version") != version or manifest.get("target") != target:
@@ -1405,8 +1426,9 @@ def verify_published_release(
     repository: str = DEFAULT_REPOSITORY,
     directory: Path | None = None,
 ) -> dict[str, dict[str, object]]:
-    """Verify a published GitHub release's 12 assets, checksums, and provenance."""
+    """Verify a published GitHub release's assets, checksums, and provenance."""
     version = _validate_release_tag(expected_tag)
+    targets = published_targets(version)
     if (
         REPOSITORY_PATTERN.fullmatch(repository) is None
         or ".." in repository
@@ -1442,7 +1464,7 @@ def verify_published_release(
             [
                 *(
                     name
-                    for target in SUPPORTED_TARGETS
+                    for target in targets
                     for name in (
                         f"viewr-{version}-{target}.zip",
                         f"viewr-{version}-{target}.zip.sha256",
@@ -1527,7 +1549,8 @@ def _argument_parser() -> argparse.ArgumentParser:
     )
     verify.add_argument("archive", type=Path)
     verify_set = subparsers.add_parser(
-        "verify-set", help="verify the exact four-target release asset set"
+        "verify-set",
+        help="verify the exact release asset set for every supported target",
     )
     verify_set.add_argument("directory", type=Path)
     verify_set_tag_source = verify_set.add_mutually_exclusive_group(required=True)
@@ -1535,7 +1558,7 @@ def _argument_parser() -> argparse.ArgumentParser:
     verify_set_tag_source.add_argument("--expected-tag-from-env", action="store_true")
     verify_published = subparsers.add_parser(
         "verify-published",
-        help="verify a published 12-asset release, checksums, manifests, and provenance",
+        help="verify a complete published release, checksums, manifests, and provenance",
     )
     verify_published.add_argument("--tag", required=True)
     verify_published.add_argument("--repo", default=DEFAULT_REPOSITORY)
@@ -1543,7 +1566,7 @@ def _argument_parser() -> argparse.ArgumentParser:
         "--dir",
         type=Path,
         default=None,
-        help="verify an already-downloaded local 12-asset directory without online gh provenance checks",
+        help="verify an already-downloaded local release directory without online gh provenance checks",
     )
     return parser
 
@@ -1586,7 +1609,7 @@ def main(arguments: list[str] | None = None) -> int:
             verify_published_release(args.tag, args.repo, args.dir)
             if args.dir is not None:
                 print(
-                    f"verified local 12-asset release directory {args.dir} for {args.tag} "
+                    f"verified local release directory {args.dir} for {args.tag} "
                     "(online provenance not checked)"
                 )
             else:

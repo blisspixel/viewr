@@ -142,8 +142,7 @@ sockets and network activity on Linux, macOS, and Windows are in
 
 ## Project status
 
-v0.8.8 is the tag-ready preview. Its installer links become available when
-publication finishes. It adds Linux ARM64 portable archives (#424, #428),
+v0.8.8 is the current preview. It adds Linux ARM64 portable archives (#424, #428),
 witness-bracketed auxiliary loading with runtime-detected hardware SHA-256 and
 culling fixes (#430), reduced-IDCT scaled JPEG thumbnails and collage slots
 (#431), CR3/JPEG-strip/crop/XMP parsing hardening with two new fuzz targets

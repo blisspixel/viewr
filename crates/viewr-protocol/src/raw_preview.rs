@@ -8,6 +8,8 @@
 
 use std::collections::BTreeSet;
 
+use crate::{ByteRange, MAX_RANGES_PER_ROUND, MAX_TOTAL_RANGE_BYTES};
+
 /// One bounds-checked, dimension-validated baseline JPEG preview inside a RAW
 /// container.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +24,149 @@ pub struct PreviewCandidate {
     pub height: u32,
     /// Optional container-level EXIF orientation tag (`1..=8`) from IFD0 / `CMT1`.
     pub container_orientation: Option<u8>,
+}
+
+/// One validated baseline JPEG preview located inside a [`SparseBytes`] view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SparsePreviewCandidate {
+    /// Byte offset of the JPEG preview within the container file.
+    pub offset: u64,
+    /// Byte length of the JPEG preview.
+    pub len: usize,
+    /// Baseline `SOF0` pixel width.
+    pub width: u32,
+    /// Baseline `SOF0` pixel height.
+    pub height: u32,
+    /// Optional container-level EXIF orientation tag (`1..=8`).
+    pub container_orientation: Option<u8>,
+}
+
+/// Sparse container view populated from an initial prefix and bounded positional ranges.
+#[derive(Clone, Debug)]
+pub struct SparseBytes {
+    total_len: u64,
+    chunks: Vec<(u64, Vec<u8>)>,
+}
+
+impl SparseBytes {
+    /// Create a sparse view with declared `total_len` and an initial prefix at offset 0.
+    #[must_use]
+    pub fn new(total_len: u64, prefix: Vec<u8>) -> Self {
+        let mut sparse = Self {
+            total_len,
+            chunks: Vec::new(),
+        };
+        if !prefix.is_empty() {
+            sparse.add_chunk(0, prefix);
+        }
+        sparse
+    }
+
+    /// Declared total byte length of the container file.
+    #[must_use]
+    pub const fn total_len(&self) -> u64 {
+        self.total_len
+    }
+
+    /// Insert a served byte range, coalescing overlapping or adjacent chunks.
+    pub fn add_chunk(&mut self, offset: u64, bytes: Vec<u8>) {
+        if bytes.is_empty() {
+            return;
+        }
+        let Ok(len_u64) = u64::try_from(bytes.len()) else {
+            return;
+        };
+        if offset
+            .checked_add(len_u64)
+            .is_none_or(|end| end > self.total_len)
+        {
+            return;
+        }
+        self.chunks.push((offset, bytes));
+        self.chunks.sort_by_key(|(start, _)| *start);
+        let mut merged: Vec<(u64, Vec<u8>)> = Vec::with_capacity(self.chunks.len());
+        for (start, data) in self.chunks.drain(..) {
+            if let Some((last_start, last_data)) = merged.last_mut() {
+                let last_end = *last_start + u64::try_from(last_data.len()).unwrap_or(u64::MAX);
+                if start <= last_end {
+                    let overlap = usize::try_from(last_end - start).unwrap_or(usize::MAX);
+                    if overlap < data.len() {
+                        last_data.extend_from_slice(&data[overlap..]);
+                    }
+                    continue;
+                }
+            }
+            merged.push((start, data));
+        }
+        self.chunks = merged;
+    }
+
+    /// Borrow `len` contiguous bytes starting at `offset` if already fetched.
+    #[must_use]
+    pub fn slice(&self, offset: u64, len: usize) -> Option<&[u8]> {
+        let len_u64 = u64::try_from(len).ok()?;
+        let end = offset.checked_add(len_u64)?;
+        if end > self.total_len {
+            return None;
+        }
+        if len == 0 {
+            return Some(&[]);
+        }
+        let idx = self
+            .chunks
+            .partition_point(|(start, _)| *start <= offset)
+            .checked_sub(1)?;
+        let (chunk_start, data) = self.chunks.get(idx)?;
+        let rel_start = usize::try_from(offset - *chunk_start).ok()?;
+        let rel_end = rel_start.checked_add(len)?;
+        data.get(rel_start..rel_end)
+    }
+
+    fn read_u16(&self, offset: u64, le: bool) -> Option<u16> {
+        let raw: [u8; 2] = self.slice(offset, 2)?.try_into().ok()?;
+        Some(if le {
+            u16::from_le_bytes(raw)
+        } else {
+            u16::from_be_bytes(raw)
+        })
+    }
+
+    fn read_u32(&self, offset: u64, le: bool) -> Option<u32> {
+        let raw: [u8; 4] = self.slice(offset, 4)?.try_into().ok()?;
+        Some(if le {
+            u32::from_le_bytes(raw)
+        } else {
+            u32::from_be_bytes(raw)
+        })
+    }
+}
+
+/// Outcome of one sparse container-planning step for ranged RAW preview loading.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SparsePreviewPlan {
+    /// Additional bounded positional byte ranges are needed before decoding.
+    NeedRanges(Vec<ByteRange>),
+    /// All candidate baseline JPEG previews are present in `sparse`, largest first.
+    Ready(Vec<SparsePreviewCandidate>),
+    /// The container layout exceeds sparse caps; retry with a whole-file request.
+    FallbackWholeFile,
+    /// The container has no decodable embedded baseline JPEG preview.
+    NoPreview,
+}
+
+/// Plan or finalize embedded baseline JPEG preview extraction over a sparse view.
+#[must_use]
+pub fn plan_sparse_raw_previews(format: &str, sparse: &SparseBytes) -> SparsePreviewPlan {
+    match format {
+        "dng" | "arw" => plan_sparse_tiff(sparse, TiffFlavor::ReducedOnly),
+        "cr2" => plan_sparse_tiff(sparse, TiffFlavor::Cr2),
+        "nef" => plan_sparse_tiff(sparse, TiffFlavor::Nef),
+        "orf" => plan_sparse_tiff(sparse, TiffFlavor::Orf),
+        "rw2" => plan_sparse_tiff(sparse, TiffFlavor::Rw2),
+        "raf" => plan_sparse_raf(sparse),
+        "cr3" => plan_sparse_cr3(sparse),
+        _ => SparsePreviewPlan::NoPreview,
+    }
 }
 
 const MAX_IFDS: usize = 32;
@@ -780,6 +925,777 @@ fn read_u32(bytes: &[u8], offset: usize, le: bool) -> Option<u32> {
     })
 }
 
+const SPARSE_IFD_FETCH_BYTES: u64 = 4096;
+const SPARSE_CR3_HEADER_FETCH_BYTES: u64 = 64 * 1024;
+const SPARSE_COALESCE_GAP_BYTES: u64 = 4096;
+
+fn coalesce_requested_ranges(mut ranges: Vec<ByteRange>, total_len: u64) -> SparsePreviewPlan {
+    ranges.retain(|range| {
+        range.len > 0
+            && range
+                .offset
+                .checked_add(range.len)
+                .is_some_and(|end| end <= total_len)
+    });
+    if ranges.is_empty() {
+        return SparsePreviewPlan::NoPreview;
+    }
+    ranges.sort_by_key(|range| (range.offset, range.len));
+    let mut merged: Vec<ByteRange> = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        if let Some(last) = merged.last_mut() {
+            let last_end = last.offset.saturating_add(last.len);
+            if range.offset <= last_end.saturating_add(SPARSE_COALESCE_GAP_BYTES) {
+                let new_end = last_end.max(range.offset.saturating_add(range.len));
+                last.len = new_end - last.offset;
+                continue;
+            }
+        }
+        merged.push(range);
+    }
+    let total_bytes = merged
+        .iter()
+        .try_fold(0_u64, |acc, range| acc.checked_add(range.len));
+    if merged.len() > MAX_RANGES_PER_ROUND
+        || total_bytes.is_none_or(|sum| sum > MAX_TOTAL_RANGE_BYTES)
+    {
+        return SparsePreviewPlan::FallbackWholeFile;
+    }
+    SparsePreviewPlan::NeedRanges(merged)
+}
+
+fn push_clamped_range(out: &mut Vec<ByteRange>, offset: u64, desired: u64, total_len: u64) {
+    if offset >= total_len || desired == 0 {
+        return;
+    }
+    let len = desired.min(total_len - offset);
+    if len > 0 {
+        out.push(ByteRange { offset, len });
+    }
+}
+
+fn plan_sparse_raf(sparse: &SparseBytes) -> SparsePreviewPlan {
+    let total = sparse.total_len();
+    if total < u64::try_from(RAF_MIN_DATA_OFFSET).unwrap_or(u64::MAX) {
+        return SparsePreviewPlan::NoPreview;
+    }
+    let Some(header) = sparse.slice(0, RAF_MIN_DATA_OFFSET) else {
+        return coalesce_requested_ranges(
+            vec![ByteRange {
+                offset: 0,
+                len: u64::try_from(RAF_MIN_DATA_OFFSET).unwrap_or(92),
+            }],
+            total,
+        );
+    };
+    if &header[..RAF_HEADER.len()] != RAF_HEADER {
+        return SparsePreviewPlan::NoPreview;
+    }
+    let Some(raw_offset) = read_u32(header, RAF_OFFSET_AT, false) else {
+        return SparsePreviewPlan::NoPreview;
+    };
+    let Some(raw_len) = read_u32(header, RAF_LEN_AT, false) else {
+        return SparsePreviewPlan::NoPreview;
+    };
+    let offset = u64::from(raw_offset);
+    let len_u64 = u64::from(raw_len);
+    if offset < u64::try_from(RAF_MIN_DATA_OFFSET).unwrap_or(92)
+        || len_u64 == 0
+        || offset.checked_add(len_u64).is_none_or(|end| end > total)
+    {
+        return SparsePreviewPlan::NoPreview;
+    }
+    let Ok(len) = usize::try_from(len_u64) else {
+        return SparsePreviewPlan::FallbackWholeFile;
+    };
+    let Some(jpeg) = sparse.slice(offset, len) else {
+        return coalesce_requested_ranges(
+            vec![ByteRange {
+                offset,
+                len: len_u64,
+            }],
+            total,
+        );
+    };
+    let Some((width, height)) = baseline_size(jpeg) else {
+        return SparsePreviewPlan::NoPreview;
+    };
+    SparsePreviewPlan::Ready(vec![SparsePreviewCandidate {
+        offset,
+        len,
+        width,
+        height,
+        container_orientation: None,
+    }])
+}
+
+enum SparseIfdResult {
+    Parsed {
+        next: Option<u64>,
+        child_ifds: Vec<u64>,
+        orientation: Option<u8>,
+        previews: Vec<(u64, u64)>,
+    },
+    Need(Vec<ByteRange>),
+    Invalid,
+}
+
+fn plan_sparse_tiff(sparse: &SparseBytes, flavor: TiffFlavor) -> SparsePreviewPlan {
+    let total = sparse.total_len();
+    if total < 8 {
+        return SparsePreviewPlan::NoPreview;
+    }
+    let Some(header) = sparse.slice(0, 8) else {
+        return coalesce_requested_ranges(vec![ByteRange { offset: 0, len: 8 }], total);
+    };
+    let Some(le) = tiff_little_endian(header, flavor) else {
+        return SparsePreviewPlan::NoPreview;
+    };
+    let Some(first) = read_u32(header, 4, le).map(u64::from) else {
+        return SparsePreviewPlan::NoPreview;
+    };
+
+    let mut queue = vec![first];
+    let mut seen = BTreeSet::new();
+    let mut seen_ranges = BTreeSet::new();
+    let mut candidate_spans: Vec<(u64, u64)> = Vec::new();
+    let mut missing: Vec<ByteRange> = Vec::new();
+    let mut ifd0_orientation: Option<u8> = None;
+
+    while let Some(offset) = queue.pop() {
+        if !seen.insert(offset) {
+            continue;
+        }
+        if seen.len() > MAX_IFDS {
+            break;
+        }
+        match parse_sparse_tiff_ifd(sparse, offset, le, flavor) {
+            SparseIfdResult::Parsed {
+                next,
+                child_ifds,
+                orientation,
+                previews,
+            } => {
+                if offset == first {
+                    ifd0_orientation = orientation;
+                }
+                if let Some(next_offset) = next {
+                    queue.push(next_offset);
+                }
+                queue.extend(child_ifds);
+                for (start, len) in previews {
+                    if seen_ranges.insert((start, len)) {
+                        candidate_spans.push((start, len));
+                    }
+                }
+            }
+            SparseIfdResult::Need(ranges) => missing.extend(ranges),
+            SparseIfdResult::Invalid => {}
+        }
+    }
+
+    if !missing.is_empty() {
+        return coalesce_requested_ranges(missing, total);
+    }
+
+    let mut found = Vec::new();
+    for (start, len_u64) in candidate_spans {
+        if len_u64 == 0 || start.checked_add(len_u64).is_none_or(|end| end > total) {
+            continue;
+        }
+        let Ok(len) = usize::try_from(len_u64) else {
+            return SparsePreviewPlan::FallbackWholeFile;
+        };
+        if let Some(jpeg) = sparse.slice(start, len) {
+            if let Some((width, height)) = baseline_size(jpeg) {
+                found.push(SparsePreviewCandidate {
+                    offset: start,
+                    len,
+                    width,
+                    height,
+                    container_orientation: ifd0_orientation,
+                });
+            }
+        } else {
+            missing.push(ByteRange {
+                offset: start,
+                len: len_u64,
+            });
+        }
+    }
+
+    if !missing.is_empty() {
+        return coalesce_requested_ranges(missing, total);
+    }
+    if found.is_empty() {
+        return SparsePreviewPlan::NoPreview;
+    }
+    found.sort_by_key(|candidate| {
+        std::cmp::Reverse(u64::from(candidate.width) * u64::from(candidate.height))
+    });
+    SparsePreviewPlan::Ready(found)
+}
+
+fn sparse_entry_values(
+    sparse: &SparseBytes,
+    entry: u64,
+    le: bool,
+    missing: &mut Vec<ByteRange>,
+) -> Option<Vec<u32>> {
+    let kind = sparse.read_u16(entry + 2, le)?;
+    let count = sparse.read_u32(entry + 4, le)?;
+    if count == 0 || count > MAX_VALUE_COUNT {
+        return None;
+    }
+    let size = match kind {
+        TYPE_SHORT => 2usize,
+        TYPE_LONG | TYPE_IFD => 4,
+        _ => return None,
+    };
+    let count_usize = usize::try_from(count).ok()?;
+    let total = size.checked_mul(count_usize)?;
+    let raw = if total <= 4 {
+        sparse.slice(entry + 8, total)?
+    } else {
+        let start = u64::from(sparse.read_u32(entry + 8, le)?);
+        let total_u64 = u64::try_from(total).ok()?;
+        if start.checked_add(total_u64)? > sparse.total_len() {
+            return None;
+        }
+        if let Some(bytes) = sparse.slice(start, total) {
+            bytes
+        } else {
+            missing.push(ByteRange {
+                offset: start,
+                len: total_u64,
+            });
+            return None;
+        }
+    };
+    let mut values = Vec::with_capacity(count_usize);
+    for index in 0..count_usize {
+        let at = index * size;
+        let value = if size == 2 {
+            u32::from(read_u16(raw, at, le)?)
+        } else {
+            read_u32(raw, at, le)?
+        };
+        values.push(value);
+    }
+    Some(values)
+}
+
+fn sparse_scalar(
+    sparse: &SparseBytes,
+    entry: u64,
+    le: bool,
+    missing: &mut Vec<ByteRange>,
+) -> Option<u32> {
+    let mut values = sparse_entry_values(sparse, entry, le, missing)?;
+    if values.len() == 1 {
+        values.pop()
+    } else {
+        None
+    }
+}
+
+struct SparseIfdAccum {
+    tags: IfdSpanTags,
+    orientation: Option<u8>,
+    child_ifds: Vec<u64>,
+    previews: Vec<(u64, u64)>,
+    missing: Vec<ByteRange>,
+}
+
+fn process_sparse_tiff_entry(
+    sparse: &SparseBytes,
+    entry: u64,
+    le: bool,
+    flavor: TiffFlavor,
+    acc: &mut SparseIfdAccum,
+) -> bool {
+    let Some(tag) = sparse.read_u16(entry, le) else {
+        return false;
+    };
+    let total = sparse.total_len();
+    match tag {
+        TAG_NEW_SUBFILE_TYPE => {
+            acc.tags.reduced = sparse_scalar(sparse, entry, le, &mut acc.missing)
+                .is_some_and(|value| value & NEW_SUBFILE_REDUCED != 0);
+        }
+        TAG_COMPRESSION => {
+            acc.tags.compression = sparse_scalar(sparse, entry, le, &mut acc.missing);
+        }
+        TAG_ORIENTATION => {
+            acc.orientation = sparse_scalar(sparse, entry, le, &mut acc.missing)
+                .and_then(|value| u8::try_from(value).ok())
+                .filter(|value| (1..=8).contains(value));
+        }
+        TAG_JPEG_INTERCHANGE_FORMAT => {
+            acc.tags.jpeg_at = sparse_scalar(sparse, entry, le, &mut acc.missing);
+        }
+        TAG_JPEG_INTERCHANGE_FORMAT_LENGTH => {
+            acc.tags.jpeg_len = sparse_scalar(sparse, entry, le, &mut acc.missing);
+        }
+        TAG_STRIP_OFFSETS => {
+            if let Some(values) = sparse_entry_values(sparse, entry, le, &mut acc.missing) {
+                acc.tags.strip_count = u32::try_from(values.len()).unwrap_or(0);
+                acc.tags.strip_at = values.first().copied();
+            }
+        }
+        TAG_STRIP_BYTE_COUNTS => {
+            acc.tags.strip_len = sparse_entry_values(sparse, entry, le, &mut acc.missing)
+                .and_then(|values| values.first().copied());
+        }
+        TAG_SUB_IFD => {
+            if let Some(values) = sparse_entry_values(sparse, entry, le, &mut acc.missing) {
+                acc.child_ifds.extend(
+                    values
+                        .into_iter()
+                        .map(u64::from)
+                        .filter(|value| *value != 0),
+                );
+            }
+        }
+        TAG_EXIF_IFD | TAG_OLYMPUS_CAMERA_SETTINGS if flavor == TiffFlavor::Orf => {
+            if let Some(ptr) = sparse_scalar(sparse, entry, le, &mut acc.missing).map(u64::from)
+                && ptr != 0
+            {
+                acc.child_ifds.push(ptr);
+            }
+        }
+        TAG_OLYMPUS_PREVIEW_START if flavor == TiffFlavor::Orf => {
+            acc.tags.olympus_preview_at = sparse_scalar(sparse, entry, le, &mut acc.missing);
+        }
+        TAG_OLYMPUS_PREVIEW_LENGTH if flavor == TiffFlavor::Orf => {
+            acc.tags.olympus_preview_len = sparse_scalar(sparse, entry, le, &mut acc.missing);
+        }
+        TAG_PANASONIC_JPG_FROM_RAW if flavor == TiffFlavor::Rw2 => {
+            if let Some((kind, value_count, value_offset)) = sparse
+                .read_u16(entry + 2, le)
+                .zip(sparse.read_u32(entry + 4, le))
+                .zip(sparse.read_u32(entry + 8, le))
+                .map(|((k, c), o)| (k, c, o))
+                && matches!(kind, TYPE_BYTE | TYPE_UNDEFINED)
+                && value_count > 4
+            {
+                let start = u64::from(value_offset);
+                let len = u64::from(value_count);
+                if start.checked_add(len).is_some_and(|end| end <= total) {
+                    acc.previews.push((start, len));
+                }
+            }
+        }
+        _ => {}
+    }
+    true
+}
+
+fn parse_sparse_tiff_ifd(
+    sparse: &SparseBytes,
+    offset: u64,
+    le: bool,
+    flavor: TiffFlavor,
+) -> SparseIfdResult {
+    let total = sparse.total_len();
+    if offset.checked_add(2).is_none_or(|end| end > total) {
+        return SparseIfdResult::Invalid;
+    }
+    let Some(count) = sparse.read_u16(offset, le) else {
+        let mut ranges = Vec::new();
+        push_clamped_range(&mut ranges, offset, SPARSE_IFD_FETCH_BYTES, total);
+        return SparseIfdResult::Need(ranges);
+    };
+    if count > MAX_ENTRIES {
+        return SparseIfdResult::Invalid;
+    }
+    let Some(table) = offset.checked_add(2) else {
+        return SparseIfdResult::Invalid;
+    };
+    let entry_bytes = u64::from(count) * 12;
+    let Some(next_at) = table.checked_add(entry_bytes) else {
+        return SparseIfdResult::Invalid;
+    };
+    let Some(ifd_end) = next_at.checked_add(4) else {
+        return SparseIfdResult::Invalid;
+    };
+    if ifd_end > total {
+        return SparseIfdResult::Invalid;
+    }
+    let Ok(ifd_len) = usize::try_from(ifd_end - offset) else {
+        return SparseIfdResult::Invalid;
+    };
+    if sparse.slice(offset, ifd_len).is_none() {
+        return SparseIfdResult::Need(vec![ByteRange {
+            offset,
+            len: ifd_end - offset,
+        }]);
+    }
+
+    let mut acc = SparseIfdAccum {
+        tags: IfdSpanTags {
+            flavor,
+            reduced: false,
+            compression: None,
+            jpeg_at: None,
+            jpeg_len: None,
+            strip_at: None,
+            strip_len: None,
+            strip_count: 0,
+            olympus_preview_at: None,
+            olympus_preview_len: None,
+        },
+        orientation: None,
+        child_ifds: Vec::new(),
+        previews: Vec::new(),
+        missing: Vec::new(),
+    };
+
+    for index in 0..count {
+        let entry = table + u64::from(index) * 12;
+        if !process_sparse_tiff_entry(sparse, entry, le, flavor, &mut acc) {
+            return SparseIfdResult::Invalid;
+        }
+    }
+
+    if !acc.missing.is_empty() {
+        return SparseIfdResult::Need(acc.missing);
+    }
+
+    let mut span_pairs = Vec::new();
+    collect_ifd_previews(&acc.tags, &mut span_pairs);
+    for (at, len) in span_pairs {
+        if let (Ok(at_u64), Ok(len_u64)) = (u64::try_from(at), u64::try_from(len)) {
+            acc.previews.push((at_u64, len_u64));
+        }
+    }
+
+    let next = sparse
+        .read_u32(next_at, le)
+        .filter(|value| *value != 0)
+        .map(u64::from);
+    SparseIfdResult::Parsed {
+        next,
+        child_ifds: acc.child_ifds,
+        orientation: acc.orientation,
+        previews: acc.previews,
+    }
+}
+
+struct SparseBmffBox {
+    box_type: [u8; 4],
+    payload_start: u64,
+    box_end: u64,
+}
+
+enum SparseBoxRead {
+    Box(SparseBmffBox),
+    Need(ByteRange),
+    Invalid,
+}
+
+fn read_sparse_bmff_box(sparse: &SparseBytes, offset: u64, parent_end: u64) -> SparseBoxRead {
+    let total = sparse.total_len();
+    if parent_end > total || offset.checked_add(8).is_none_or(|end| end > parent_end) {
+        return SparseBoxRead::Invalid;
+    }
+    let Some(header8) = sparse.slice(offset, 8) else {
+        let desired = SPARSE_CR3_HEADER_FETCH_BYTES.min(parent_end - offset);
+        return SparseBoxRead::Need(ByteRange {
+            offset,
+            len: desired,
+        });
+    };
+    let size32 = u32::from_be_bytes([header8[0], header8[1], header8[2], header8[3]]);
+    let box_type = [header8[4], header8[5], header8[6], header8[7]];
+    let (header_len, box_end) = match size32 {
+        0 => (8_u64, parent_end),
+        1 => {
+            if offset.checked_add(16).is_none_or(|end| end > parent_end) {
+                return SparseBoxRead::Invalid;
+            }
+            let Some(header16) = sparse.slice(offset, 16) else {
+                let desired = SPARSE_CR3_HEADER_FETCH_BYTES.min(parent_end - offset);
+                return SparseBoxRead::Need(ByteRange {
+                    offset,
+                    len: desired,
+                });
+            };
+            let size64 = u64::from_be_bytes([
+                header16[8],
+                header16[9],
+                header16[10],
+                header16[11],
+                header16[12],
+                header16[13],
+                header16[14],
+                header16[15],
+            ]);
+            if size64 < 16 {
+                return SparseBoxRead::Invalid;
+            }
+            let Some(end) = offset.checked_add(size64) else {
+                return SparseBoxRead::Invalid;
+            };
+            (16_u64, end)
+        }
+        2..=7 => return SparseBoxRead::Invalid,
+        n => {
+            let Some(end) = offset.checked_add(u64::from(n)) else {
+                return SparseBoxRead::Invalid;
+            };
+            (8_u64, end)
+        }
+    };
+    if box_end > parent_end || box_end <= offset {
+        return SparseBoxRead::Invalid;
+    }
+    let Some(payload_start) = offset.checked_add(header_len) else {
+        return SparseBoxRead::Invalid;
+    };
+    if payload_start > box_end {
+        return SparseBoxRead::Invalid;
+    }
+    SparseBoxRead::Box(SparseBmffBox {
+        box_type,
+        payload_start,
+        box_end,
+    })
+}
+
+enum SparseCr3Ftyp {
+    Start(u64),
+    Need(ByteRange),
+    Invalid,
+}
+
+fn sparse_cr3_ftyp_start(sparse: &SparseBytes) -> SparseCr3Ftyp {
+    let total = sparse.total_len();
+    let ftyp = match read_sparse_bmff_box(sparse, 0, total) {
+        SparseBoxRead::Box(bx) => bx,
+        SparseBoxRead::Need(range) => return SparseCr3Ftyp::Need(range),
+        SparseBoxRead::Invalid => return SparseCr3Ftyp::Invalid,
+    };
+    if &ftyp.box_type != b"ftyp" {
+        return SparseCr3Ftyp::Invalid;
+    }
+    let Ok(ftyp_len) = usize::try_from(ftyp.box_end - ftyp.payload_start) else {
+        return SparseCr3Ftyp::Invalid;
+    };
+    if !(8..=CR3_MAX_FTYP_BYTES).contains(&ftyp_len) {
+        return SparseCr3Ftyp::Invalid;
+    }
+    let Some(ftyp_payload) = sparse.slice(ftyp.payload_start, ftyp_len) else {
+        return SparseCr3Ftyp::Need(ByteRange {
+            offset: ftyp.payload_start,
+            len: ftyp.box_end - ftyp.payload_start,
+        });
+    };
+    let major = &ftyp_payload[..4];
+    let compatible = ftyp_payload[8..]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|brand| brand == b"crx ");
+    if major != b"crx " && !compatible {
+        return SparseCr3Ftyp::Invalid;
+    }
+    SparseCr3Ftyp::Start(ftyp.box_end)
+}
+
+struct SparseCr3Walk {
+    stack: Vec<(u64, u64, u8)>,
+    seen_ranges: BTreeSet<(u64, u64)>,
+    candidate_spans: Vec<(u64, u64)>,
+    missing: Vec<ByteRange>,
+    orientation: Option<u8>,
+}
+
+fn handle_sparse_cr3_box(
+    sparse: &SparseBytes,
+    bx: &SparseBmffBox,
+    child_depth: u8,
+    walk: &mut SparseCr3Walk,
+) {
+    let total = sparse.total_len();
+    match &bx.box_type {
+        b"moov" if child_depth <= CR3_MAX_BOX_DEPTH => {
+            walk.stack.push((bx.payload_start, bx.box_end, child_depth));
+        }
+        b"uuid" if child_depth <= CR3_MAX_BOX_DEPTH => {
+            let Some(uuid_end) = bx
+                .payload_start
+                .checked_add(16)
+                .filter(|&end| end <= bx.box_end)
+            else {
+                return;
+            };
+            let Some(uuid) = sparse.slice(bx.payload_start, 16) else {
+                push_clamped_range(
+                    &mut walk.missing,
+                    bx.payload_start,
+                    SPARSE_CR3_HEADER_FETCH_BYTES.min(bx.box_end - bx.payload_start),
+                    total,
+                );
+                return;
+            };
+            if uuid == CR3_UUID_META {
+                if uuid_end < bx.box_end {
+                    walk.stack.push((uuid_end, bx.box_end, child_depth));
+                }
+            } else if uuid == CR3_UUID_PRVW && uuid_end < bx.box_end {
+                let probe_len = usize::try_from((bx.box_end - uuid_end).min(16)).unwrap_or(0);
+                let Some(probe) = sparse.slice(uuid_end, probe_len) else {
+                    push_clamped_range(
+                        &mut walk.missing,
+                        uuid_end,
+                        SPARSE_CR3_HEADER_FETCH_BYTES.min(bx.box_end - uuid_end),
+                        total,
+                    );
+                    return;
+                };
+                let sub_start = if probe.get(4..8).is_some_and(|tag| tag == b"PRVW") {
+                    uuid_end
+                } else if probe.get(12..16).is_some_and(|tag| tag == b"PRVW") {
+                    uuid_end.saturating_add(8)
+                } else {
+                    uuid_end
+                };
+                if sub_start < bx.box_end {
+                    walk.stack.push((sub_start, bx.box_end, child_depth));
+                }
+            }
+        }
+        b"CMT1" => {
+            if walk.orientation.is_none()
+                && let Ok(cmt_len) = usize::try_from(bx.box_end - bx.payload_start)
+                && cmt_len <= 256 * 1024
+            {
+                if let Some(cmt) = sparse.slice(bx.payload_start, cmt_len) {
+                    walk.orientation = tiff_ifd0_orientation(cmt);
+                } else {
+                    walk.missing.push(ByteRange {
+                        offset: bx.payload_start,
+                        len: bx.box_end - bx.payload_start,
+                    });
+                }
+            }
+        }
+        b"PRVW" | b"THMB" => {
+            let len_field_rel = if &bx.box_type == b"PRVW" { 12 } else { 8 };
+            if let Some(header_end) = bx
+                .payload_start
+                .checked_add(16)
+                .filter(|&end| end <= bx.box_end)
+            {
+                let Some(header) = sparse.slice(bx.payload_start, 16) else {
+                    walk.missing.push(ByteRange {
+                        offset: bx.payload_start,
+                        len: 16,
+                    });
+                    return;
+                };
+                let jpeg_len = u64::from(u32::from_be_bytes([
+                    header[len_field_rel],
+                    header[len_field_rel + 1],
+                    header[len_field_rel + 2],
+                    header[len_field_rel + 3],
+                ]));
+                if jpeg_len > 0
+                    && header_end
+                        .checked_add(jpeg_len)
+                        .is_some_and(|end| end <= bx.box_end)
+                    && walk.seen_ranges.insert((header_end, jpeg_len))
+                {
+                    walk.candidate_spans.push((header_end, jpeg_len));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn plan_sparse_cr3(sparse: &SparseBytes) -> SparsePreviewPlan {
+    let total = sparse.total_len();
+    let start = match sparse_cr3_ftyp_start(sparse) {
+        SparseCr3Ftyp::Start(offset) => offset,
+        SparseCr3Ftyp::Need(range) => return coalesce_requested_ranges(vec![range], total),
+        SparseCr3Ftyp::Invalid => return SparsePreviewPlan::NoPreview,
+    };
+
+    let mut walk = SparseCr3Walk {
+        stack: vec![(start, total, 0_u8)],
+        seen_ranges: BTreeSet::new(),
+        candidate_spans: Vec::new(),
+        missing: Vec::new(),
+        orientation: None,
+    };
+    let mut boxes_seen = 0_usize;
+
+    while let Some((cursor, container_end, depth)) = walk.stack.last_mut() {
+        if *cursor >= *container_end {
+            walk.stack.pop();
+            continue;
+        }
+        boxes_seen += 1;
+        if boxes_seen > CR3_MAX_BOXES {
+            break;
+        }
+        let bx = match read_sparse_bmff_box(sparse, *cursor, *container_end) {
+            SparseBoxRead::Box(bx) => bx,
+            SparseBoxRead::Need(range) => {
+                walk.missing.push(range);
+                walk.stack.pop();
+                continue;
+            }
+            SparseBoxRead::Invalid => {
+                walk.stack.pop();
+                continue;
+            }
+        };
+        *cursor = bx.box_end;
+        let child_depth = depth.saturating_add(1);
+        handle_sparse_cr3_box(sparse, &bx, child_depth, &mut walk);
+    }
+
+    if !walk.missing.is_empty() {
+        return coalesce_requested_ranges(walk.missing, total);
+    }
+
+    let mut found = Vec::new();
+    for (offset, len_u64) in walk.candidate_spans {
+        let Ok(len) = usize::try_from(len_u64) else {
+            return SparsePreviewPlan::FallbackWholeFile;
+        };
+        if let Some(jpeg) = sparse.slice(offset, len) {
+            if let Some((width, height)) = baseline_size(jpeg) {
+                found.push(SparsePreviewCandidate {
+                    offset,
+                    len,
+                    width,
+                    height,
+                    container_orientation: walk.orientation,
+                });
+            }
+        } else {
+            walk.missing.push(ByteRange {
+                offset,
+                len: len_u64,
+            });
+        }
+    }
+    if !walk.missing.is_empty() {
+        return coalesce_requested_ranges(walk.missing, total);
+    }
+    if found.is_empty() {
+        return SparsePreviewPlan::NoPreview;
+    }
+    found.sort_by_key(|candidate| {
+        std::cmp::Reverse(u64::from(candidate.width) * u64::from(candidate.height))
+    });
+    SparsePreviewPlan::Ready(found)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -1119,5 +2035,133 @@ mod tests {
         four_byte_body.extend_from_slice(&16_u32.to_be_bytes());
         four_byte_body.extend_from_slice(b"PRVW\x00\x00\x00\x00\x00\x00\x00\x00");
         assert_eq!(embedded_baseline_previews("cr3", &four_byte_body), []);
+    }
+
+    fn run_sparse_against_buffer(
+        format: &str,
+        full: &[u8],
+        prefix_len: usize,
+    ) -> (super::SparsePreviewPlan, usize) {
+        let mut sparse = super::SparseBytes::new(
+            u64::try_from(full.len()).unwrap(),
+            full[..prefix_len.min(full.len())].to_vec(),
+        );
+        let mut bytes_read = prefix_len.min(full.len());
+        for _ in 0..=crate::MAX_RANGE_ROUNDS {
+            match super::plan_sparse_raw_previews(format, &sparse) {
+                super::SparsePreviewPlan::NeedRanges(ranges) => {
+                    for range in ranges {
+                        let start = usize::try_from(range.offset).unwrap();
+                        let len = usize::try_from(range.len).unwrap();
+                        sparse.add_chunk(range.offset, full[start..start + len].to_vec());
+                        bytes_read += len;
+                    }
+                }
+                terminal => return (terminal, bytes_read),
+            }
+        }
+        (super::SparsePreviewPlan::FallbackWholeFile, bytes_read)
+    }
+
+    #[test]
+    fn sparse_planner_reads_far_preview_bytes_without_reading_sensor_payload() {
+        let jpeg = synthetic_baseline_jpeg(1600, 1200);
+
+        // 1. RAF with 2 MiB simulated sensor padding before the preview JPEG.
+        let mut raf = vec![0_u8; 2 * 1024 * 1024];
+        raf[..RAF_HEADER.len()].copy_from_slice(RAF_HEADER);
+        let preview_offset = u32::try_from(raf.len()).unwrap();
+        let preview_len = u32::try_from(jpeg.len()).unwrap();
+        raf[84..88].copy_from_slice(&preview_offset.to_be_bytes());
+        raf[88..92].copy_from_slice(&preview_len.to_be_bytes());
+        raf.extend_from_slice(&jpeg);
+
+        let (plan, read_bytes) = run_sparse_against_buffer("raf", &raf, 128);
+        assert!(
+            read_bytes < 1024,
+            "RAF should read tiny header + jpeg, read {read_bytes}"
+        );
+        match plan {
+            super::SparsePreviewPlan::Ready(candidates) => {
+                assert_eq!(candidates.len(), 1);
+                assert_eq!(candidates[0].offset, u64::from(preview_offset));
+                assert_eq!((candidates[0].width, candidates[0].height), (1600, 1200));
+            }
+            other => panic!("expected Ready for sparse RAF, got {other:?}"),
+        }
+
+        // 2. CR3 with 2 MiB mdat sensor payload skipped purely from its box header,
+        //    followed by a trailing uuid PRVW box.
+        let mut cr3 = Vec::new();
+        cr3.extend_from_slice(&24_u32.to_be_bytes());
+        cr3.extend_from_slice(b"ftypcrx \x00\x00\x00\x00crx isom");
+        let mdat_size = 2_u32 * 1024 * 1024;
+        cr3.extend_from_slice(&mdat_size.to_be_bytes());
+        cr3.extend_from_slice(b"mdat");
+        cr3.resize(cr3.len() + usize::try_from(mdat_size - 8).unwrap(), 0xAA);
+
+        let mut prvw_box = Vec::new();
+        let prvw_len = u32::try_from(8 + 16 + jpeg.len()).unwrap();
+        prvw_box.extend_from_slice(&prvw_len.to_be_bytes());
+        prvw_box.extend_from_slice(b"PRVW");
+        prvw_box.extend_from_slice(&[0_u8; 12]);
+        prvw_box.extend_from_slice(&u32::try_from(jpeg.len()).unwrap().to_be_bytes());
+        prvw_box.extend_from_slice(&jpeg);
+
+        let uuid_len = u32::try_from(8 + 16 + prvw_box.len()).unwrap();
+        cr3.extend_from_slice(&uuid_len.to_be_bytes());
+        cr3.extend_from_slice(b"uuid");
+        cr3.extend_from_slice(&CR3_UUID_PRVW);
+        cr3.extend_from_slice(&prvw_box);
+
+        let (cr3_plan, cr3_read) = run_sparse_against_buffer("cr3", &cr3, 256);
+        assert!(
+            cr3_read < 128 * 1024,
+            "CR3 must skip 2 MiB mdat payload, read {cr3_read}"
+        );
+        match cr3_plan {
+            super::SparsePreviewPlan::Ready(candidates) => {
+                assert_eq!(candidates.len(), 1);
+                assert_eq!((candidates[0].width, candidates[0].height), (1600, 1200));
+            }
+            other => panic!("expected Ready for sparse CR3, got {other:?}"),
+        }
+
+        // 3. TIFF/DNG with IFD0 pointing to a reduced preview past 2 MiB of sensor padding.
+        let mut dng = Vec::new();
+        dng.extend_from_slice(b"II");
+        dng.extend_from_slice(&42_u16.to_le_bytes());
+        dng.extend_from_slice(&8_u32.to_le_bytes());
+        let jpeg_at = 2_u32 * 1024 * 1024;
+        dng.extend_from_slice(&5_u16.to_le_bytes());
+        let push_entry = |buf: &mut Vec<u8>, tag: u16, kind: u16, count: u32, val: u32| {
+            buf.extend_from_slice(&tag.to_le_bytes());
+            buf.extend_from_slice(&kind.to_le_bytes());
+            buf.extend_from_slice(&count.to_le_bytes());
+            buf.extend_from_slice(&val.to_le_bytes());
+        };
+        push_entry(&mut dng, 254, 4, 1, 1); // reduced
+        push_entry(&mut dng, 259, 3, 1, 7); // JPEG
+        push_entry(&mut dng, 274, 3, 1, 6); // Orientation = 6
+        push_entry(&mut dng, 513, 4, 1, jpeg_at);
+        push_entry(&mut dng, 514, 4, 1, u32::try_from(jpeg.len()).unwrap());
+        dng.extend_from_slice(&0_u32.to_le_bytes());
+        dng.resize(usize::try_from(jpeg_at).unwrap(), 0);
+        dng.extend_from_slice(&jpeg);
+
+        let (dng_plan, dng_read) = run_sparse_against_buffer("dng", &dng, 256);
+        assert!(
+            dng_read < 4096,
+            "DNG should read only IFD + JPEG, read {dng_read}"
+        );
+        match dng_plan {
+            super::SparsePreviewPlan::Ready(candidates) => {
+                assert_eq!(candidates.len(), 1);
+                assert_eq!(candidates[0].offset, u64::from(jpeg_at));
+                assert_eq!(candidates[0].container_orientation, Some(6));
+                assert_eq!((candidates[0].width, candidates[0].height), (1600, 1200));
+            }
+            other => panic!("expected Ready for sparse DNG, got {other:?}"),
+        }
     }
 }

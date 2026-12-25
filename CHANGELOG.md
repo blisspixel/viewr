@@ -5,6 +5,12 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+- Add session-only `View > Show RAW+JPEG pairs once` culling projection collapsing exact same-folder JPEG + camera RAW pairs to the JPEG, writing ratings strictly to the JPEG, reporting the hidden RAW twin in Image Information, and revealing the RAW twin on JPEG Trash with Undo re-pairing (#438, Closes #418).
+- Add bounded ranged embedded RAW preview IPC (`VWR2`/`VRC2`) across all 8 listed camera RAW formats (`DNG`, `ARW`, `CR2`, `CR3`, `NEF`, `RAF`, `ORF`, `RW2`) with `RangedContentWitness` verification and transparent whole-file fallback so opening embedded RAW previews avoids copying full sensor payloads across the worker pipe (#417).
+- Add DCF 2.0 Adobe RGB (`ColorSpace 0xFFFF` + `InteropIndex R03`) color normalization on full and scaled JPEG decode paths with lossless-strip Save As refusal (#414), compute RGBA opacity once off the UI thread and use version-first folder coherence polling on >256-entry folders (#415), and decode >32 MiB neighboring JPEGs at display-covering reduced IDCT scales during single-photo prefetch with seamless foreground full-resolution upgrade and pixel-exact tool guards (#416).
+- Add session-only Print preview ICC soft-proofing (local bounded RGB/CMYK/Grayscale `.icc`/`.icm` profiles plus built-in Grayscale Gamma 2.2, Relative Colorimetric / Perceptual intent, and out-of-gamut highlight overlay with percentage readout; preview-only while printed/PDF output stays sRGB) and extend `color.rs` with typed `WorkingPixelFormat::Rgba16Float`, `OutputColorSpace::DisplayP3`, and linear sRGB/Display P3 matrix foundations (#406, #397).
+- Refresh all documentation screenshots (Dark hero, Quick Tools + Image Information with live RGB/Luminance Histogram, Two-Up Compare, 4-photo Full-Image Collage, Crop with Rule of Thirds & Horizon Straighten, and Print Preview with Soft-Proofing) using application-only captures of synthetic scenes.
+
 ## 0.8.8 - 2026-12-25
 
 - Fix the Linux ARM64 source build where an X11 display-profile binding assumed signed C `char`, and publish `aarch64-unknown-linux-gnu` portable archives selected automatically by `install.sh` (#424, #428, Part of #427).

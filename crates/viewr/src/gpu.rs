@@ -16,7 +16,7 @@ pub(crate) use crate::gpu_image::{
     prepare_image_preview,
 };
 use crate::gpu_image::{
-    PatchUploadBytes, encode_patch_for_texture, mip_level_count, prepare_texture_upload,
+    PatchUploadBytes, encode_patch_for_texture, mip_level_count, prepare_texture_upload_with_hint,
     preview_spec, select_image_upload,
 };
 use crate::gpu_policy::{
@@ -393,7 +393,23 @@ impl Renderer {
         image: &DecodedImage,
         prepared: Option<&ImagePreview>,
     ) -> Result<bool, Error> {
-        let (uploaded, full_resolution) = self.build_image(image, prepared, "viewr image")?;
+        self.set_image_with_transparency(image, prepared, None)
+    }
+
+    /// Upload `image` using a precomputed transparency flag so opaque images
+    /// skip scanning every pixel on the UI thread.
+    pub(crate) fn set_image_with_transparency(
+        &mut self,
+        image: &DecodedImage,
+        prepared: Option<&ImagePreview>,
+        known_has_transparency: Option<bool>,
+    ) -> Result<bool, Error> {
+        let (uploaded, full_resolution) = self.build_image_with_transparency(
+            image,
+            prepared,
+            "viewr image",
+            known_has_transparency,
+        )?;
         self.image = Some(uploaded);
         self.mosaic_current_slot = None;
         self.window.request_redraw();
@@ -492,6 +508,16 @@ impl Renderer {
         prepared: Option<&ImagePreview>,
         label: &'static str,
     ) -> Result<(Image, bool), Error> {
+        self.build_image_with_transparency(image, prepared, label, None)
+    }
+
+    fn build_image_with_transparency(
+        &self,
+        image: &DecodedImage,
+        prepared: Option<&ImagePreview>,
+        label: &'static str,
+        known_has_transparency: Option<bool>,
+    ) -> Result<(Image, bool), Error> {
         let upload = select_image_upload(
             image,
             prepared,
@@ -499,7 +525,8 @@ impl Renderer {
             self.output_color_transform,
         )?;
         let display_pixels = self.display_output.apply(upload.rgba)?;
-        let prepared = prepare_texture_upload(display_pixels.as_ref())?;
+        let prepared =
+            prepare_texture_upload_with_hint(display_pixels.as_ref(), known_has_transparency)?;
         let (width, height) = upload.size;
         let mip_level_count = mip_level_count((width, height));
         // Opaque bytes stay on the sRGB replace path. Any alpha below 255 is a

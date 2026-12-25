@@ -1294,6 +1294,7 @@ struct PrintSlotData {
     texture: Option<egui::TextureHandle>,
 }
 
+#[allow(clippy::struct_excessive_bools)] // independent UI control states for Print preview
 struct PrintDialogState {
     dialog_id: u64,
     source_path: Option<PathBuf>,
@@ -1319,6 +1320,11 @@ struct PrintDialogState {
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     printer_devnames_bytes: Option<Vec<u8>>,
     notice: Option<crate::ui::PrintNotice>,
+    soft_proof_profile: Option<crate::color::SoftProofProfile>,
+    soft_proof_grayscale: bool,
+    soft_proof_intent: crate::color::SoftProofIntent,
+    soft_proof_gamut_warning: bool,
+    soft_proof_out_of_gamut_percent: Option<f32>,
 }
 
 struct PrintSlotJobContext {
@@ -1442,6 +1448,11 @@ impl PrintDialogState {
             printer_devmode_bytes: None,
             printer_devnames_bytes: None,
             notice: None,
+            soft_proof_profile: None,
+            soft_proof_grayscale: false,
+            soft_proof_intent: crate::color::SoftProofIntent::default(),
+            soft_proof_gamut_warning: false,
+            soft_proof_out_of_gamut_percent: None,
         }
     }
 
@@ -1677,6 +1688,14 @@ impl PrintDialogState {
             numeric_input_invalid,
             notice: self.notice.clone(),
             busy,
+            soft_proof_label: self
+                .soft_proof_profile
+                .as_ref()
+                .map(crate::color::SoftProofProfile::display_label),
+            soft_proof_grayscale: self.soft_proof_grayscale,
+            soft_proof_intent: self.soft_proof_intent,
+            soft_proof_gamut_warning: self.soft_proof_gamut_warning,
+            soft_proof_out_of_gamut_percent: self.soft_proof_out_of_gamut_percent,
         }
     }
 }
@@ -10730,7 +10749,7 @@ impl App {
                 }
             }
         };
-        let texture = self.make_print_slot_texture(&oriented, "print_slot_0");
+        let (texture, _) = self.make_print_slot_texture(&oriented, "print_slot_0", None, None);
         self.show_about = false;
         self.show_keyboard_shortcuts = false;
         self.show_update = false;
@@ -10768,8 +10787,12 @@ impl App {
         &self,
         image: &DecodedImage,
         texture_name: &str,
-    ) -> Option<egui::TextureHandle> {
-        let renderer = self.renderer.as_ref()?;
+        soft_proof: Option<&crate::color::SoftProofProfile>,
+        soft_proof_options: Option<crate::color::SoftProofOptions>,
+    ) -> (Option<egui::TextureHandle>, Option<f32>) {
+        let Some(renderer) = self.renderer.as_ref() else {
+            return (None, None);
+        };
         let preview_pixels = if let Some(spec) =
             crate::gpu_image::preview_spec((image.width, image.height), 1024, 1024 * 1024)
         {
@@ -10781,15 +10804,92 @@ impl App {
             None
         };
         let src = preview_pixels.as_ref().unwrap_or(image);
+        let (rgba_slice, out_of_gamut_percent) =
+            if let (Some(profile), Some(options)) = (soft_proof, soft_proof_options) {
+                match crate::color::soft_proof_srgb_rgba8(&src.rgba, profile, options) {
+                    Ok(proofed) => {
+                        let pct = proofed.out_of_gamut_percent();
+                        (std::borrow::Cow::Owned(proofed.rgba), Some(pct))
+                    }
+                    Err(_) => (std::borrow::Cow::Borrowed(src.rgba.as_slice()), None),
+                }
+            } else {
+                (std::borrow::Cow::Borrowed(src.rgba.as_slice()), None)
+            };
         let color_image = egui::ColorImage::from_rgba_unmultiplied(
             [src.width as usize, src.height as usize],
-            &src.rgba,
+            rgba_slice.as_ref(),
         );
-        Some(renderer.egui_ctx.load_texture(
-            texture_name,
-            color_image,
-            egui::TextureOptions::LINEAR,
-        ))
+        (
+            Some(renderer.egui_ctx.load_texture(
+                texture_name,
+                color_image,
+                egui::TextureOptions::LINEAR,
+            )),
+            out_of_gamut_percent,
+        )
+    }
+
+    fn refresh_print_slot_textures(&mut self) {
+        let Some(dialog) = self.print_dialog.as_ref() else {
+            return;
+        };
+        let profile = dialog.soft_proof_profile.clone();
+        let options = profile.as_ref().map(|_| crate::color::SoftProofOptions {
+            intent: dialog.soft_proof_intent,
+            gamut_warning: dialog.soft_proof_gamut_warning,
+        });
+        let images: Vec<Arc<DecodedImage>> = dialog
+            .slots
+            .iter()
+            .map(|slot| Arc::clone(&slot.image))
+            .collect();
+        let mut rebuilt = Vec::with_capacity(images.len());
+        let mut first_oog = None;
+        for (idx, image) in images.iter().enumerate() {
+            let (tex, oog) = self.make_print_slot_texture(
+                image,
+                &format!("print_slot_{idx}"),
+                profile.as_ref(),
+                options,
+            );
+            if idx == 0 {
+                first_oog = oog;
+            }
+            rebuilt.push(tex);
+        }
+        if let Some(dialog) = self.print_dialog.as_mut() {
+            for (slot, tex) in dialog.slots.iter_mut().zip(rebuilt) {
+                slot.texture = tex;
+            }
+            dialog.soft_proof_out_of_gamut_percent = first_oog;
+        }
+    }
+
+    fn pick_print_soft_proof_icc(&mut self) {
+        let mut fd = rfd::FileDialog::new()
+            .add_filter(self.language.text(tr!("ICC Profiles")), &["icc", "icm"]);
+        if let Some(renderer) = &self.renderer {
+            fd = fd.set_parent(renderer.window().as_ref());
+        }
+        let Some(path) = fd.pick_file() else {
+            return;
+        };
+        match crate::color::SoftProofProfile::load_from_path(&path) {
+            Ok(profile) => {
+                if let Some(dialog) = self.print_dialog.as_mut() {
+                    dialog.soft_proof_profile = Some(profile);
+                    dialog.soft_proof_grayscale = false;
+                }
+                self.refresh_print_slot_textures();
+            }
+            Err(reason) => {
+                self.show_toast(self.language.fill(
+                    tr!("Could not load ICC profile: {reason}"),
+                    &[("reason", reason)],
+                ));
+            }
+        }
     }
 
     fn add_next_folder_print_slot(&mut self) {
@@ -10818,7 +10918,18 @@ impl App {
         let current_slot_count = dialog.slots.len();
         if let Some(cached) = self.prefetch.get_shared(&path) {
             let slot_id = format!("print_slot_{current_slot_count}");
-            let texture = self.make_print_slot_texture(&cached, &slot_id);
+            let (profile, options) = self.print_dialog.as_ref().map_or((None, None), |d| {
+                let opts = d
+                    .soft_proof_profile
+                    .as_ref()
+                    .map(|_| crate::color::SoftProofOptions {
+                        intent: d.soft_proof_intent,
+                        gamut_warning: d.soft_proof_gamut_warning,
+                    });
+                (d.soft_proof_profile.clone(), opts)
+            });
+            let (texture, _) =
+                self.make_print_slot_texture(&cached, &slot_id, profile.as_ref(), options);
             if let Some(dialog) = self.print_dialog.as_mut()
                 && dialog.dialog_id == dialog_id
             {
@@ -10899,8 +11010,22 @@ impl App {
                     .as_ref()
                     .map_or(0, |dialog| dialog.slots.len());
                 if slot_len < crate::print_layout::MAX_MULTI_PHOTO_TILES {
-                    let texture = self
-                        .make_print_slot_texture(&loaded.image, &format!("print_slot_{slot_len}"));
+                    let (profile, options) = self.print_dialog.as_ref().map_or((None, None), |d| {
+                        let opts =
+                            d.soft_proof_profile
+                                .as_ref()
+                                .map(|_| crate::color::SoftProofOptions {
+                                    intent: d.soft_proof_intent,
+                                    gamut_warning: d.soft_proof_gamut_warning,
+                                });
+                        (d.soft_proof_profile.clone(), opts)
+                    });
+                    let (texture, _) = self.make_print_slot_texture(
+                        &loaded.image,
+                        &format!("print_slot_{slot_len}"),
+                        profile.as_ref(),
+                        options,
+                    );
                     if let Some(dialog) = self.print_dialog.as_mut() {
                         dialog.slots.push(PrintSlotData {
                             name,
@@ -10948,6 +11073,37 @@ impl App {
                 self.export_print_pdf();
                 self.request_redraw();
                 return;
+            }
+            crate::ui::UiAction::PrintSoftProofOff => {
+                if let Some(dialog) = self.print_dialog.as_mut() {
+                    dialog.soft_proof_profile = None;
+                    dialog.soft_proof_grayscale = false;
+                    dialog.soft_proof_out_of_gamut_percent = None;
+                }
+                self.refresh_print_slot_textures();
+            }
+            crate::ui::UiAction::PrintSoftProofGrayscale => {
+                if let Some(dialog) = self.print_dialog.as_mut() {
+                    dialog.soft_proof_profile =
+                        Some(crate::color::SoftProofProfile::grayscale_gamma_2_2());
+                    dialog.soft_proof_grayscale = true;
+                }
+                self.refresh_print_slot_textures();
+            }
+            crate::ui::UiAction::PrintSoftProofLoadIcc => {
+                self.pick_print_soft_proof_icc();
+            }
+            crate::ui::UiAction::PrintSoftProofSetIntent(intent) => {
+                if let Some(dialog) = self.print_dialog.as_mut() {
+                    dialog.soft_proof_intent = intent;
+                }
+                self.refresh_print_slot_textures();
+            }
+            crate::ui::UiAction::PrintSoftProofSetGamutWarning(enabled) => {
+                if let Some(dialog) = self.print_dialog.as_mut() {
+                    dialog.soft_proof_gamut_warning = enabled;
+                }
+                self.refresh_print_slot_textures();
             }
             other => {
                 if let Some(dialog) = self.print_dialog.as_mut() {
@@ -11177,6 +11333,11 @@ impl App {
                         printer_devmode_bytes: None,
                         printer_devnames_bytes: None,
                         notice: None,
+                        soft_proof_profile: None,
+                        soft_proof_grayscale: false,
+                        soft_proof_intent: crate::color::SoftProofIntent::default(),
+                        soft_proof_gamut_warning: false,
+                        soft_proof_out_of_gamut_percent: None,
                     };
                     let _ = &mut preview_copy;
                     preview_copy.compute_plan().0
@@ -14635,7 +14796,12 @@ impl ApplicationHandler<UserEvent> for App {
                         | crate::ui::UiAction::PrintSetTrimMarks(_)
                         | crate::ui::UiAction::PrintOmitTrimMarks
                         | crate::ui::UiAction::PrintSubmit
-                        | crate::ui::UiAction::PrintExportPdf) => {
+                        | crate::ui::UiAction::PrintExportPdf
+                        | crate::ui::UiAction::PrintSoftProofOff
+                        | crate::ui::UiAction::PrintSoftProofGrayscale
+                        | crate::ui::UiAction::PrintSoftProofLoadIcc
+                        | crate::ui::UiAction::PrintSoftProofSetIntent(_)
+                        | crate::ui::UiAction::PrintSoftProofSetGamutWarning(_)) => {
                             self.handle_print_ui_action(action);
                         }
                         crate::ui::UiAction::ConfirmSaveOverwrite => {

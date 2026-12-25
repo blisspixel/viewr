@@ -688,6 +688,48 @@ pub(crate) fn inspect_rating_bytes(payload: &[u8]) {
     let _ = parse_xmp_rating(payload);
 }
 
+/// Fuzz entry point for bounded JPEG header inspection/rewriting, XMP rating
+/// parsing, and XMP rating rewriting with round-trip consistency assertions.
+pub fn fuzz_xmp_rating_bytes(payload: &[u8]) {
+    let mut cursor = std::io::Cursor::new(payload);
+    if let Ok(header) = read_jpeg_header_while(&mut cursor, || true) {
+        let _ = rating_from_header(&header);
+        if let Some(rating) = Rating::new(4)
+            && let Ok(rewritten) = rewrite_header(&header, RatingAssignment::Set(rating))
+        {
+            let reparsed = read_jpeg_header_while(&mut std::io::Cursor::new(&rewritten), || true)
+                .expect("rewritten JPEG header must remain readable");
+            assert_eq!(
+                rating_from_header(&reparsed).expect("rewritten JPEG header must parse"),
+                RatingState::Rated(rating)
+            );
+        }
+        if let Ok(cleared) = rewrite_header(&header, RatingAssignment::Clear) {
+            let reparsed = read_jpeg_header_while(&mut std::io::Cursor::new(&cleared), || true)
+                .expect("cleared JPEG header must remain readable");
+            assert_eq!(
+                rating_from_header(&reparsed).expect("cleared JPEG header must parse"),
+                RatingState::Unrated
+            );
+        }
+        return;
+    }
+
+    let Ok(parsed) = parse_xmp_rating(payload) else {
+        return;
+    };
+    if matches!(
+        parsed,
+        Some(RatingState::Unsupported | RatingState::Unreadable)
+    ) {
+        return;
+    }
+    if let Some(rating) = Rating::new(4) {
+        let _ = rewrite_xmp_packet(payload, RatingAssignment::Set(rating));
+    }
+    let _ = rewrite_xmp_packet(payload, RatingAssignment::Clear);
+}
+
 fn read_jpeg_header_while(
     reader: &mut impl Read,
     mut keep_going: impl FnMut() -> bool,
@@ -1556,6 +1598,13 @@ fn rewrite_xmp_packet(
     }
     let output = writer.into_inner();
     if output.len() > MAX_XMP_PACKET_BYTES {
+        return Err(MetadataError::Unsupported);
+    }
+    let expected = match assignment {
+        RatingAssignment::Clear => None,
+        RatingAssignment::Set(rating) => Some(RatingState::Rated(rating)),
+    };
+    if parse_xmp_rating(&output)? != expected {
         return Err(MetadataError::Unsupported);
     }
     Ok(output)
@@ -3777,5 +3826,56 @@ mod tests {
         assert!(!super::is_jpeg_extension(Path::new("raw.dng")));
         assert!(!super::is_jpeg_extension(Path::new("raw.arw")));
         assert!(!super::is_jpeg_extension(Path::new("noext")));
+    }
+
+    #[test]
+    fn fuzz_xmp_rating_entry_point_round_trips_valid_packets() {
+        let rated = xmp_with_rating("3");
+        super::fuzz_xmp_rating_bytes(&rated);
+        let unrated = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about=""/></rdf:RDF></x:xmpmeta>"#;
+        super::fuzz_xmp_rating_bytes(unrated);
+        let rejected = xmp_with_rating("-1");
+        super::fuzz_xmp_rating_bytes(&rejected);
+        let jpeg_rated = jpeg(&[segment(0xe1, &rated)]);
+        super::fuzz_xmp_rating_bytes(&jpeg_rated);
+    }
+
+    #[test]
+    fn valid_ratings_xmp_fuzz_seeds_parse_cleanly() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/ratings_xmp");
+        let rated = fs::read(dir.join("valid-rated-xmp")).unwrap();
+        assert_eq!(
+            super::parse_xmp_rating(&rated),
+            Ok(Some(RatingState::Rated(Rating::new(4).unwrap())))
+        );
+        let unrated = fs::read(dir.join("valid-unrated-xmp")).unwrap();
+        assert_eq!(super::parse_xmp_rating(&unrated), Ok(None));
+        let jpeg_bytes = fs::read(dir.join("valid-jpeg-with-xmp")).unwrap();
+        let header =
+            super::read_jpeg_header_while(&mut std::io::Cursor::new(&jpeg_bytes), || true).unwrap();
+        assert_eq!(
+            super::rating_from_header(&header),
+            Ok(RatingState::Rated(Rating::new(4).unwrap()))
+        );
+    }
+
+    #[test]
+    fn rewrite_xmp_packet_rejects_output_exceeding_attribute_limit() {
+        use std::fmt::Write as _;
+        let mut attrs = String::from(r#"rdf:about="""#);
+        for index in 0..super::MAX_XML_ATTRIBUTES_PER_ELEMENT - 1 {
+            let _ = write!(attrs, r#" a{index}="0""#);
+        }
+        let packet = format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description {attrs}/></rdf:RDF></x:xmpmeta>"#
+        );
+        assert_eq!(super::parse_xmp_rating(packet.as_bytes()), Ok(None));
+        assert_eq!(
+            super::rewrite_xmp_packet(
+                packet.as_bytes(),
+                RatingAssignment::Set(Rating::new(4).unwrap()),
+            ),
+            Err(super::MetadataError::Unsupported)
+        );
     }
 }

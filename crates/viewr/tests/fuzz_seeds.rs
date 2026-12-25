@@ -130,3 +130,99 @@ fn unused_jxl_lf_level_regression_is_rejected_without_panicking() {
         assert!(result.is_err(), "malformed JXL input was accepted");
     }
 }
+
+#[test]
+fn jpeg_strip_fuzz_seeds_replay_and_remain_idempotent() {
+    use viewr::jpeg_strip::{LosslessStripOutcome, try_strip_jpeg_metadata};
+
+    const SEEDS: &[(&str, &[u8])] = &[
+        (
+            "malformed-duplicate-sof",
+            include_bytes!("../../../fuzz/corpus/jpeg_strip/malformed-duplicate-sof"),
+        ),
+        (
+            "non-identity-exif",
+            include_bytes!("../../../fuzz/corpus/jpeg_strip/non-identity-exif"),
+        ),
+        (
+            "truncated-soi",
+            include_bytes!("../../../fuzz/corpus/jpeg_strip/truncated-soi"),
+        ),
+        (
+            "valid-with-comment",
+            include_bytes!("../../../fuzz/corpus/jpeg_strip/valid-with-comment"),
+        ),
+    ];
+
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/jpeg_strip");
+    let dir_count = std::fs::read_dir(dir)
+        .expect("read jpeg_strip seed directory")
+        .count();
+    assert_eq!(dir_count, SEEDS.len(), "keep jpeg_strip seed list in sync");
+
+    let mut stripped_count = 0_usize;
+    for &(name, bytes) in SEEDS {
+        if let LosslessStripOutcome::Stripped {
+            bytes: stripped, ..
+        } = try_strip_jpeg_metadata(bytes)
+        {
+            stripped_count += 1;
+            assert!(stripped.starts_with(&[0xFF, 0xD8]), "{name}");
+            assert!(stripped.ends_with(&[0xFF, 0xD9]), "{name}");
+            assert!(stripped.len() <= bytes.len(), "{name}");
+            assert_eq!(
+                try_strip_jpeg_metadata(&stripped),
+                LosslessStripOutcome::Stripped {
+                    bytes: stripped,
+                    removed_segments: 0,
+                },
+                "{name}"
+            );
+        }
+    }
+    assert!(
+        stripped_count >= 1,
+        "expected at least one stripped jpeg_strip seed"
+    );
+}
+
+#[test]
+fn ratings_xmp_fuzz_seeds_replay_without_panicking() {
+    const SEEDS: &[(&str, &[u8])] = &[
+        (
+            "malformed-xml",
+            include_bytes!("../../../fuzz/corpus/ratings_xmp/malformed-xml"),
+        ),
+        (
+            "valid-jpeg-with-xmp",
+            include_bytes!("../../../fuzz/corpus/ratings_xmp/valid-jpeg-with-xmp"),
+        ),
+        (
+            "valid-rated-xmp",
+            include_bytes!("../../../fuzz/corpus/ratings_xmp/valid-rated-xmp"),
+        ),
+        (
+            "valid-unrated-xmp",
+            include_bytes!("../../../fuzz/corpus/ratings_xmp/valid-unrated-xmp"),
+        ),
+    ];
+
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/ratings_xmp");
+    let dir_count = std::fs::read_dir(dir)
+        .expect("read ratings_xmp seed directory")
+        .count();
+    assert_eq!(dir_count, SEEDS.len(), "keep ratings_xmp seed list in sync");
+
+    let mut valid_xmp_count = 0_usize;
+    for &(name, bytes) in SEEDS {
+        if name.starts_with("valid-") {
+            valid_xmp_count += 1;
+        }
+        viewr::ratings::fuzz_xmp_rating_bytes(bytes);
+    }
+    assert!(
+        valid_xmp_count >= 2,
+        "expected at least two valid ratings_xmp seeds"
+    );
+}

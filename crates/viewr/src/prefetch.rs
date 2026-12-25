@@ -172,15 +172,44 @@ impl PrefetchPoll {
     }
 }
 
+/// What to do when a decoded speculative neighbor cannot fit into the cache.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PrefetchNonRetainedDisposition {
+    /// Permanently suppress for the playlist generation (oversized or overview mode).
+    Terminal,
+    /// Fits the cache alone, but lost priority to nearer neighbors on this selection.
+    /// Defer until selection changes so stepping closer makes it eligible again.
+    DeferForSelection,
+}
+
+/// Classify a non-retained neighbor completion so budget-deferred neighbors do
+/// not re-decode in a tight loop while the selection remains unchanged.
+#[must_use]
+pub(crate) const fn prefetch_non_retained_disposition(
+    overview_active: bool,
+    image_bytes: usize,
+    cache_max_bytes: usize,
+) -> PrefetchNonRetainedDisposition {
+    if overview_active || image_bytes > cache_max_bytes {
+        PrefetchNonRetainedDisposition::Terminal
+    } else {
+        PrefetchNonRetainedDisposition::DeferForSelection
+    }
+}
+
 /// Per-playlist scheduling state for speculative neighbor decodes.
 ///
 /// Paths with terminal outcomes remain suppressed until the playlist changes or
 /// a successful foreground presentation proves that the path is usable again.
+/// Paths that fit the cache alone but lose priority to nearer neighbors are
+/// deferred only until the active selection changes.
 #[derive(Default)]
 pub(crate) struct PrefetchSchedule {
     generation: u64,
     active: Vec<OneShotJob<PrefetchJobContext, PrefetchResult>>,
     terminal: HashSet<PathBuf>,
+    budget_anchor: Option<PathBuf>,
+    budget_deferred: HashSet<PathBuf>,
 }
 
 impl PrefetchSchedule {
@@ -189,9 +218,29 @@ impl PrefetchSchedule {
     pub(crate) fn is_eligible(&self, path: &Path) -> bool {
         self.active.len() < MAX_ACTIVE_JOBS
             && !self.terminal.contains(path)
+            && !self.budget_deferred.contains(path)
             && !self.active.iter().any(|job| {
                 job.context().generation == self.generation && job.context().path == path
             })
+    }
+
+    /// Clear selection-scoped budget deferrals whenever the active selection moves.
+    pub(crate) fn sync_selection(&mut self, selected: Option<&Path>) {
+        if self.budget_anchor.as_deref() != selected {
+            self.budget_anchor = selected.map(Path::to_path_buf);
+            self.budget_deferred.clear();
+        }
+    }
+
+    /// Defer `path` for the current selection without making it permanently terminal.
+    pub(crate) fn defer_for_current_selection(&mut self, path: &Path) {
+        self.budget_deferred.insert(path.to_owned());
+    }
+
+    /// Clear selection-scoped budget deferrals when folder membership shrinks
+    /// and may free cache room for surviving neighbors.
+    pub(crate) fn clear_budget_deferrals(&mut self) {
+        self.budget_deferred.clear();
     }
 
     /// Submit one bounded speculative decode and own its only result endpoint.
@@ -430,11 +479,14 @@ impl PrefetchSchedule {
         }
         self.generation = self.generation.wrapping_add(1);
         self.terminal.clear();
+        self.budget_anchor = None;
+        self.budget_deferred.clear();
     }
 
     /// Allow a path again after a successful trusted presentation.
     pub(crate) fn allow(&mut self, path: &Path) {
         self.terminal.remove(path);
+        self.budget_deferred.remove(path);
         if let Some(job) = self
             .active
             .iter_mut()
@@ -454,6 +506,7 @@ impl PrefetchSchedule {
     /// explicit reload requests (`cancel_in_flight == true`).
     pub(crate) fn prepare_for_foreground_load(&mut self, path: &Path, cancel_in_flight: bool) {
         self.terminal.remove(path);
+        self.budget_deferred.remove(path);
         if let Some(job) = self
             .active
             .iter_mut()
@@ -1757,5 +1810,61 @@ mod tests {
         schedule.prepare_for_foreground_load(&neighbor, true);
         queued.lock().unwrap().pop().unwrap()();
         assert!(refresh_cancelled.load(std::sync::atomic::Ordering::Acquire));
+    }
+
+    #[test]
+    fn budget_deferred_neighbors_do_not_loop_and_clear_on_selection_change() {
+        assert_eq!(
+            super::prefetch_non_retained_disposition(false, 96, 256),
+            super::PrefetchNonRetainedDisposition::DeferForSelection
+        );
+        assert_eq!(
+            super::prefetch_non_retained_disposition(false, 257, 256),
+            super::PrefetchNonRetainedDisposition::Terminal
+        );
+        assert_eq!(
+            super::prefetch_non_retained_disposition(true, 96, 256),
+            super::PrefetchNonRetainedDisposition::Terminal
+        );
+
+        let a = PathBuf::from("a.jpg");
+        let b = PathBuf::from("b.jpg");
+        let c = PathBuf::from("c.jpg");
+        let d = PathBuf::from("d.jpg");
+        let window = vec![b.clone(), c.clone(), d.clone()];
+
+        // Three 96-byte frames in a 256-byte cache: `b` and `c` fit; `d` loses priority.
+        let make_frame = || DecodedImage {
+            rgba: vec![0_u8; 96],
+            width: 24,
+            height: 1,
+            color_profile: crate::decode::ColorProfileStatus::AssumedSrgb,
+            working_color: crate::color::WorkingColorEncoding::SRGB_RGBA8,
+            decode_proof: None,
+        };
+        let mut cache = PrefetchCache::with_limits(5, 256);
+        assert!(cache.insert_ranked(b.clone(), make_frame(), &window));
+        assert!(cache.insert_ranked(c.clone(), make_frame(), &window));
+        assert!(!cache.insert_ranked(d.clone(), make_frame(), &window));
+
+        let mut schedule = PrefetchSchedule::default();
+        schedule.sync_selection(Some(&a));
+        assert!(schedule.is_eligible(&d));
+        schedule.defer_for_current_selection(&d);
+        assert!(!schedule.is_eligible(&d));
+
+        // Staying on the same selection keeps `d` deferred so kick_prefetch cannot loop.
+        schedule.sync_selection(Some(&a));
+        assert!(!schedule.is_eligible(&d));
+
+        // Stepping to `b` clears selection-scoped deferrals so `d` is eligible again.
+        schedule.sync_selection(Some(&b));
+        assert!(schedule.is_eligible(&d));
+
+        // Removing folder entries also clears deferrals without stepping selection.
+        schedule.defer_for_current_selection(&d);
+        assert!(!schedule.is_eligible(&d));
+        schedule.clear_budget_deferrals();
+        assert!(schedule.is_eligible(&d));
     }
 }

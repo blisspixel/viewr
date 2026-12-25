@@ -110,6 +110,44 @@ class DependabotRecordTests(unittest.TestCase):
         self.assertEqual(normalize_inventory("a\n"), "a\n")
         self.assertEqual(normalize_inventory(""), "")
 
+    def test_dependabot_config_runs_daily_and_covers_all_ecosystems(self) -> None:
+        config = (
+            (REPOSITORY_ROOT / ".github" / "dependabot.yml")
+            .read_text(encoding="utf-8")
+            .replace("\r\n", "\n")
+        )
+        blocks = [
+            block.strip()
+            for block in re.split(r"(?m)^  - package-ecosystem: ", config)[1:]
+        ]
+        self.assertEqual(len(blocks), 5)
+        parsed = []
+        for block in blocks:
+            ecosystem = block.splitlines()[0].strip()
+            directory = re.search(r"(?m)^\s+directory:\s+(\S+)", block)
+            interval = re.search(r"(?m)^\s+interval:\s+(\S+)", block)
+            limit = re.search(r"(?m)^\s+open-pull-requests-limit:\s+(\d+)", block)
+            self.assertIsNotNone(directory)
+            self.assertIsNotNone(interval)
+            self.assertIsNotNone(limit)
+            parsed.append(
+                (ecosystem, directory.group(1), interval.group(1), limit.group(1))
+            )
+            if ecosystem in {"cargo", "github-actions"}:
+                self.assertIn('update-types: ["patch"]', block)
+                self.assertIn("version-update:semver-major", block)
+                self.assertIn("version-update:semver-minor", block)
+        self.assertEqual(
+            parsed,
+            [
+                ("cargo", "/", "daily", "1"),
+                ("cargo", "/fuzz", "daily", "1"),
+                ("github-actions", "/", "daily", "1"),
+                ("pip", "/scripts", "daily", "1"),
+                ("rust-toolchain", "/", "daily", "1"),
+            ],
+        )
+
     def test_workflow_uses_the_base_scripts_and_dependabot_only(self) -> None:
         self.assertIn("workflow_run:", self.workflow)
         self.assertIn('workflows: ["Dependabot lockfile trigger"]', self.workflow)

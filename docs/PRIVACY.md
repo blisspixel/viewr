@@ -375,16 +375,21 @@ or rename fails closed instead of retaining metadata from uncertain bytes. The
 in-memory SHA-256 witness also rejects an in-place rewrite whose length
 and writable timestamps were restored. The shared 512 MiB encoded-input limit is
 enforced before hashing, and generation cancellation is checked throughout the
-bounded stream. Replace-latest animation, details, and rating inspection exits
-between stages and propagates that cancellation through every full comparison.
+bounded stream. Replace-latest animation, pages, details, and rating
+inspection exits between stages and propagates that cancellation through every
+full comparison.
 Full content comparisons run on owned background work, including the Windows Open
 With verification and final destructive-action checks. Folder-rating discovery
 reads only the bounded JPEG header twice through a retained source, requires the
 exact consumed bytes and parsed result to match, and
 rechecks native identity and version afterward. Rating writes always return to
 the full content-witness boundary.
-Main and worker decode publication, animation discovery, and rating inspection
-apply the same before-and-after version contract before publishing accepted state.
+Main and worker decode publication apply the same before-and-after version
+contract before publishing accepted state. The single replace-latest auxiliary
+job (animation, pages, details/EXIF, and rating observation) brackets all four
+stages with one leading and one trailing full content-witness check, using
+native identity and version checks for early exit between stages; any detected
+rewrite or replacement discards the entire batch.
 It limits container chunks, payload bytes, TIFF directories and tags, recursive
 offsets, embedded thumbnails, and allocation-driving component counts before the
 metadata library parses the payload. Malformed or over-limit metadata is ignored;

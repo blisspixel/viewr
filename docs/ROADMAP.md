@@ -19,11 +19,11 @@ Two rules hold across every phase:
 | Item | State |
 | --- | --- |
 | Published install target | Immutable [v0.8.8](https://github.com/blisspixel/viewr/releases/tag/v0.8.8), adding Linux ARM64 portable archives, witness-bracketed auxiliary loading with hardware SHA-256, scaled JPEG thumbnails/collage, parsing hardening, and two new fuzz targets |
-| Workspace version | `0.8.9`, the RAW+JPEG pair culling, ranged RAW preview IPC, DCF Adobe RGB, prefetch/polling, Print soft-proofing, and hardening candidate |
-| Source after that tag | The candidate adds RAW+JPEG pair culling (#438), ranged embedded RAW preview IPC, DCF 2.0 Adobe RGB, off-UI opacity, version-first polling, display-size JPEG neighbor prefetch, Print preview ICC soft-proofing and wide-gamut color foundations, and refreshed screenshots and docs (#442), decoder/heal/edit/print/animation hardening (#443), and the Rust 1.101.0 toolchain update (#434). |
+| Workspace version | `0.8.9`, verified candidate and tag-ready |
+| Source after that tag | Tag-ready documentation only; runtime code matches the verified `0.8.9` candidate (`5378450`). |
 | Active milestone | **v0.9.0** publisher authentication (Windows Authenticode, macOS Developer ID signing and notarization, verified Linux package) plus remaining representative-hardware and assistive-technology acceptance rows |
 | Next version update | Advance to v0.9.0 only in a reviewed release-preparation change after signing credentials and acceptance gates are ready |
-| Next tag allowed | **v0.9.0** after publisher authentication and remaining acceptance gates close. Narrow patches for shipped defects follow the same verification process (`v0.8.9` candidate in review). |
+| Next tag allowed | **v0.8.9** after CI and fuzz on the exact tag commit |
 | Later tags | Blocked until every earlier minor gate is closed |
 
 Phases 0 through 5 and Phase 7 are complete for their local repository scope.
@@ -177,6 +177,9 @@ v0.8.7  RAW previews, culling, straighten, paste [released, acceptance rows open
    |
    v
 v0.8.8  Linux ARM64, speed, hardening, fuzz [released, acceptance rows open]
+   |
+   v
+v0.8.9  RAW pairs/IPC, color, soft-proof, Linux Trash [tag-ready]
    |
    v
 v0.9.0  Publisher-authenticated RC        [next minor]
@@ -368,6 +371,7 @@ history.
 | Print preview, guides, resize, and Save As | `0.8.6` | Candidate commit `97586e782a117e1af41adfc69a816f57367d949a`, [candidate run 50902280328](https://github.com/blisspixel/viewr/actions/runs/50902280328) | All four archives and synthetic fixtures verified. [Release run 50914208448](https://github.com/blisspixel/viewr/actions/runs/50914208448) published 12 verified assets from the annotated tag on commit `5123a2fef88c347797e7afc2e001626320cbd97d`; extracted published Windows `viewr doctor` passed. Print/PDF, hardware, and screen-reader acceptance remain open. |
 | RAW previews, optical culling, straighten, paste, and culling speed | `0.8.7` | Candidate commit `4de6d3180b9350f54e2c330fa7fd4dcba2c68872`, [candidate run 50967141310](https://github.com/blisspixel/viewr/actions/runs/50967141310) | All four archives and synthetic fixtures verified. [Release run 50975954730](https://github.com/blisspixel/viewr/actions/runs/50975954730) published 12 verified assets from the annotated tag on commit `da0bf456c942ade74caf343c7f77522034fae0f3`; extracted published Windows `viewr doctor` passed. Print/PDF, hardware, and screen-reader acceptance remain open. |
 | Linux ARM64, witness SHA-256, scaled JPEG thumbs/collage, hardening, and fuzzing | `0.8.8` | Candidate commit `4cddf1a8b1e3288d83e1055ae5d9e2cc9ea5db09`, [candidate run 51739159438](https://github.com/blisspixel/viewr/actions/runs/51739159438) | All five archives (including `aarch64-unknown-linux-gnu`) and synthetic fixtures verified; Linux x86-64 and ARM64 GLIBC floor is 2.39. [Release run 51749346263](https://github.com/blisspixel/viewr/actions/runs/51749346263) published 14 verified assets from the annotated tag on commit `471dc78ebcd213400e2a90ba620a79f4950f6164`; extracted published Linux x86-64 `viewr doctor` passed (`0.07 ms`). Print/PDF, hardware, and screen-reader acceptance remain open. |
+| RAW pair culling, ranged RAW IPC, DCF Adobe RGB, prefetch/polling, Print soft-proofing, Linux Trash/portal, and hardening | `0.8.9` | Candidate commit `5378450246acc72daf90b98ab49b905ccffbaef3`, [candidate run 51843074841](https://github.com/blisspixel/viewr/actions/runs/51843074841) | All five archives (including `aarch64-unknown-linux-gnu`) and 44 synthetic fixtures verified; Linux x86-64 and ARM64 GLIBC floor is 2.39. Extracted Linux ARM64 candidate reported `viewr 0.8.9` and passed `viewr doctor` (`0.06 ms`). Tag-ready, publication pending. |
 
 The semantic version is not changed on every development commit. Before a
 milestone evidence cycle starts, it is advanced once to the intended tag so the

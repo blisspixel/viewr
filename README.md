@@ -43,17 +43,17 @@ composition guides and straighten, and Print Preview with soft-proofing, see
 
 ## Install
 
-v0.8.8 is the preview described here. Its portable archives are checksummed and
+v0.8.9 is the preview described here. Its portable archives are checksummed and
 attested, but they are not Authenticode-signed on Windows or notarized on macOS.
 Normal operating-system trust warnings may appear; do not disable platform
 security controls to launch viewr. The representative-hardware and
 assistive-technology matrices remain open and are recorded in the
-[v0.8.8 release notes](docs/releases/v0.8.8.md).
+[v0.8.9 release notes](docs/releases/v0.8.9.md).
 
 ### Windows 10 or 11 (x64)
 
 ```powershell
-irm https://github.com/blisspixel/viewr/releases/download/v0.8.8/install.ps1 | iex
+irm https://github.com/blisspixel/viewr/releases/download/v0.8.9/install.ps1 | iex
 ```
 
 Installs per-user under `%LOCALAPPDATA%\Programs\viewr`, adds it to your user
@@ -63,16 +63,16 @@ services.
 ### macOS or Linux
 
 ```sh
-curl -fsSL https://github.com/blisspixel/viewr/releases/download/v0.8.8/install.sh | sh
+curl -fsSL https://github.com/blisspixel/viewr/releases/download/v0.8.9/install.sh | sh
 ```
 
 Installs under `~/.local` on Apple Silicon macOS, Intel macOS, and x86-64 and
 ARM64 glibc Linux (built on Ubuntu 24.04; measured GLIBC floor is 2.39, using
 desktop ID `io.github.blisspixel.viewr`).
 
-Both scripts fetch the immutable v0.8.8 installer, verify its SHA-256 sidecar
+Both scripts fetch the immutable v0.8.9 installer, verify its SHA-256 sidecar
 and internal per-file manifest, and install the newest stable release (pin with
-`VIEWR_VERSION=0.8.8` or `-Version 0.8.8`). For review-first install, manual
+`VIEWR_VERSION=0.8.9` or `-Version 0.8.9`). For review-first install, manual
 verification, `viewr update`, file associations, uninstall, Linux identity
 migration, or building from source, see [Installing viewr](docs/INSTALL.md).
 
@@ -148,11 +148,15 @@ sockets and network activity on Linux, macOS, and Windows are in
 
 ## Project status
 
-v0.8.8 is the current preview. It adds Linux ARM64 portable archives (#424, #428),
-witness-bracketed auxiliary loading with runtime-detected hardware SHA-256 and
-culling fixes (#430), reduced-IDCT scaled JPEG thumbnails and collage slots
-(#431), CR3/JPEG-strip/crop/XMP parsing hardening with two new fuzz targets
-(#432), and daily Dependabot and CI maintenance (#421, #422, #426, #429).
+v0.8.9 is the tag-ready preview. Its installer links become available when
+publication finishes. It adds session-only RAW+JPEG pair culling (#438),
+bounded ranged embedded RAW preview IPC across all eight listed camera RAW
+formats, DCF 2.0 Adobe RGB color normalization, off-UI opacity and version-first
+folder polling, display-size JPEG neighbor prefetch with seamless full-res
+upgrade, Print preview ICC soft-proofing and wide-gamut color foundations, and
+refreshed screenshots (#442), mount-scoped Linux Trash and OpenFile portal
+support (#444), decoder/heal/edit/print/animation hardening (#443), and the
+Rust 1.101.0 toolchain update (#434).
 Publisher authentication is the next milestone. Open acceptance gaps
 (representative hardware, screen readers, original-M1 receipt, and native catalog
 review) live in [Roadmap](docs/ROADMAP.md),

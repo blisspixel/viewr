@@ -23,6 +23,8 @@ pub enum WorkingColorSpace {
 pub enum WorkingPixelFormat {
     /// Four interleaved unsigned normalized 8-bit channels in RGBA order.
     Rgba8Unorm,
+    /// Four interleaved 16-bit floating-point linear channels in RGBA order.
+    Rgba16Float,
 }
 
 /// Complete interpretation required to consume a working pixel buffer.
@@ -39,12 +41,20 @@ impl WorkingColorEncoding {
         pixel_format: WorkingPixelFormat::Rgba8Unorm,
     };
 
-    /// A representable wide-gamut contract used to prove unsupported paths fail
-    /// closed. No shipping decoder or renderer produces or accepts it yet.
+    /// A representable wide-gamut 8-bit contract used to prove unsupported paths
+    /// fail closed until wide-gamut surfaces are enabled.
     #[cfg(test)]
     pub(crate) const DISPLAY_P3_RGBA8: Self = Self {
         color_space: WorkingColorSpace::DisplayP3,
         pixel_format: WorkingPixelFormat::Rgba8Unorm,
+    };
+
+    /// A representable wide-gamut 16-bit float contract for future 10-bit/HDR
+    /// pipelines; unsupported SDR surfaces continue to reject it cleanly.
+    #[cfg(test)]
+    pub(crate) const DISPLAY_P3_RGBA16F: Self = Self {
+        color_space: WorkingColorSpace::DisplayP3,
+        pixel_format: WorkingPixelFormat::Rgba16Float,
     };
 
     /// Return the color space represented by the component values.
@@ -66,6 +76,8 @@ impl WorkingColorEncoding {
 pub enum OutputColorSpace {
     /// Standard dynamic-range sRGB output.
     Srgb,
+    /// Wide-gamut Display P3 output (D65 white point).
+    DisplayP3,
 }
 
 /// A renderer-owned transform from working pixels to one presentation target.
@@ -392,6 +404,279 @@ pub(crate) fn linear_to_srgb_byte(linear: f32) -> u8 {
     }
 }
 
+/// Convert linear IEC 61966-2-1 sRGB (D65) to linear Display P3 (D65).
+#[cfg(test)]
+#[must_use]
+pub(crate) fn srgb_linear_to_display_p3_linear(rgb: [f32; 3]) -> [f32; 3] {
+    let [r, g, b] = rgb;
+    [
+        0.822_461_97 * r + 0.177_538_03 * g,
+        0.033_194_2 * r + 0.966_805_8 * g,
+        0.017_082_63 * r + 0.072_397_44 * g + 0.910_519_93 * b,
+    ]
+}
+
+/// Convert linear Display P3 (D65) to linear IEC 61966-2-1 sRGB (D65).
+#[cfg(test)]
+#[must_use]
+pub(crate) fn display_p3_linear_to_srgb_linear(rgb: [f32; 3]) -> [f32; 3] {
+    let [r, g, b] = rgb;
+    [
+        1.224_940_2 * r - 0.224_940_2 * g,
+        -0.042_056_955 * r + 1.042_057 * g,
+        -0.019_637_555 * r - 0.078_636_04 * g + 1.098_273_6 * b,
+    ]
+}
+
+/// Minimum per-channel sRGB shift (`0..=255`) counted as out-of-gamut in soft-proofing.
+const GAMUT_WARNING_CHANNEL_THRESHOLD: u8 = 12;
+
+/// Rendering intent selectable for session-only Print preview soft-proofing.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SoftProofIntent {
+    /// Preserve in-gamut colors accurately and clip out-of-gamut colors.
+    #[default]
+    RelativeColorimetric,
+    /// Compress wide-gamut tones gently into the output profile gamut.
+    Perceptual,
+}
+
+impl SoftProofIntent {
+    /// Ordered intent choices for Print preview controls.
+    pub const ALL: [Self; 2] = [Self::RelativeColorimetric, Self::Perceptual];
+
+    /// Localization key for this rendering intent.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::RelativeColorimetric => "Relative colorimetric",
+            Self::Perceptual => "Perceptual",
+        }
+    }
+
+    const fn to_moxcms(self) -> moxcms::RenderingIntent {
+        match self {
+            Self::RelativeColorimetric => moxcms::RenderingIntent::RelativeColorimetric,
+            Self::Perceptual => moxcms::RenderingIntent::Perceptual,
+        }
+    }
+}
+
+/// Validated, bounded output ICC profile used exclusively for Print preview soft-proofing.
+#[derive(Clone)]
+pub(crate) struct SoftProofProfile {
+    label: String,
+    color_space: moxcms::DataColorSpace,
+    profile: std::sync::Arc<moxcms::ColorProfile>,
+}
+
+impl SoftProofProfile {
+    /// Built-in monochrome proofing target using a standard Gamma 2.2 Gray profile.
+    #[must_use]
+    pub(crate) fn grayscale_gamma_2_2() -> Self {
+        Self {
+            label: "Grayscale (2.2)".to_owned(),
+            color_space: moxcms::DataColorSpace::Gray,
+            profile: std::sync::Arc::new(moxcms::ColorProfile::new_gray_with_gamma(2.2)),
+        }
+    }
+
+    /// Parse and validate bounded ICC profile bytes for soft-proofing.
+    ///
+    /// Supports RGB, CMYK, and Grayscale output profiles that pass structural
+    /// bounds validation.
+    pub(crate) fn from_icc_bytes(label: String, bytes: &[u8]) -> Result<Self, &'static str> {
+        let Some(profile) = parse_bounded_icc_profile(bytes) else {
+            return Err("invalid or oversized ICC profile");
+        };
+        let color_space = match profile.color_space {
+            moxcms::DataColorSpace::Rgb
+            | moxcms::DataColorSpace::Cmyk
+            | moxcms::DataColorSpace::Gray => profile.color_space,
+            _ => return Err("unsupported ICC color space"),
+        };
+        // Verify that both round-trip directions can be constructed before accepting.
+        let srgb = moxcms::ColorProfile::new_srgb();
+        let target_layout = soft_proof_layout(color_space);
+        let options = moxcms::TransformOptions::default();
+        srgb.create_transform_8bit(moxcms::Layout::Rgba, &profile, target_layout, options)
+            .map_err(|_| "profile cannot transform from sRGB")?;
+        profile
+            .create_transform_8bit(target_layout, &srgb, moxcms::Layout::Rgba, options)
+            .map_err(|_| "profile cannot transform back to sRGB")?;
+        Ok(Self {
+            label,
+            color_space,
+            profile: std::sync::Arc::new(profile),
+        })
+    }
+
+    /// Open a regular local `.icc`/`.icm` file without following a final symlink
+    /// and parse it within the 10 MiB ICC ceiling.
+    pub(crate) fn load_from_path(path: &std::path::Path) -> Result<Self, &'static str> {
+        use std::io::Read;
+
+        let source = crate::fs::ImageSource::open_regular(path)
+            .map_err(|_| "could not open regular ICC file")?;
+        let mut reader = source
+            .clone_for_decode()
+            .map_err(|_| "could not read ICC file")?;
+        let mut bytes = Vec::new();
+        let mut limited = reader
+            .by_ref()
+            .take((MAX_ICC_PROFILE_BYTES as u64).saturating_add(1));
+        limited
+            .read_to_end(&mut bytes)
+            .map_err(|_| "could not read ICC file")?;
+        if bytes.len() > MAX_ICC_PROFILE_BYTES {
+            return Err("ICC profile exceeds 10 MiB limit");
+        }
+        let name = path.file_name().map_or_else(
+            || "profile.icc".to_owned(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        Self::from_icc_bytes(name, &bytes)
+    }
+
+    /// Short display label combining filename and color space when loaded from disk.
+    #[must_use]
+    pub(crate) fn display_label(&self) -> String {
+        let space = match self.color_space {
+            moxcms::DataColorSpace::Rgb => "RGB",
+            moxcms::DataColorSpace::Cmyk => "CMYK",
+            moxcms::DataColorSpace::Gray => "Gray",
+            _ => "ICC",
+        };
+        format!("{} ({space})", self.label)
+    }
+}
+
+const fn soft_proof_layout(space: moxcms::DataColorSpace) -> moxcms::Layout {
+    match space {
+        moxcms::DataColorSpace::Gray => moxcms::Layout::GrayAlpha,
+        _ => moxcms::Layout::Rgba,
+    }
+}
+
+const fn soft_proof_bytes_per_pixel(space: moxcms::DataColorSpace) -> usize {
+    match space {
+        moxcms::DataColorSpace::Gray => 2,
+        _ => 4,
+    }
+}
+
+/// Session-only Print preview soft-proofing configuration.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct SoftProofOptions {
+    pub(crate) intent: SoftProofIntent,
+    pub(crate) gamut_warning: bool,
+}
+
+/// Soft-proofed sRGB preview buffer plus measured out-of-gamut statistics.
+pub(crate) struct SoftProofResult {
+    pub(crate) rgba: Vec<u8>,
+    pub(crate) out_of_gamut_pixels: usize,
+    pub(crate) total_pixels: usize,
+}
+
+impl SoftProofResult {
+    /// Percentage of pixels exceeding the gamut-shift threshold (`0.0..=100.0`).
+    #[must_use]
+    pub(crate) fn out_of_gamut_percent(&self) -> f32 {
+        if self.total_pixels == 0 {
+            return 0.0;
+        }
+        (self.out_of_gamut_pixels as f32 / self.total_pixels as f32) * 100.0
+    }
+}
+
+/// Simulate printing straight sRGB RGBA8 pixels through `target` and back to
+/// display sRGB, optionally highlighting out-of-gamut pixels.
+pub(crate) fn soft_proof_srgb_rgba8(
+    straight_srgb: &[u8],
+    target: &SoftProofProfile,
+    options: SoftProofOptions,
+) -> Result<SoftProofResult, &'static str> {
+    if !straight_srgb.len().is_multiple_of(4) {
+        return Err("preview pixels are not packed RGBA");
+    }
+    let total_pixels = straight_srgb.len() / 4;
+    if total_pixels == 0 {
+        return Ok(SoftProofResult {
+            rgba: Vec::new(),
+            out_of_gamut_pixels: 0,
+            total_pixels: 0,
+        });
+    }
+    let srgb = moxcms::ColorProfile::new_srgb();
+    let target_layout = soft_proof_layout(target.color_space);
+    let forward_opts = moxcms::TransformOptions {
+        rendering_intent: options.intent.to_moxcms(),
+        ..moxcms::TransformOptions::default()
+    };
+    let reverse_opts = moxcms::TransformOptions {
+        rendering_intent: moxcms::RenderingIntent::RelativeColorimetric,
+        ..moxcms::TransformOptions::default()
+    };
+    let forward = srgb
+        .create_transform_8bit(
+            moxcms::Layout::Rgba,
+            &target.profile,
+            target_layout,
+            forward_opts,
+        )
+        .map_err(|_| "failed to build soft-proof forward transform")?;
+    let reverse = target
+        .profile
+        .create_transform_8bit(target_layout, &srgb, moxcms::Layout::Rgba, reverse_opts)
+        .map_err(|_| "failed to build soft-proof display transform")?;
+
+    let intermediate_len = total_pixels
+        .checked_mul(soft_proof_bytes_per_pixel(target.color_space))
+        .ok_or("soft-proof buffer overflow")?;
+    let mut intermediate = vec![0_u8; intermediate_len];
+    forward
+        .transform(straight_srgb, &mut intermediate)
+        .map_err(|_| "soft-proof forward transform failed")?;
+
+    let mut proofed = vec![0_u8; straight_srgb.len()];
+    reverse
+        .transform(&intermediate, &mut proofed)
+        .map_err(|_| "soft-proof display transform failed")?;
+
+    let mut out_of_gamut_pixels = 0_usize;
+    for (src, dst) in straight_srgb
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(proofed.as_chunks_mut::<4>().0.iter_mut())
+    {
+        // Restore original alpha (CMYK uses channel 3 for K ink).
+        dst[3] = src[3];
+        if src[3] == 0 {
+            continue;
+        }
+        let max_delta = src[0]
+            .abs_diff(dst[0])
+            .max(src[1].abs_diff(dst[1]))
+            .max(src[2].abs_diff(dst[2]));
+        if max_delta >= GAMUT_WARNING_CHANNEL_THRESHOLD {
+            out_of_gamut_pixels += 1;
+            if options.gamut_warning {
+                dst[0] = 224;
+                dst[1] = 32;
+                dst[2] = 208;
+            }
+        }
+    }
+
+    Ok(SoftProofResult {
+        rgba: proofed,
+        out_of_gamut_pixels,
+        total_pixels,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -569,6 +854,101 @@ mod tests {
         assert_eq!(transform.destination(), OutputColorSpace::Srgb);
         assert!(transform.accepts(WorkingColorEncoding::SRGB_RGBA8));
         assert!(!transform.accepts(WorkingColorEncoding::DISPLAY_P3_RGBA8));
+        assert!(!transform.accepts(WorkingColorEncoding::DISPLAY_P3_RGBA16F));
+        assert_eq!(
+            WorkingColorEncoding::DISPLAY_P3_RGBA16F.pixel_format(),
+            WorkingPixelFormat::Rgba16Float
+        );
+        assert_ne!(OutputColorSpace::DisplayP3, OutputColorSpace::Srgb);
+    }
+
+    #[test]
+    fn linear_srgb_and_display_p3_matrices_preserve_white_and_invert() {
+        let white_p3 = super::srgb_linear_to_display_p3_linear([1.0, 1.0, 1.0]);
+        for c in white_p3 {
+            assert!((c - 1.0).abs() < 1e-5, "white shifted: {white_p3:?}");
+        }
+        let samples = [
+            [1.0_f32, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.25, 0.6, 0.85],
+        ];
+        for srgb in samples {
+            let p3 = super::srgb_linear_to_display_p3_linear(srgb);
+            // Every sRGB primary lies strictly inside Display P3 (all components >= 0).
+            assert!(p3.iter().all(|&c| c >= -1e-6), "out of P3: {p3:?}");
+            let back = super::display_p3_linear_to_srgb_linear(p3);
+            for (orig, rt) in srgb.into_iter().zip(back) {
+                assert!(
+                    (orig - rt).abs() < 1e-5,
+                    "roundtrip mismatch: {srgb:?} -> {back:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn soft_proof_roundtrips_srgb_flags_grayscale_gamut_and_rejects_bad_icc() {
+        // sRGB through sRGB has zero out-of-gamut pixels and preserves alpha.
+        let srgb_bytes = moxcms::ColorProfile::new_srgb().encode().unwrap();
+        let srgb_target =
+            super::SoftProofProfile::from_icc_bytes("sRGB.icc".to_owned(), &srgb_bytes).unwrap();
+        assert_eq!(srgb_target.display_label(), "sRGB.icc (RGB)");
+        let pixels = vec![240, 40, 20, 200, 100, 100, 100, 255];
+        let same = super::soft_proof_srgb_rgba8(
+            &pixels,
+            &srgb_target,
+            super::SoftProofOptions {
+                intent: super::SoftProofIntent::RelativeColorimetric,
+                gamut_warning: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(same.out_of_gamut_pixels, 0);
+        assert_eq!(same.rgba[3], 200);
+        assert_eq!(same.rgba[7], 255);
+
+        // Built-in Grayscale 2.2 shifts saturated red into neutral gray and marks it out-of-gamut.
+        let gray_target = super::SoftProofProfile::grayscale_gamma_2_2();
+        let proofed_plain = super::soft_proof_srgb_rgba8(
+            &pixels,
+            &gray_target,
+            super::SoftProofOptions {
+                intent: super::SoftProofIntent::Perceptual,
+                gamut_warning: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(proofed_plain.out_of_gamut_pixels, 1);
+        assert!((proofed_plain.out_of_gamut_percent() - 50.0).abs() < 0.01);
+        // Proofed red pixel becomes neutral (R == G == B) and keeps alpha 200.
+        assert_eq!(proofed_plain.rgba[0], proofed_plain.rgba[1]);
+        assert_eq!(proofed_plain.rgba[1], proofed_plain.rgba[2]);
+        assert_eq!(proofed_plain.rgba[3], 200);
+
+        // Gamut warning highlights the saturated pixel while leaving neutral gray untouched.
+        let proofed_warn = super::soft_proof_srgb_rgba8(
+            &pixels,
+            &gray_target,
+            super::SoftProofOptions {
+                intent: super::SoftProofIntent::RelativeColorimetric,
+                gamut_warning: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(&proofed_warn.rgba[0..4], &[224, 32, 208, 200]);
+        assert_eq!(proofed_warn.rgba[4], proofed_warn.rgba[5]);
+
+        // Malformed ICC bytes fail closed cleanly.
+        assert!(super::SoftProofProfile::from_icc_bytes("bad.icc".to_owned(), b"not-icc").is_err());
+
+        // File loader reads valid local ICC profiles and rejects invalid ones.
+        let dir = tempfile::tempdir().unwrap();
+        let valid_path = dir.path().join("printer.icc");
+        std::fs::write(&valid_path, &srgb_bytes).unwrap();
+        let loaded = super::SoftProofProfile::load_from_path(&valid_path).unwrap();
+        assert_eq!(loaded.display_label(), "printer.icc (RGB)");
     }
 
     #[test]

@@ -106,11 +106,23 @@ returns no authority for file mutation.
   conversion entry points, and preserves the first parallel transform error.
 - Source pixels, normalized working pixels, and presentation are separate typed
   stages. Successful normalization produces only validated RGBA8 sRGB working
-  pixels. Crop and pixel transforms preserve that encoding; preview generation,
-  thumbnails, export, and renderer upload reject an incompatible encoding before
-  applying sRGB math or touching an output destination. The renderer accepts the
-  matching sRGB-to-sRGB output contract and refuses a surface without an sRGB
-  format. This is an explicit SDR limit, not a wide-gamut or HDR claim.
+  pixels, while `WorkingColorSpace::DisplayP3`, `WorkingPixelFormat::Rgba16Float`,
+  and `OutputColorSpace::DisplayP3` are represented explicitly in the color
+  contract so future wide-gamut and 10-bit surfaces can never slip past SDR
+  validation. Crop and pixel transforms preserve the working encoding; preview
+  generation, thumbnails, export, and renderer upload reject an incompatible
+  encoding before applying sRGB math or touching an output destination. The
+  renderer accepts the matching sRGB-to-sRGB output contract and refuses a
+  surface without an sRGB format. This is an explicit SDR limit, not a
+  wide-gamut or HDR claim.
+- Print preview includes session-only ICC soft-proofing using the same bounded
+  ICC structural validator (`<= 10 MiB`, regular-file open without following
+  final symlinks). Users can simulate a local RGB, CMYK, or Grayscale printer
+  profile or the built-in Grayscale (Gamma 2.2) target with selectable
+  Relative Colorimetric or Perceptual rendering intent and an out-of-gamut
+  warning overlay. Soft-proofing affects only the Print preview textures; printed
+  and PDF output remain unchanged sRGB and no profile path or setting is
+  persisted.
 - SVG currently enters the sRGB path without a complete source-to-output color
   description. Worker protocol V2 carries either a bounded ICC profile, H.273
   CICP values, or an explicit unknown status with every RGBA8 stream. AVIF keeps

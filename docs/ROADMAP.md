@@ -19,11 +19,11 @@ Two rules hold across every phase:
 | Item | State |
 | --- | --- |
 | Published install target | Immutable [v0.8.7](https://github.com/blisspixel/viewr/releases/tag/v0.8.7), adding expanded RAW previews, optical culling inspection, Horizon Straighten, clipboard image paste, lossless JPEG strip, and burst culling speedups |
-| Workspace version | `0.8.8`, the Linux ARM64, witness SHA-256, scaled JPEG thumbnail/collage, parsing-hardening, and fuzzing candidate |
-| Source after that tag | The candidate adds Linux ARM64 releases (#424, #428), witness-bracketed auxiliary loading, hardware SHA-256, pending rating guards, and selection-scoped prefetch deferrals (#430), scaled JPEG thumbnail and collage decoding (#431), CR3/JPEG-strip/crop/XMP hardening and two new fuzz targets (#432), and CI and dependency maintenance (#421, #422, #426, #429). |
+| Workspace version | `0.8.8`, verified candidate and tag-ready |
+| Source after that tag | Tag-ready documentation only; runtime code matches the verified `0.8.8` candidate (`4cddf1a`). |
 | Active milestone | **v0.9.0** publisher authentication (Windows Authenticode, macOS Developer ID signing and notarization, verified Linux package) plus remaining representative-hardware and assistive-technology acceptance rows |
 | Next version update | Advance to v0.9.0 only in a reviewed release-preparation change after signing credentials and acceptance gates are ready |
-| Next tag allowed | **v0.9.0** after publisher authentication and remaining acceptance gates close. Narrow patches for shipped defects follow the same verification process (`v0.8.8` candidate in review). |
+| Next tag allowed | **v0.8.8** after CI and fuzz on the exact tag commit |
 | Later tags | Blocked until every earlier minor gate is closed |
 
 Phases 0 through 5 and Phase 7 are complete for their local repository scope.
@@ -174,6 +174,9 @@ v0.8.6  Print preview, guides, resize, Save As [released, acceptance rows open]
    |
    v
 v0.8.7  RAW previews, culling, straighten, paste [released, acceptance rows open]
+   |
+   v
+v0.8.8  Linux ARM64, speed, hardening, fuzz [tag-ready]
    |
    v
 v0.9.0  Publisher-authenticated RC        [next minor]
@@ -364,6 +367,7 @@ history.
 | macOS worker, decoder and Compare patch | `0.8.5` | Candidate commit `afaecf36c008d27f5aeebff8f5e4c26e09670583`, [candidate run 50179375186](https://github.com/blisspixel/viewr/actions/runs/50179375186) | All four archives and synthetic fixtures verified. Headless M6 worker and preview checks passed. [Release run 50187734094](https://github.com/blisspixel/viewr/actions/runs/50187734094) published 12 verified assets from the signed tag on commit `7a835d09423985a51c58d9b830756ab626f5738d`. Hardware and screen-reader acceptance remain open. |
 | Print preview, guides, resize, and Save As | `0.8.6` | Candidate commit `97586e782a117e1af41adfc69a816f57367d949a`, [candidate run 50902280328](https://github.com/blisspixel/viewr/actions/runs/50902280328) | All four archives and synthetic fixtures verified. [Release run 50914208448](https://github.com/blisspixel/viewr/actions/runs/50914208448) published 12 verified assets from the annotated tag on commit `5123a2fef88c347797e7afc2e001626320cbd97d`; extracted published Windows `viewr doctor` passed. Print/PDF, hardware, and screen-reader acceptance remain open. |
 | RAW previews, optical culling, straighten, paste, and culling speed | `0.8.7` | Candidate commit `4de6d3180b9350f54e2c330fa7fd4dcba2c68872`, [candidate run 50967141310](https://github.com/blisspixel/viewr/actions/runs/50967141310) | All four archives and synthetic fixtures verified. [Release run 50975954730](https://github.com/blisspixel/viewr/actions/runs/50975954730) published 12 verified assets from the annotated tag on commit `da0bf456c942ade74caf343c7f77522034fae0f3`; extracted published Windows `viewr doctor` passed. Print/PDF, hardware, and screen-reader acceptance remain open. |
+| Linux ARM64, witness SHA-256, scaled JPEG thumbs/collage, hardening, and fuzzing | `0.8.8` | Candidate commit `4cddf1a8b1e3288d83e1055ae5d9e2cc9ea5db09`, [candidate run 51739159438](https://github.com/blisspixel/viewr/actions/runs/51739159438) | All five archives (including `aarch64-unknown-linux-gnu`) and synthetic fixtures verified; Linux x86-64 and ARM64 GLIBC floor is 2.39. Extracted Linux x86-64 candidate reported `viewr 0.8.8` and passed `viewr doctor`. Tag-ready, publication pending. |
 
 The semantic version is not changed on every development commit. Before a
 milestone evidence cycle starts, it is advanced once to the intended tag so the

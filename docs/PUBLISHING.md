@@ -168,7 +168,7 @@ Four version states must not be conflated:
    currently v0.8.7.
 2. **Workspace version:** the semantic version compiled into `viewr`, used in
    archive names, and recorded in `Cargo.toml` and `Cargo.lock`. It is currently
-   `0.8.8`, the Linux ARM64, witness SHA-256, scaled JPEG thumbnail/collage, parsing-hardening, and fuzzing candidate.
+   `0.8.8`, verified candidate and tag-ready.
    The previous workspace version was `0.8.7`, the published RAW previews, optical culling, straighten, clipboard paste, lossless JPEG strip, and burst culling update.
 3. **Candidate identity:** the full commit SHA plus one non-publishing
    `Release artifacts` workflow run. A candidate is not a public release, even
@@ -1696,6 +1696,35 @@ decode self-test (`0.48 ms`). Physical printer output, macOS and Linux
 desktop print/PDF receipts, sandbox print confinement, representative-hardware
 rows, screen readers, and original M1 remain open. Git tag annotations and
 artifact attestations do not provide Authenticode or Apple notarization.
+
+### v0.8.8 candidate
+
+[Main CI](https://github.com/blisspixel/viewr/actions/runs/51739153662),
+[fuzz](https://github.com/blisspixel/viewr/actions/runs/51739153581) and
+[CodeQL](https://github.com/blisspixel/viewr/actions/runs/51739153029)
+passed on `4cddf1a8b1e3288d83e1055ae5d9e2cc9ea5db09`.
+The non-publishing [candidate run 51739159438](https://github.com/blisspixel/viewr/actions/runs/51739159438)
+built five archives (including `aarch64-unknown-linux-gnu`) and a synthetic
+fixture set. Local verification checked all five sidecars, internal manifests,
+controls guides, release notes, the release set, and the complete 44-file
+fixture set (`fixture-sha256.txt`). Both Linux x86-64 and ARM64 binaries have
+a measured GLIBC floor of `2.39`. These digests identify the candidate archives
+and the fixture checksum manifest. The tag build includes final public docs.
+
+| Candidate | SHA-256 |
+| --- | --- |
+| aarch64-apple-darwin | `18f11275bd6709686dc61f54bcfc07fc28110d632cd66224e1f3f4d1ba391bcb` |
+| aarch64-unknown-linux-gnu | `b8ac347324af1464d71f6f072423a6ac3d7f2b8015240be420d273c80e2360b7` |
+| x86_64-apple-darwin | `39e8c1de3ad917079a3db355ca24d8cc36e0f4d58a81d27a8a43c0743d2a0b74` |
+| x86_64-pc-windows-msvc | `88ba3e38ebc7c765d2ea74a0fac84eeca3edf8268b906004d0f2d4577c16bdee` |
+| x86_64-unknown-linux-gnu | `e22b2ec816e2578b32b79b6b96bbad1388fb8c902cfae64d074826d54767f7fd` |
+| fixtures | `da30ff646d030092c4f1e31ce28933ee1a25925e330b51ffd4fb1d9ddb83e2a6` |
+
+The extracted Linux x86-64 candidate viewer reported `viewr 0.8.8` and passed
+`viewr doctor`, including `worker IPC: bounded in-memory probe passed` and the
+in-memory `64x48` PNG decode self-test (`0.08 ms`). Physical printer output,
+macOS and Linux desktop print/PDF receipts, sandbox print confinement checks,
+representative-hardware rows, screen readers, and original M1 remain open.
 
 ## Current limits
 

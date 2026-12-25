@@ -67,16 +67,16 @@ class DocumentationTests(unittest.TestCase):
 
     def test_public_release_state_is_consistent(self) -> None:
         requirements = {
-            ".github/ISSUE_TEMPLATE/bug_report.yml": ("0.8.7 or commit SHA",),
+            ".github/ISSUE_TEMPLATE/bug_report.yml": ("0.8.8 or commit SHA",),
             "README.md": (
-                "v0.8.7 is the preview described here",
+                "v0.8.8 is the preview described here",
                 "checksummed and",
                 "attested",
                 "not Authenticode-signed",
                 "notarized",
             ),
             "docs/INSTALL.md": (
-                "v0.8.7 is the preview described here",
+                "v0.8.8 is the preview described here",
                 "checksummed",
                 "manifest-verified",
                 "attested",
@@ -346,6 +346,7 @@ class DocumentationTests(unittest.TestCase):
                 "Representative-hardware",
             ),
             "CHANGELOG.md": (
+                "## 0.8.8 - 2026-12-25",
                 "## 0.8.7 - 2026-12-21",
                 "## 0.8.6 - 2026-12-21",
                 "## 0.8.5 - 2026-12-17",
@@ -412,8 +413,9 @@ class DocumentationTests(unittest.TestCase):
         )
         sandbox = (REPOSITORY_ROOT / "docs/SANDBOX_PLAN.md").read_text(encoding="utf-8")
         index = (REPOSITORY_ROOT / "docs/README.md").read_text(encoding="utf-8")
-        self.assertIn("v0.8.7 is the preview described here", readme)
-        self.assertIn("v0.8.7 is the current preview", readme)
+        self.assertIn("v0.8.8 is the preview described here", readme)
+        self.assertIn("v0.8.8 is the tag-ready preview", readme)
+        self.assertNotIn("/releases/download/v0.8.7/", readme)
         self.assertNotIn("/releases/download/v0.8.6/", readme)
         self.assertNotIn("/releases/download/v0.8.5/", readme)
         self.assertNotIn("/releases/download/v0.8.4/", readme)
@@ -468,11 +470,28 @@ class DocumentationTests(unittest.TestCase):
             "`0.8.7`, the published RAW previews, optical culling, straighten, clipboard paste, lossless JPEG strip, and burst culling update",
             publishing,
         )
+        self.assertIn("`0.8.8`, verified candidate and tag-ready", publishing)
+        self.assertIn("candidate run 51739159438", publishing)
         self.assertIn(
-            "`0.8.8`, the Linux ARM64, witness SHA-256, scaled JPEG thumbnail/collage, parsing-hardening, and fuzzing candidate",
+            "18f11275bd6709686dc61f54bcfc07fc28110d632cd66224e1f3f4d1ba391bcb",
             publishing,
         )
-        self.assertNotIn("`0.8.8`, verified candidate and tag-ready", publishing)
+        self.assertIn(
+            "b8ac347324af1464d71f6f072423a6ac3d7f2b8015240be420d273c80e2360b7",
+            publishing,
+        )
+        self.assertIn(
+            "39e8c1de3ad917079a3db355ca24d8cc36e0f4d58a81d27a8a43c0743d2a0b74",
+            publishing,
+        )
+        self.assertIn(
+            "88ba3e38ebc7c765d2ea74a0fac84eeca3edf8268b906004d0f2d4577c16bdee",
+            publishing,
+        )
+        self.assertIn(
+            "e22b2ec816e2578b32b79b6b96bbad1388fb8c902cfae64d074826d54767f7fd",
+            publishing,
+        )
         self.assertIn("Tag release run 50975954730", publishing)
         self.assertIn(
             "38dd0dc2cf4132d10577bf3a38ce19903e97d9d3eb5b75bdc6205b5092ff9280",
@@ -661,11 +680,12 @@ class DocumentationTests(unittest.TestCase):
         self.assertIn("or a published preview", index)
         install = (REPOSITORY_ROOT / "docs/INSTALL.md").read_text(encoding="utf-8")
         self.assertIn(
-            "The v0.8.7 tag is the published preview.",
+            "The v0.8.8 tag is prepared for publication.",
             install,
         )
         self.assertIn("still needs glibc 2.43", install)
-        self.assertEqual(install.count("/releases/download/v0.8.7/install."), 6)
+        self.assertEqual(install.count("/releases/download/v0.8.8/install."), 6)
+        self.assertNotIn("/releases/download/v0.8.7/", install)
         self.assertNotIn("/releases/download/v0.8.6/", install)
         self.assertNotIn("/releases/download/v0.8.5/", install)
         self.assertNotIn("/releases/download/v0.8.4/", install)

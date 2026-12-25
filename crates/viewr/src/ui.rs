@@ -410,6 +410,9 @@ pub(crate) struct UiFrameOwned {
     pub background_override: crate::theme::ImageBackground,
     /// Whether the decoded image has any alpha byte below 255.
     pub has_transparency: bool,
+    /// Whether the currently displayed photo is a reduced-IDCT neighbor preview
+    /// while full resolution loads in the background.
+    pub reduced_preview: bool,
     /// User-selected appearance preference.
     pub theme_preference: crate::theme::Preference,
     /// Resolved appearance after applying the system choice.
@@ -7044,6 +7047,14 @@ fn render_file_info(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, frame: &UiFr
                     .color(colors.muted),
             );
         }
+        if frame.reduced_preview {
+            ui.label(
+                RichText::new(frame.text(tr!(
+                    "Shown from a reduced preview; full resolution is loading."
+                )))
+                .color(colors.muted),
+            );
+        }
         if let Some(aspect) =
             crate::image_info::localized_aspect_ratio(frame.language, width, height)
         {
@@ -9527,6 +9538,7 @@ mod tests {
             advance_after_rating: false,
             background_override: crate::theme::ImageBackground::ThemeDefault,
             has_transparency: false,
+            reduced_preview: false,
             theme_preference: crate::theme::Preference::System,
             theme_mode: crate::theme::Mode::Dark,
             show_about: false,

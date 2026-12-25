@@ -3728,6 +3728,18 @@ const MESSAGES: &[Message] = &[
         german: "Eingebettete Vorschau, nicht das vollständige Kamera-RAW.",
     },
     Message {
+        english: "Shown from a reduced preview; full resolution is loading.",
+        spanish: "Mostrada desde una vista previa reducida; cargando resolución completa.",
+        french: "Affichée depuis un aperçu réduit ; chargement de la pleine résolution.",
+        german: "Aus einer reduzierten Vorschau angezeigt; volle Auflösung wird geladen.",
+    },
+    Message {
+        english: "Wait for full resolution to finish loading",
+        spanish: "Espere a que termine de cargarse la resolución completa",
+        french: "Attendez la fin du chargement en pleine résolution",
+        german: "Warten Sie, bis die volle Auflösung geladen ist",
+    },
+    Message {
         english: "{megapixels} MP · {aspect}",
         spanish: "{megapixels} MP · {aspect}",
         french: "{megapixels} MP · {aspect}",

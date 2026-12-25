@@ -577,7 +577,13 @@ pub fn compute_aspect_crop(
     offset_y: f32,
 ) -> Rect {
     let (src_w, src_h) = source_size;
-    if src_w == 0 || src_h == 0 || target_width_pt <= 0.0 || target_height_pt <= 0.0 {
+    if src_w == 0
+        || src_h == 0
+        || !target_width_pt.is_finite()
+        || !target_height_pt.is_finite()
+        || target_width_pt <= 0.0
+        || target_height_pt <= 0.0
+    {
         return Rect {
             x: 0,
             y: 0,
@@ -587,8 +593,16 @@ pub fn compute_aspect_crop(
     }
     let src_ratio = f64::from(src_w) / f64::from(src_h);
     let target_ratio = target_width_pt / target_height_pt;
-    let clamped_x = f64::from(offset_x.clamp(-1.0, 1.0));
-    let clamped_y = f64::from(offset_y.clamp(-1.0, 1.0));
+    let clamped_x = f64::from(if offset_x.is_finite() {
+        offset_x.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    });
+    let clamped_y = f64::from(if offset_y.is_finite() {
+        offset_y.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    });
 
     if (src_ratio - target_ratio).abs() <= 1e-6 {
         Rect {
@@ -944,67 +958,71 @@ pub fn plan_multi_photo_sheet(
     })
 }
 
+const TRIM_EDGE_EPSILON_PT: f64 = 1e-6;
+
+fn push_unique_coord(coords: &mut Vec<f64>, value: f64) {
+    if !coords
+        .iter()
+        .any(|existing| (existing - value).abs() <= TRIM_EDGE_EPSILON_PT)
+    {
+        coords.push(value);
+    }
+}
+
 fn build_trim_marks(tiles: &[PrintTilePlacement]) -> Vec<TrimMarkLinePt> {
-    let mut lines = Vec::with_capacity(tiles.len() * 8);
+    if tiles.is_empty() {
+        return Vec::new();
+    }
+    let mut left_pt = f64::INFINITY;
+    let mut top_pt = f64::INFINITY;
+    let mut right_pt = f64::NEG_INFINITY;
+    let mut bottom_pt = f64::NEG_INFINITY;
+    let mut xs = Vec::new();
+    let mut ys = Vec::new();
     for tile in tiles {
         let r = tile.dest_pt;
         let x0 = r.x_pt;
         let y0 = r.y_pt;
         let x1 = r.x_pt + r.width_pt;
         let y1 = r.y_pt + r.height_pt;
-        let o = TRIM_MARK_OFFSET_PT;
-        let l = TRIM_MARK_LENGTH_PT;
-        // Top-left corner
+        left_pt = left_pt.min(x0);
+        top_pt = top_pt.min(y0);
+        right_pt = right_pt.max(x1);
+        bottom_pt = bottom_pt.max(y1);
+        push_unique_coord(&mut xs, x0);
+        push_unique_coord(&mut xs, x1);
+        push_unique_coord(&mut ys, y0);
+        push_unique_coord(&mut ys, y1);
+    }
+    let o = TRIM_MARK_OFFSET_PT;
+    let l = TRIM_MARK_LENGTH_PT;
+    let mut lines = Vec::with_capacity((xs.len() + ys.len()) * 2);
+    for y in ys {
         lines.push(TrimMarkLinePt {
-            x0_pt: x0 - o - l,
-            y0_pt: y0,
-            x1_pt: x0 - o,
-            y1_pt: y0,
+            x0_pt: left_pt - o - l,
+            y0_pt: y,
+            x1_pt: left_pt - o,
+            y1_pt: y,
         });
         lines.push(TrimMarkLinePt {
-            x0_pt: x0,
-            y0_pt: y0 - o - l,
-            x1_pt: x0,
-            y1_pt: y0 - o,
+            x0_pt: right_pt + o,
+            y0_pt: y,
+            x1_pt: right_pt + o + l,
+            y1_pt: y,
         });
-        // Top-right corner
+    }
+    for x in xs {
         lines.push(TrimMarkLinePt {
-            x0_pt: x1 + o,
-            y0_pt: y0,
-            x1_pt: x1 + o + l,
-            y1_pt: y0,
-        });
-        lines.push(TrimMarkLinePt {
-            x0_pt: x1,
-            y0_pt: y0 - o - l,
-            x1_pt: x1,
-            y1_pt: y0 - o,
-        });
-        // Bottom-left corner
-        lines.push(TrimMarkLinePt {
-            x0_pt: x0 - o - l,
-            y0_pt: y1,
-            x1_pt: x0 - o,
-            y1_pt: y1,
+            x0_pt: x,
+            y0_pt: top_pt - o - l,
+            x1_pt: x,
+            y1_pt: top_pt - o,
         });
         lines.push(TrimMarkLinePt {
-            x0_pt: x0,
-            y0_pt: y1 + o,
-            x1_pt: x0,
-            y1_pt: y1 + o + l,
-        });
-        // Bottom-right corner
-        lines.push(TrimMarkLinePt {
-            x0_pt: x1 + o,
-            y0_pt: y1,
-            x1_pt: x1 + o + l,
-            y1_pt: y1,
-        });
-        lines.push(TrimMarkLinePt {
-            x0_pt: x1,
-            y0_pt: y1 + o,
-            x1_pt: x1,
-            y1_pt: y1 + o + l,
+            x0_pt: x,
+            y0_pt: bottom_pt + o,
+            x1_pt: x,
+            y1_pt: bottom_pt + o + l,
         });
     }
     lines
@@ -1587,7 +1605,9 @@ mod tests {
         );
         assert_eq!(plan.trim_mark_lines, [] as [TrimMarkLinePt; 0]);
 
-        // When printable height grows to 4.0 in, trim marks fit and emit 24 lines (3 * 8).
+        // When printable height grows to 4.0 in, trim marks fit along the outer
+        // perimeter (4 unique x + 4 unique y edges, 2 marks each = 16 lines)
+        // without crossing into any neighboring tile.
         let taller = PrintableRectPt {
             left_pt: 18.0,
             top_pt: 0.0,
@@ -1606,7 +1626,66 @@ mod tests {
         })
         .expect("trim marks fit on 4.0 in height");
         assert_eq!(with_marks.trim_marks_outcome, TrimMarksOutcome::Fit);
-        assert_eq!(with_marks.trim_mark_lines.len(), 24);
+        assert_eq!(with_marks.trim_mark_lines.len(), 16);
+    }
+
+    #[test]
+    fn multi_photo_trim_marks_stay_outside_all_tiles_at_default_and_zero_gap() {
+        let page = PaperStock::Photo4x6In.page_size(PageOrientation::Landscape);
+        let taller = PrintableRectPt {
+            left_pt: 0.0,
+            top_pt: 0.0,
+            width_pt: 6.0 * POINTS_PER_INCH,
+            height_pt: 4.0 * POINTS_PER_INCH,
+        };
+        let square_pt = 1.8 * POINTS_PER_INCH;
+        let slots = vec![
+            MultiPhotoSlotSpec {
+                source_size: (3000, 2000),
+                offset_x: 0.0,
+                offset_y: 0.0,
+            };
+            3
+        ];
+        let segment_hits_tile = |line: &TrimMarkLinePt, tile: &PrintTilePlacement| {
+            let min_x = line.x0_pt.min(line.x1_pt);
+            let max_x = line.x0_pt.max(line.x1_pt);
+            let min_y = line.y0_pt.min(line.y1_pt);
+            let max_y = line.y0_pt.max(line.y1_pt);
+            let tx0 = tile.dest_pt.x_pt;
+            let ty0 = tile.dest_pt.y_pt;
+            let tx1 = tx0 + tile.dest_pt.width_pt;
+            let ty1 = ty0 + tile.dest_pt.height_pt;
+            max_x > tx0 - GEOMETRY_TOLERANCE_PT
+                && min_x < tx1 + GEOMETRY_TOLERANCE_PT
+                && max_y > ty0 - GEOMETRY_TOLERANCE_PT
+                && min_y < ty1 + GEOMETRY_TOLERANCE_PT
+        };
+        // At 7.2 pt or 0.4 pt gap on 6x4, 3 squares fit as 3x1 (6 unique x + 2 unique y = 16 lines).
+        // At 0.0 pt gap on 6x4, 3 squares fit as 3x1 (4 unique x + 2 unique y = 12 lines).
+        for (gap_pt, expected_lines) in [(0.1 * POINTS_PER_INCH, 16), (0.4, 16), (0.0, 12)] {
+            let plan = plan_multi_photo_sheet(&MultiPhotoSheetConfig {
+                page_size_pt: page,
+                printable_rect_pt: taller,
+                orientation: PageOrientation::Landscape,
+                tile_width_pt: square_pt,
+                tile_height_pt: square_pt,
+                gap_pt,
+                trim_marks: true,
+                slots: slots.clone(),
+            })
+            .expect("trim marks fit on 4.0 in height");
+            assert_eq!(plan.trim_marks_outcome, TrimMarksOutcome::Fit);
+            assert_eq!(plan.trim_mark_lines.len(), expected_lines);
+            for line in &plan.trim_mark_lines {
+                for tile in &plan.tiles {
+                    assert!(
+                        !segment_hits_tile(line, tile),
+                        "gap={gap_pt}: trim mark {line:?} intersected tile {tile:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -1908,5 +1987,28 @@ mod tests {
         .expect("low ppi");
         assert_eq!(low_plan.resolution_quality(), PrintResolutionQuality::Low);
         assert!(low_plan.min_effective_ppi < 150.0);
+    }
+
+    #[test]
+    fn compute_aspect_crop_handles_non_finite_dimensions_and_offsets() {
+        let full = Rect {
+            x: 0,
+            y: 0,
+            width: 300,
+            height: 200,
+        };
+        assert_eq!(
+            compute_aspect_crop((300, 200), f64::NAN, 100.0, 0.0, 0.0),
+            full
+        );
+        assert_eq!(
+            compute_aspect_crop((300, 200), 100.0, f64::INFINITY, 0.0, 0.0),
+            full
+        );
+        let centered = compute_aspect_crop((300, 200), 100.0, 100.0, 0.0, 0.0);
+        assert_eq!(
+            compute_aspect_crop((300, 200), 100.0, 100.0, f32::NAN, f32::INFINITY),
+            centered
+        );
     }
 }

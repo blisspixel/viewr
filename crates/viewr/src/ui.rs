@@ -767,6 +767,7 @@ impl UiFrameOwned {
                 .is_some_and(|(_, candidate_count)| candidate_count >= 2),
             has_undo_edit: self.has_undo_edit,
             has_redo_edit: self.has_redo_edit,
+            has_unsaved_pixel_edits: self.has_unsaved_pixel_edits,
             has_undo_trash: self.has_undo_trash,
             restore_recovery_unsettled: self.restore_recovery_unsettled,
             save_recovery_unsettled: self.save_recovery_unsettled,

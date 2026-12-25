@@ -121,6 +121,7 @@ pub struct PatchHistory {
     undo_bytes: usize,
     redo_bytes: usize,
     byte_limit: usize,
+    evicted_undo: bool,
 }
 
 impl PatchHistory {
@@ -133,6 +134,7 @@ impl PatchHistory {
             undo_bytes: 0,
             redo_bytes: 0,
             byte_limit,
+            evicted_undo: false,
         }
     }
 
@@ -142,24 +144,34 @@ impl PatchHistory {
         self.redo.clear();
         self.undo_bytes = 0;
         self.redo_bytes = 0;
+        self.evicted_undo = false;
     }
 
     /// Record the inverse patch returned by [`apply_patch`].
     pub fn record(&mut self, inverse: ImagePatch) {
         self.redo.clear();
         self.redo_bytes = 0;
-        push_bounded(
+        if push_bounded(
             &mut self.undo,
             &mut self.undo_bytes,
             inverse,
             self.byte_limit,
-        );
+        ) {
+            self.evicted_undo = true;
+        }
     }
 
     /// Whether an edit can currently be undone.
     #[must_use]
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
+    }
+
+    /// Whether any heal edit remains applied to the image, including edits
+    /// whose inverse patch was evicted or exceeded the undo byte limit.
+    #[must_use]
+    pub fn has_applied_edits(&self) -> bool {
+        self.can_undo() || self.evicted_undo
     }
 
     /// Whether an undone edit can currently be reapplied.
@@ -234,12 +246,14 @@ impl PatchHistory {
         self.redo_bytes = self.redo_bytes.saturating_sub(patch.rgba.len());
         match apply_patch(image, &patch) {
             Ok(inverse) => {
-                push_bounded(
+                if push_bounded(
                     &mut self.undo,
                     &mut self.undo_bytes,
                     inverse,
                     self.byte_limit,
-                );
+                ) {
+                    self.evicted_undo = true;
+                }
                 Ok(Some(patch))
             }
             Err(error) => {
@@ -309,13 +323,13 @@ impl PatchHistory {
                         inverse,
                         self.byte_limit,
                     );
-                } else {
-                    push_bounded(
-                        &mut self.undo,
-                        &mut self.undo_bytes,
-                        inverse,
-                        self.byte_limit,
-                    );
+                } else if push_bounded(
+                    &mut self.undo,
+                    &mut self.undo_bytes,
+                    inverse,
+                    self.byte_limit,
+                ) {
+                    self.evicted_undo = true;
                 }
                 Ok(true)
             }
@@ -339,21 +353,24 @@ fn push_bounded(
     used_bytes: &mut usize,
     patch: ImagePatch,
     byte_limit: usize,
-) {
+) -> bool {
+    let mut evicted = false;
     let patch_bytes = patch.rgba.len();
     if patch_bytes > byte_limit {
         history.clear();
         *used_bytes = 0;
-        return;
+        return true;
     }
     while used_bytes.saturating_add(patch_bytes) > byte_limit {
         let Some(discarded) = history.pop_front() else {
             break;
         };
         *used_bytes = used_bytes.saturating_sub(discarded.rgba.len());
+        evicted = true;
     }
     history.push_back(patch);
     *used_bytes = used_bytes.saturating_add(patch_bytes);
+    evicted
 }
 
 /// A fully prepared, path-free spot-heal operation.
@@ -747,39 +764,121 @@ fn rgba_len(width: u32, height: u32) -> Option<usize> {
     usize::try_from(pixels.checked_mul(CHANNELS as u64)?).ok()
 }
 
+fn clip_segment_to_rect(
+    a: StrokePoint,
+    b: StrokePoint,
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
+) -> Option<(StrokePoint, StrokePoint)> {
+    if !a.x.is_finite() || !a.y.is_finite() || !b.x.is_finite() || !b.y.is_finite() {
+        return None;
+    }
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let mut t0 = 0.0_f32;
+    let mut t1 = 1.0_f32;
+    for (p, q) in [
+        (-dx, a.x - min_x),
+        (dx, max_x - a.x),
+        (-dy, a.y - min_y),
+        (dy, max_y - a.y),
+    ] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                if r > t1 {
+                    return None;
+                }
+                t0 = t0.max(r);
+            } else {
+                if r < t0 {
+                    return None;
+                }
+                t1 = t1.min(r);
+            }
+        }
+    }
+    Some((
+        StrokePoint {
+            x: a.x + dx * t0,
+            y: a.y + dy * t0,
+        },
+        StrokePoint {
+            x: a.x + dx * t1,
+            y: a.y + dy * t1,
+        },
+    ))
+}
+
 fn stroke_bounds(
     points: &[StrokePoint],
     radius: u32,
     width: u32,
     height: u32,
 ) -> Option<LocalRect> {
+    if points.is_empty() || width == 0 || height == 0 {
+        return None;
+    }
     let radius = radius as f32;
+    let bound_min_x = -radius;
+    let bound_min_y = -radius;
+    let bound_max_x = width as f32 + radius;
+    let bound_max_y = height as f32 + radius;
     let mut min_x = width;
     let mut min_y = height;
     let mut max_x = 0_u32;
     let mut max_y = 0_u32;
     let mut found = false;
-    for point in points {
-        if point.x + radius < 0.0
-            || point.y + radius < 0.0
-            || point.x - radius >= width as f32
-            || point.y - radius >= height as f32
-        {
-            continue;
+    let mut include_bounds = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
+            return;
         }
-        found = true;
-        let left = nonnegative_floor_u32((point.x - radius).max(0.0));
-        let top = nonnegative_floor_u32((point.y - radius).max(0.0));
-        let right = nonnegative_ceil_u32((point.x + radius).max(0.0))
+        let left = nonnegative_floor_u32((x0.min(x1) - radius).max(0.0)).min(width);
+        let top = nonnegative_floor_u32((y0.min(y1) - radius).max(0.0)).min(height);
+        let right = nonnegative_ceil_u32((x0.max(x1) + radius).max(0.0))
             .saturating_add(1)
             .min(width);
-        let bottom = nonnegative_ceil_u32((point.y + radius).max(0.0))
+        let bottom = nonnegative_ceil_u32((y0.max(y1) + radius).max(0.0))
             .saturating_add(1)
             .min(height);
-        min_x = min_x.min(left);
-        min_y = min_y.min(top);
-        max_x = max_x.max(right);
-        max_y = max_y.max(bottom);
+        if left < right && top < bottom {
+            found = true;
+            min_x = min_x.min(left);
+            min_y = min_y.min(top);
+            max_x = max_x.max(right);
+            max_y = max_y.max(bottom);
+        }
+    };
+    if points.len() == 1 {
+        let point = points[0];
+        if point.x.is_finite()
+            && point.y.is_finite()
+            && point.x + radius >= 0.0
+            && point.y + radius >= 0.0
+            && point.x - radius < width as f32
+            && point.y - radius < height as f32
+        {
+            include_bounds(point.x, point.y, point.x, point.y);
+        }
+    } else {
+        for segment in points.windows(2) {
+            if let Some((start, end)) = clip_segment_to_rect(
+                segment[0],
+                segment[1],
+                bound_min_x,
+                bound_min_y,
+                bound_max_x,
+                bound_max_y,
+            ) {
+                include_bounds(start.x, start.y, end.x, end.y);
+            }
+        }
     }
     if found {
         Some(LocalRect {
@@ -2387,6 +2486,75 @@ mod tests {
             rgba: vec![3; 8],
         });
         assert!(!history.can_undo());
+        assert!(history.has_applied_edits());
+        history.clear();
+        assert!(!history.has_applied_edits());
+    }
+
+    #[test]
+    fn patch_history_tracks_evicted_undo_across_remaining_undos() {
+        let mut history = PatchHistory::new(8);
+        let patch = |value: u8| ImagePatch {
+            bounds: Rect {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+            },
+            rgba: vec![value; 4],
+        };
+        let mut image = DecodedImage {
+            rgba: vec![9; 4],
+            width: 1,
+            height: 1,
+            color_profile: crate::decode::ColorProfileStatus::AssumedSrgb,
+            working_color: WorkingColorEncoding::SRGB_RGBA8,
+            decode_proof: None,
+        };
+        history.record(patch(1));
+        history.record(patch(2));
+        // Third patch evicts the oldest undo entry.
+        history.record(patch(3));
+        assert!(history.has_applied_edits());
+        assert!(history.undo(&mut image).unwrap());
+        assert!(history.undo(&mut image).unwrap());
+        assert!(!history.can_undo());
+        assert!(history.has_applied_edits());
+        history.clear();
+        assert!(!history.has_applied_edits());
+    }
+
+    #[test]
+    fn stroke_bounds_clips_segments_crossing_image_edges() {
+        let half_out = super::stroke_bounds(
+            &[
+                StrokePoint { x: -20.0, y: 100.0 },
+                StrokePoint { x: 100.0, y: 100.0 },
+            ],
+            5,
+            200,
+            200,
+        )
+        .expect("segment entering left edge must produce bounds");
+        assert_eq!(half_out.x, 0);
+        assert!(half_out.width >= 105);
+        assert_eq!(half_out.y, 95);
+        assert_eq!(half_out.height, 11);
+
+        let span = super::stroke_bounds(
+            &[
+                StrokePoint { x: -15.0, y: 100.0 },
+                StrokePoint { x: 215.0, y: 100.0 },
+            ],
+            5,
+            200,
+            200,
+        )
+        .expect("segment spanning image with both endpoints outside must produce bounds");
+        assert_eq!(span.x, 0);
+        assert_eq!(span.width, 200);
+        assert_eq!(span.y, 95);
+        assert_eq!(span.height, 11);
     }
 
     #[test]

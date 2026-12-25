@@ -757,6 +757,11 @@ pub(crate) fn resize_image_while(
             "resize does not support this working color encoding".into(),
         ));
     }
+    if src.width == 0 || src.height == 0 {
+        return Err(Error::Encode(
+            "source image dimensions must be positive".to_owned(),
+        ));
+    }
     let source_len = rgba_len(src.width, src.height)?;
     if src.rgba.len() != source_len {
         return Err(Error::Encode(
@@ -3290,5 +3295,25 @@ mod tests {
             super::decode_clipboard_rgba(2, 1, vec![10, 20, 30, 255, 40, 50, 60, 255]).unwrap();
         assert_eq!((decoded.width, decoded.height), (2, 1));
         assert_eq!(decoded.rgba, vec![10, 20, 30, 255, 40, 50, 60, 255]);
+    }
+
+    #[test]
+    fn resize_image_rejects_zero_dimension_sources_without_panicking() {
+        for (width, height) in [(0, 10), (10, 0)] {
+            let src = DecodedImage {
+                rgba: Vec::new(),
+                width,
+                height,
+                color_profile: crate::decode::ColorProfileStatus::AssumedSrgb,
+                working_color: WorkingColorEncoding::SRGB_RGBA8,
+                decode_proof: None,
+            };
+            for filter in [super::ResizeFilter::Lanczos3, super::ResizeFilter::Nearest] {
+                let Err(err) = super::resize_image(&src, 4, 4, filter) else {
+                    panic!("zero-dimension source must fail");
+                };
+                assert!(matches!(err, super::Error::Encode(_)));
+            }
+        }
     }
 }

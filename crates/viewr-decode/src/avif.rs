@@ -162,6 +162,8 @@ impl RgbPixels {
         unsafe { ffi::avifRGBImageSetDefaults(&raw mut pixels.raw, image) };
         pixels.raw.depth = 8;
         pixels.raw.format = ffi::AVIF_RGB_FORMAT_RGBA;
+        // Request straight RGBA8 so premultiplied AVIF inputs are unpremultiplied.
+        pixels.raw.alphaPremultiplied = 0;
         pixels.raw.maxThreads = MAX_DECODER_THREADS;
         check_result(
             // SAFETY: `pixels.raw` is initialized from `image`, uniquely

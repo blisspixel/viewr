@@ -199,7 +199,10 @@ impl DecodedAnimation {
         decoder
             .set_limits(animation_limits())
             .map_err(|error| animation_decode_error(&error))?;
-        validate_animation_canvas(decoder.dimensions())?;
+        if !decoder.has_animation() {
+            return Ok(None);
+        }
+        validate_animated_canvas(decoder.dimensions())?;
         let color_normalizer = ColorNormalizer::from_decoder(&mut decoder);
         let orientation = decoder
             .orientation()
@@ -218,13 +221,13 @@ impl DecodedAnimation {
             .map_err(|error| Error::Decode(error.to_string()))?;
         let mut decoder = image::codecs::png::PngDecoder::with_limits(reader, animation_limits())
             .map_err(|error| animation_decode_error(&error))?;
-        validate_animation_canvas(decoder.dimensions())?;
         if !decoder
             .is_apng()
             .map_err(|error| animation_decode_error(&error))?
         {
             return Ok(None);
         }
+        validate_animated_canvas(decoder.dimensions())?;
         let color_normalizer = ColorNormalizer::from_decoder(&mut decoder);
         let orientation = decoder
             .orientation()
@@ -256,6 +259,23 @@ fn validate_animation_canvas((width, height): (u32, u32)) -> Result<(), Error> {
     Ok(())
 }
 
+fn validate_animated_canvas((width, height): (u32, u32)) -> Result<(), Error> {
+    let bytes = viewr_protocol::checked_rgba_len(width, height)
+        .map_err(|error| Error::Decode(error.to_string()))?;
+    // Called only once a stream is known to be animated (at least two frames),
+    // rejecting canvases whose two-frame footprint already exceeds the limit.
+    if bytes
+        .checked_mul(2)
+        .is_none_or(|two| two > MAX_ANIMATION_BYTES)
+    {
+        return Err(Error::Decode(format!(
+            "animation canvas exceeds the {} MiB playback limit",
+            MAX_ANIMATION_BYTES / (1024 * 1024)
+        )));
+    }
+    Ok(())
+}
+
 fn animation_decode_error(error: &image::ImageError) -> Error {
     Error::Decode(format!("animation decode failed: {error}"))
 }
@@ -264,6 +284,22 @@ fn collect_frames<'a>(
     decoder: impl AnimationDecoder<'a>,
     orientation: image::metadata::Orientation,
     color_normalizer: &ColorNormalizer,
+    is_current: &impl Fn() -> bool,
+) -> Result<Option<DecodedAnimation>, Error> {
+    collect_frames_with_limit(
+        decoder,
+        orientation,
+        color_normalizer,
+        MAX_ANIMATION_BYTES,
+        is_current,
+    )
+}
+
+fn collect_frames_with_limit<'a>(
+    decoder: impl AnimationDecoder<'a>,
+    orientation: image::metadata::Orientation,
+    color_normalizer: &ColorNormalizer,
+    max_bytes: usize,
     is_current: &impl Fn() -> bool,
 ) -> Result<Option<DecodedAnimation>, Error> {
     let repeat = match decoder.loop_count() {
@@ -289,6 +325,20 @@ fn collect_frames<'a>(
         }
         let frame = frame_result.map_err(|error| animation_decode_error(&error))?;
         let delay = normalized_frame_delay(frame.delay());
+        // Check byte budget using raw frame dimensions (invariant under 90-degree
+        // orientation transforms) before applying orientation or color conversion.
+        let (raw_width, raw_height) = frame.buffer().dimensions();
+        let raw_bytes = viewr_protocol::checked_rgba_len(raw_width, raw_height)
+            .map_err(|error| Error::Decode(error.to_string()))?;
+        let next_bytes = decoded_bytes
+            .checked_add(raw_bytes)
+            .ok_or_else(|| Error::Decode("animation byte count overflowed".into()))?;
+        if next_bytes > max_bytes {
+            return Err(Error::Decode(format!(
+                "animation exceeds the {} MiB playback limit",
+                max_bytes / (1024 * 1024)
+            )));
+        }
         let mut image = image::DynamicImage::ImageRgba8(frame.into_buffer());
         image.apply_orientation(orientation);
         let buffer = image.into_rgba8();
@@ -304,10 +354,10 @@ fn collect_frames<'a>(
         decoded_bytes = decoded_bytes
             .checked_add(expected_bytes)
             .ok_or_else(|| Error::Decode("animation byte count overflowed".into()))?;
-        if decoded_bytes > MAX_ANIMATION_BYTES {
+        if decoded_bytes > max_bytes {
             return Err(Error::Decode(format!(
                 "animation exceeds the {} MiB playback limit",
-                MAX_ANIMATION_BYTES / (1024 * 1024)
+                max_bytes / (1024 * 1024)
             )));
         }
         let rgba = buffer.into_raw();
@@ -843,8 +893,15 @@ mod tests {
 
     #[test]
     fn animation_canvas_is_bounded_before_frame_allocation() {
+        // Single-frame GIFs cannot be distinguished pre-decode, so the GIF canvas
+        // check allows up to one full 256 MiB frame.
         assert!(validate_animation_canvas((8_192, 8_192)).is_ok());
         let error = validate_animation_canvas((9_000, 8_000)).unwrap_err();
+        assert!(error.to_string().contains("playback limit"));
+
+        // Confirmed animations enforce a two-frame floor before allocating.
+        assert!(validate_animated_canvas((4_096, 4_096)).is_ok());
+        let error = validate_animated_canvas((8_192, 8_192)).unwrap_err();
         assert!(error.to_string().contains("playback limit"));
     }
 
@@ -923,5 +980,59 @@ mod tests {
         let playback = playback(AnimationRepeat::Infinite, now);
         assert!(playback.all_frames_fit(|frame| frame.width <= 16 && frame.height <= 16));
         assert!(!playback.all_frames_fit(|frame| frame.width == 0));
+    }
+
+    #[test]
+    fn collect_frames_accepts_exact_budget_and_canvas_enforces_two_frame_floor() {
+        struct FixedDecoder {
+            total: usize,
+        }
+
+        impl<'a> image::AnimationDecoder<'a> for FixedDecoder {
+            fn into_frames(self) -> image::Frames<'a> {
+                let mut produced = 0;
+                let total = self.total;
+                image::Frames::new(Box::new(std::iter::from_fn(move || {
+                    if produced == total {
+                        return None;
+                    }
+                    produced += 1;
+                    Some(Ok(image::Frame::new(image::RgbaImage::new(2, 2))))
+                })))
+            }
+
+            fn loop_count(&self) -> image::metadata::LoopCount {
+                image::metadata::LoopCount::Infinite
+            }
+        }
+
+        // Exact budget (2 frames * 16 bytes = 32 bytes) must succeed cleanly.
+        let exact = super::collect_frames_with_limit(
+            FixedDecoder { total: 2 },
+            image::metadata::Orientation::NoTransforms,
+            &ColorNormalizer::assumed_srgb(),
+            32,
+            &|| true,
+        )
+        .unwrap_or_else(|err| panic!("exact budget must succeed: {err}"))
+        .expect("two frames form an animation");
+        assert_eq!(exact.frames.len(), 2);
+
+        // One extra frame exceeds the 32-byte limit and fails closed.
+        let Err(err) = super::collect_frames_with_limit(
+            FixedDecoder { total: 3 },
+            image::metadata::Orientation::NoTransforms,
+            &ColorNormalizer::assumed_srgb(),
+            32,
+            &|| true,
+        ) else {
+            panic!("third frame must exceed budget");
+        };
+        assert!(err.to_string().contains("playback limit"), "{err}");
+
+        // 4096x4096 -> 64 MiB/frame (128 MiB for two frames) fits within 256 MiB.
+        assert!(super::validate_animated_canvas((4096, 4096)).is_ok());
+        // 6000x6000 -> 144 MiB/frame (288 MiB for two frames) exceeds 256 MiB.
+        assert!(super::validate_animated_canvas((6000, 6000)).is_err());
     }
 }

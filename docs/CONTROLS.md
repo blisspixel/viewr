@@ -30,6 +30,7 @@ folder order, collage, Two-Up Compare, editing, Trash, and Undo is in
 | Tools, folder previews, image information | `T`, `G`, `I` |
 | Rate or clear rating | `1` through `5`, `0` |
 | Show unrated photos | View > Rating Filter > Unrated |
+| Show RAW+JPEG pairs once | View > Show RAW+JPEG pairs once (session only; collapses exact same-folder pairs to the JPEG, ratings write to JPEG only, Trash reveals the RAW twin) |
 | Crop or Spot Heal | `C`, `J` (`Ctrl/Cmd+Z` / `Ctrl/Cmd+Shift+Z` undo/redo Spot Heal; `/` refreshes source) |
 | Composition guide overlay | `K` cycles guides (Off, Rule of Thirds, Golden Ratio, Golden Spiral, Golden Triangles, Diagonals, Center Crosshair); `Shift+K` flips orientation |
 | Resize image | `Ctrl/Cmd+Shift+R`, or Edit > Resize |

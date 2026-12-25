@@ -129,6 +129,8 @@ disappears. This spec is the converged result of two rounds of design critique
   loads its full-resolution source. The current full decode and collage
   display images share a 640 MiB transient cache budget. If admission still
   fails, the status says how many fit safely.
+
+![viewr displaying a 4-photo Full-Image Collage of synthetic landscapes](screenshots/viewr-collage-example.png)
 - Two-up compare (`Shift+C` or View > Two-Up Compare): a transient side-by-side
   focus check for near-duplicate photos, enterable from single-photo view or
   collage when at least two matching photos exist. Both panes share linked zoom
@@ -148,6 +150,8 @@ disappears. This spec is the converged result of two rounds of design critique
   photos, compare exits cleanly to the surviving photo (or back to collage when
   entered from collage). Edit tools (Crop, Spot Heal, rotate, and flip) are
   refused with a status notice while compare is active.
+
+![viewr displaying Two-Up Compare side by side at linked pixel-aligned zoom](screenshots/viewr-compare-example.png)
 - Image Information: an optional 304px panel contains file facts, an RGB and
   Rec. 709 luminance histogram with clipped shadow/highlight percentages, and
   the explicit export-privacy checkbox. Its Source Privacy section reports
@@ -583,6 +587,8 @@ and unsupported containers, remain visibly read-only.
   canceled, so the exported pixels cannot silently omit an unapplied selection.
   Esc cancels crop before it can affect fullscreen state.
 
+![viewr displaying Crop mode with Rule of Thirds composition guides and Horizon Straighten controls](screenshots/viewr-crop-example.png)
+
 ### Source animation
 
 - GIF, WebP, and APNG timing is content, not decorative interface motion. Frames
@@ -720,6 +726,14 @@ generative fill, and an unbounded Poisson solve are outside this focused tool.
   one GDI DIB tile at a time via `StretchDIBits`. Non-Windows hosts show an
   explicit PDF-export-ready notice with zero spooler calls until macOS and
   Linux print backends are implemented and verified.
+- Session-only soft-proofing in Print preview simulates local bounded RGB, CMYK,
+  or Grayscale `.icc`/`.icm` printer profiles (`<= 10 MiB`, regular-file open)
+  or the built-in Grayscale (Gamma 2.2) target with Relative Colorimetric or
+  Perceptual intent and an out-of-gamut highlight overlay. Soft-proofing affects
+  only the Print preview textures; printed and PDF output remain sRGB and zero
+  profile paths or settings are persisted.
+
+![viewr displaying Print preview with physical paper dimensions, margins, and session-only soft-proofing controls](screenshots/viewr-print-example.png)
 
 ### Default image viewer
 

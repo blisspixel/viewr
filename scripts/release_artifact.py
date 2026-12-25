@@ -43,7 +43,11 @@ MAX_README_BYTES = 512 * 1024
 MAX_DOCUMENTATION_ASSET_BYTES = 5 * 1024 * 1024
 BINARY_DOCUMENTATION_PATHS = frozenset(
     {
+        "docs/screenshots/viewr-collage-example.png",
+        "docs/screenshots/viewr-compare-example.png",
+        "docs/screenshots/viewr-crop-example.png",
         "docs/screenshots/viewr-dark-example.png",
+        "docs/screenshots/viewr-print-example.png",
         "docs/screenshots/viewr-tools-example.png",
     }
 )

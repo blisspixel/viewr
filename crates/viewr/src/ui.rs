@@ -9670,6 +9670,10 @@ mod tests {
         ]
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "struct literal fixture initializing every UiFrameOwned field"
+    )]
     fn accessibility_test_frame() -> UiFrameOwned {
         UiFrameOwned {
             dock: accessibility_test_dock(),

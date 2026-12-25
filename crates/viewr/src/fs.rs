@@ -474,7 +474,7 @@ pub(crate) struct ImageSource {
     identity: Option<FileIdentity>,
     version: Option<FileVersion>,
     content_digest: Option<[u8; SHA256_BYTES]>,
-    ranged_witness: Option<RangedContentWitness>,
+    ranged_witness: Option<Box<RangedContentWitness>>,
     accepted_path: Option<PathBuf>,
     markable: bool,
 }
@@ -789,7 +789,7 @@ impl ImageSource {
         digest: [u8; SHA256_BYTES],
     ) {
         self.content_digest = None;
-        self.ranged_witness = Some(RangedContentWitness { ranges, digest });
+        self.ranged_witness = Some(Box::new(RangedContentWitness { ranges, digest }));
     }
 
     /// Duplicate the underlying file handle for scoped single-owner ranged preview reads.

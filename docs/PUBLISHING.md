@@ -172,8 +172,8 @@ Four version states must not be conflated:
    currently v0.8.8.
 2. **Workspace version:** the semantic version compiled into `viewr`, used in
    archive names, and recorded in `Cargo.toml` and `Cargo.lock`. It is currently
-   `0.8.8`, the published Linux ARM64, witness SHA-256, scaled JPEG thumbnail/collage, parsing-hardening, and fuzzing update.
-   The previous workspace version was `0.8.7`, the published RAW previews, optical culling, straighten, clipboard paste, lossless JPEG strip, and burst culling update.
+   `0.8.9`, the RAW+JPEG pair culling, ranged RAW preview IPC, DCF Adobe RGB, prefetch/polling, Print soft-proofing, and hardening candidate.
+   The previous workspace version was `0.8.8`, the published Linux ARM64, witness SHA-256, scaled JPEG thumbnail/collage, parsing-hardening, and fuzzing update.
 3. **Candidate identity:** the full commit SHA plus one non-publishing
    `Release artifacts` workflow run. A candidate is not a public release, even
    when its workspace version matches the public version. Never identify it by
@@ -392,6 +392,16 @@ hardening and two new fuzz targets (#432), and CI and dependency maintenance
 changes and open verification receipts. Public links advance to the immutable
 v0.8.8 targets in the tag-ready change.
 
+The v0.8.9 update adds RAW+JPEG pair culling (#438), ranged embedded RAW
+preview IPC, DCF 2.0 Adobe RGB color normalization, off-UI opacity and
+version-first folder polling, display-size JPEG neighbor prefetch, Print
+preview ICC soft-proofing and wide-gamut color foundations, and refreshed
+screenshots and documentation (#442), decoder/heal/edit/print/animation
+hardening (#443), and the Rust 1.101.0 toolchain update (#434).
+[Release notes](releases/v0.8.9.md) describe the changes and open verification
+receipts. Public links advance to the immutable v0.8.9 targets in the tag-ready
+change.
+
 ## Pre-1.0 release procedure
 
 This is the procedure used for `v0.1.0` and repeated for each later tag. The
@@ -409,7 +419,7 @@ production environment.
    validator when the required platform records are available:
 
    ```text
-   python -B scripts/product_quality_evidence.py gate docs/release-evidence/product-quality/v0.8.8
+   python -B scripts/product_quality_evidence.py gate docs/release-evidence/product-quality/v0.8.9
    ```
 
 2. On a feature branch, make the single version transition described in

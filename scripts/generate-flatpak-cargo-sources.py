@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
+# ruff: noqa: N999
 """Generate checksum-pinned Flatpak Cargo sources from Cargo.lock."""
 
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import tomllib
-
+from pathlib import Path
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
 LOCKFILE = REPOSITORY_ROOT / "Cargo.lock"

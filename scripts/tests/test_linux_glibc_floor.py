@@ -13,12 +13,10 @@ from scripts.linux_glibc_floor import (
 
 class LinuxGlibcFloorTests(unittest.TestCase):
     def test_highest_symbol_version_wins(self) -> None:
-        text = "\n".join(
-            [
-                "0000000000000000 DF *UND* 0000000000000000 GLIBC_2.34  atan2",
-                "0000000000000000 DF *UND* 0000000000000000 GLIBC_2.39  posix_spawn",
-                "0000000000000000 DF *UND* 0000000000000000 GLIBC_2.17  clock_gettime",
-            ]
+        text = (
+            "0000000000000000 DF *UND* 0000000000000000 GLIBC_2.34  atan2\n"
+            "0000000000000000 DF *UND* 0000000000000000 GLIBC_2.39  posix_spawn\n"
+            "0000000000000000 DF *UND* 0000000000000000 GLIBC_2.17  clock_gettime"
         )
 
         self.assertEqual(highest_glibc_version(text), (2, 39))

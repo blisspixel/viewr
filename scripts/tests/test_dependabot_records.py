@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-from tempfile import TemporaryDirectory
 import json
 import re
 import subprocess
 import sys
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from scripts.refresh_dependency_records import normalize_inventory
 from scripts.report_dependabot_required_checks import (
@@ -21,7 +21,6 @@ from scripts.select_dependabot_records_pull import (
     select_pull,
     write_github_output,
 )
-
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = REPOSITORY_ROOT / ".github" / "workflows" / "dependabot-records.yml"
@@ -522,9 +521,8 @@ class DependabotRecordTests(unittest.TestCase):
             {**happy, "pulls": [_pull(number=True)]},
         ]
         for case in rejected:
-            with self.subTest(case=case):
-                with self.assertRaises(SystemExit):
-                    select_pull(**case)
+            with self.subTest(case=case), self.assertRaises(SystemExit):
+                select_pull(**case)
 
     def test_selector_cli_writes_the_selected_pull_request(self) -> None:
         with TemporaryDirectory() as tmp:

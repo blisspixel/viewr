@@ -5,19 +5,18 @@ import hashlib
 import io
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import struct
 import subprocess
 import tempfile
 import unittest
-from unittest import mock
 import zipfile
 import zlib
+from pathlib import Path
+from unittest import mock
 
 from scripts import release_artifact
-
 
 SOURCE_DATE_EPOCH = 1_788_000_000
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -1254,9 +1253,11 @@ class ReleaseArtifactTests(unittest.TestCase):
                 123,
             )
 
-        with mock.patch.dict(os.environ, {"SOURCE_DATE_EPOCH": "invalid"}, clear=True):
-            with self.assertRaisesRegex(release_artifact.ReleaseError, "base-10"):
-                release_artifact._resolve_source_date_epoch(self.repository, None)
+        with (
+            mock.patch.dict(os.environ, {"SOURCE_DATE_EPOCH": "invalid"}, clear=True),
+            self.assertRaisesRegex(release_artifact.ReleaseError, "base-10"),
+        ):
+            release_artifact._resolve_source_date_epoch(self.repository, None)
 
         completed = mock.Mock(stdout="789\n")
         with (
@@ -1303,9 +1304,11 @@ class ReleaseArtifactTests(unittest.TestCase):
             "1" * 80,
             "1" * 80 + ".2",
         ):
-            with self.subTest(value=value):
-                with self.assertRaisesRegex(release_artifact.ReleaseError, "2.39"):
-                    release_artifact.parse_linux_glibc_floor(value)
+            with (
+                self.subTest(value=value),
+                self.assertRaisesRegex(release_artifact.ReleaseError, "2.39"),
+            ):
+                release_artifact.parse_linux_glibc_floor(value)
 
     def test_windows_manifest_ignores_a_linux_glibc_floor(self) -> None:
         with mock.patch.dict(os.environ, {"VIEWR_LINUX_GLIBC_FLOOR": "2.39"}):

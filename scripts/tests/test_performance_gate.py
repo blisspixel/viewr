@@ -2,19 +2,22 @@
 
 from __future__ import annotations
 
-from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 import os
-from pathlib import Path
 import stat
 import subprocess
 import tempfile
 import unittest
-from unittest import mock
 import zlib
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
 
 from scripts.performance_gate import (
+    Budgets,
+    PerformanceGateError,
+    ProbeReport,
     _command,
     _copy_executables,
     _evidence_report,
@@ -29,9 +32,6 @@ from scripts.performance_gate import (
     _trusted_executable,
     _trusted_path_tool,
     _windows_scale_percent,
-    Budgets,
-    PerformanceGateError,
-    ProbeReport,
     create_linked_corpus,
     deterministic_png,
     evaluate,
@@ -184,30 +184,34 @@ class PerformanceGateTests(unittest.TestCase):
                 ],
             )
         locate.assert_called_once_with("xvfb-run", "the Linux GUI probe")
-        with mock.patch(
-            "scripts.performance_gate._trusted_path_tool",
-            side_effect=PerformanceGateError("xvfb-run is required"),
+        with (
+            mock.patch(
+                "scripts.performance_gate._trusted_path_tool",
+                side_effect=PerformanceGateError("xvfb-run is required"),
+            ),
+            self.assertRaisesRegex(PerformanceGateError, "xvfb-run is required"),
         ):
-            with self.assertRaisesRegex(PerformanceGateError, "xvfb-run is required"):
-                _command(binary, image, True)
+            _command(binary, image, True)
 
     def test_run_probe_validates_process_result_and_scrubs_log_settings(self) -> None:
         payload = json.dumps(report().__dict__)
         completed = subprocess.CompletedProcess([], 0, payload, "")
-        with mock.patch.dict(
-            os.environ,
-            {
-                "RUST_LOG": "debug",
-                "VIEWR_LOG": "trace",
-                "VIEWR_DECODE_BIN": "untrusted-worker",
-            },
-        ):
-            with mock.patch(
+        with (
+            mock.patch.dict(
+                os.environ,
+                {
+                    "RUST_LOG": "debug",
+                    "VIEWR_LOG": "trace",
+                    "VIEWR_DECODE_BIN": "untrusted-worker",
+                },
+            ),
+            mock.patch(
                 "scripts.performance_gate.subprocess.run", return_value=completed
-            ) as execute:
-                self.assertEqual(
-                    run_probe(Path("viewr"), Path("image.png"), False), report()
-                )
+            ) as execute,
+        ):
+            self.assertEqual(
+                run_probe(Path("viewr"), Path("image.png"), False), report()
+            )
         environment = execute.call_args.kwargs["env"]
         self.assertNotIn("RUST_LOG", environment)
         self.assertNotIn("VIEWR_LOG", environment)
@@ -215,9 +219,11 @@ class PerformanceGateTests(unittest.TestCase):
         self.assertEqual(execute.call_args.kwargs["timeout"], 90)
 
         failed = subprocess.CompletedProcess([], 2, "", "probe failed")
-        with mock.patch("scripts.performance_gate.subprocess.run", return_value=failed):
-            with self.assertRaisesRegex(PerformanceGateError, "probe failed"):
-                run_probe(Path("viewr"), Path("image.png"), False)
+        with (
+            mock.patch("scripts.performance_gate.subprocess.run", return_value=failed),
+            self.assertRaisesRegex(PerformanceGateError, "probe failed"),
+        ):
+            run_probe(Path("viewr"), Path("image.png"), False)
 
     def test_executable_binding_requires_the_colocated_decoder_worker(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -280,9 +286,11 @@ class PerformanceGateTests(unittest.TestCase):
             )
         locate.assert_called_once_with("glxinfo")
         validate.assert_called_once_with(Path("tools/glxinfo"), "glxinfo")
-        with mock.patch("scripts.performance_gate.shutil.which", return_value=None):
-            with self.assertRaisesRegex(PerformanceGateError, "glxinfo is required"):
-                _trusted_path_tool("glxinfo", "Linux renderer evidence")
+        with (
+            mock.patch("scripts.performance_gate.shutil.which", return_value=None),
+            self.assertRaisesRegex(PerformanceGateError, "glxinfo is required"),
+        ):
+            _trusted_path_tool("glxinfo", "Linux renderer evidence")
 
         safe_metadata = os.stat_result(
             (stat.S_IFREG | 0o755, 0, 0, 0, 0, 0, 0, 0, 0, 0)
@@ -298,22 +306,28 @@ class PerformanceGateTests(unittest.TestCase):
         link_metadata = os.stat_result(
             (stat.S_IFLNK | 0o777, 0, 0, 0, 0, 0, 0, 0, 0, 0)
         )
-        with mock.patch("pathlib.Path.lstat", return_value=link_metadata):
-            with self.assertRaisesRegex(PerformanceGateError, "link or reparse"):
-                _trusted_executable(Path("unsafe-tool"), "tool")
+        with (
+            mock.patch("pathlib.Path.lstat", return_value=link_metadata),
+            self.assertRaisesRegex(PerformanceGateError, "link or reparse"),
+        ):
+            _trusted_executable(Path("unsafe-tool"), "tool")
 
         writable_metadata = os.stat_result(
             (stat.S_IFREG | 0o775, 0, 0, 0, 0, 0, 0, 0, 0, 0)
         )
-        with mock.patch("pathlib.Path.lstat", return_value=writable_metadata):
-            with self.assertRaisesRegex(PerformanceGateError, "group- or world"):
-                _trusted_executable(Path("unsafe-tool"), "tool")
-
-        with mock.patch(
-            "pathlib.Path.lstat", side_effect=[safe_metadata, writable_metadata]
+        with (
+            mock.patch("pathlib.Path.lstat", return_value=writable_metadata),
+            self.assertRaisesRegex(PerformanceGateError, "group- or world"),
         ):
-            with self.assertRaisesRegex(PerformanceGateError, "group- or world"):
-                _trusted_executable(Path("unsafe-parent/tool"), "tool")
+            _trusted_executable(Path("unsafe-tool"), "tool")
+
+        with (
+            mock.patch(
+                "pathlib.Path.lstat", side_effect=[safe_metadata, writable_metadata]
+            ),
+            self.assertRaisesRegex(PerformanceGateError, "group- or world"),
+        ):
+            _trusted_executable(Path("unsafe-parent/tool"), "tool")
 
     def test_session_evidence_measures_linux_renderer_and_macos_main_display(
         self,
@@ -365,16 +379,18 @@ class PerformanceGateTests(unittest.TestCase):
         ):
             self.assertEqual(_linux_graphics_evidence(), {"linux_session": "wayland"})
         locate.assert_not_called()
-        with mock.patch.dict(
-            os.environ,
-            {
-                "XDG_SESSION_TYPE": "wayland",
-                "WAYLAND_DISPLAY": "wayland-0",
-            },
-            clear=True,
+        with (
+            mock.patch.dict(
+                os.environ,
+                {
+                    "XDG_SESSION_TYPE": "wayland",
+                    "WAYLAND_DISPLAY": "wayland-0",
+                },
+                clear=True,
+            ),
+            self.assertRaisesRegex(PerformanceGateError, "requires DISPLAY"),
         ):
-            with self.assertRaisesRegex(PerformanceGateError, "requires DISPLAY"):
-                _linux_graphics_evidence(require_opengl=True)
+            _linux_graphics_evidence(require_opengl=True)
 
         profiler_payload = {
             "SPDisplaysDataType": [
@@ -440,12 +456,14 @@ class PerformanceGateTests(unittest.TestCase):
             with self.assertRaisesRegex(PerformanceGateError, "could not measure"):
                 _windows_scale_percent()
             get_scale.assert_called_once_with(0)
-        with mock.patch(
-            "scripts.performance_gate.subprocess.run",
-            side_effect=subprocess.TimeoutExpired("viewr", 90),
+        with (
+            mock.patch(
+                "scripts.performance_gate.subprocess.run",
+                side_effect=subprocess.TimeoutExpired("viewr", 90),
+            ),
+            self.assertRaisesRegex(PerformanceGateError, "could not execute"),
         ):
-            with self.assertRaisesRegex(PerformanceGateError, "could not execute"):
-                run_probe(Path("viewr"), Path("image.png"), False)
+            run_probe(Path("viewr"), Path("image.png"), False)
 
     def test_report_aggregation_uses_timing_medians_and_resource_maxima(self) -> None:
         reports = [
@@ -816,11 +834,13 @@ class PerformanceGateTests(unittest.TestCase):
                 ),
             ]
             output = io.StringIO()
-            with mock.patch(
-                "scripts.performance_gate.run_probe", side_effect=probe_results
-            ) as probe:
-                with redirect_stdout(output):
-                    self.assertEqual(main(base), 0)
+            with (
+                mock.patch(
+                    "scripts.performance_gate.run_probe", side_effect=probe_results
+                ) as probe,
+                redirect_stdout(output),
+            ):
+                self.assertEqual(main(base), 0)
             self.assertEqual(probe.call_count, 3)
             self.assertIn("performance gate: OK", output.getvalue())
             self.assertNotIn("idle diagnostics:", output.getvalue())
@@ -834,18 +854,18 @@ class PerformanceGateTests(unittest.TestCase):
                     "scripts.performance_gate._session_evidence",
                     return_value={"display_scale_percent": 100},
                 ),
+                redirect_stdout(diagnostic_output),
             ):
-                with redirect_stdout(diagnostic_output):
-                    self.assertEqual(
-                        main(
-                            [
-                                *base,
-                                "--idle-diagnostics",
-                                "--rating-scan-diagnostics",
-                            ]
-                        ),
-                        0,
-                    )
+                self.assertEqual(
+                    main(
+                        [
+                            *base,
+                            "--idle-diagnostics",
+                            "--rating-scan-diagnostics",
+                        ]
+                    ),
+                    0,
+                )
             self.assertIn("idle diagnostics:", diagnostic_output.getvalue())
             self.assertIn("rating-scan diagnostics:", diagnostic_output.getvalue())
 
@@ -858,31 +878,33 @@ class PerformanceGateTests(unittest.TestCase):
                     "scripts.performance_gate._session_evidence",
                     return_value={"display_scale_percent": 100},
                 ),
+                redirect_stdout(io.StringIO()),
             ):
-                with redirect_stdout(io.StringIO()):
-                    self.assertEqual(
-                        main(
-                            [
-                                *base,
-                                "--report-file",
-                                str(report_file),
-                                "--session-label",
-                                "performance",
-                            ]
-                        ),
-                        0,
-                    )
+                self.assertEqual(
+                    main(
+                        [
+                            *base,
+                            "--report-file",
+                            str(report_file),
+                            "--session-label",
+                            "performance",
+                        ]
+                    ),
+                    0,
+                )
             evidence = json.loads(report_file.read_text(encoding="utf-8"))
             self.assertEqual(evidence["status"], "pass")
             self.assertEqual(evidence["summary"]["large_folder_images"], 6)
             self.assertEqual(evidence["failures"], [])
-            with mock.patch(
-                "scripts.performance_gate.run_probe", side_effect=probe_results
-            ) as probe:
-                with self.assertRaisesRegex(
+            with (
+                mock.patch(
+                    "scripts.performance_gate.run_probe", side_effect=probe_results
+                ) as probe,
+                self.assertRaisesRegex(
                     PerformanceGateError, "report destination already exists"
-                ):
-                    main([*base, "--report-file", str(report_file)])
+                ),
+            ):
+                main([*base, "--report-file", str(report_file)])
             probe.assert_not_called()
 
             failing_results = [
@@ -1161,17 +1183,20 @@ class PerformanceGateTests(unittest.TestCase):
                 ("--folder-growth-mib", "-inf"),
                 ("--idle-redraws", "-1"),
             ):
-                with self.subTest(option=option, value=value):
-                    with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                        main(
-                            [
-                                "--binary",
-                                str(binary),
-                                option,
-                                value,
-                                "--no-xvfb",
-                            ]
-                        )
+                with (
+                    self.subTest(option=option, value=value),
+                    redirect_stderr(io.StringIO()),
+                    self.assertRaises(SystemExit),
+                ):
+                    main(
+                        [
+                            "--binary",
+                            str(binary),
+                            option,
+                            value,
+                            "--no-xvfb",
+                        ]
+                    )
 
 
 if __name__ == "__main__":

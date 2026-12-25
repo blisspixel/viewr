@@ -4290,7 +4290,7 @@ impl App {
         self.unsaved_crop
             || self.heal.painting
             || self.heal.is_busy()
-            || self.heal.history.can_undo()
+            || self.heal.history.has_applied_edits()
             || self.heal.history.can_redo()
     }
 
@@ -5439,7 +5439,7 @@ impl App {
                 heal_pending: self.heal.active
                     || self.heal.is_busy()
                     || self.heal.painting
-                    || self.heal.history.can_undo(),
+                    || self.heal.history.has_applied_edits(),
                 rotated_or_flipped: self.transform.rotation_steps.rem_euclid(4) != 0
                     || self.transform.flip_h
                     || self.transform.flip_v,
@@ -6035,7 +6035,9 @@ impl App {
             self.spawn_image_load(path);
         } else if let Some(path) = selected {
             self.session.clear_load_error();
-            if !self.unsaved_crop && !self.heal.history.can_undo() && !self.heal.history.can_redo()
+            if !self.unsaved_crop
+                && !self.heal.history.has_applied_edits()
+                && !self.heal.history.can_redo()
             {
                 self.start_auxiliary_load(&path);
             }
@@ -6257,7 +6259,9 @@ impl App {
             // Returning to the already-presented photo must clear any stale load
             // error from a different failed file and refresh auxiliary state.
             self.session.clear_load_error();
-            if !self.unsaved_crop && !self.heal.history.can_undo() && !self.heal.history.can_redo()
+            if !self.unsaved_crop
+                && !self.heal.history.has_applied_edits()
+                && !self.heal.history.can_redo()
             {
                 self.start_auxiliary_load(&path);
             }
@@ -6420,7 +6424,7 @@ impl App {
             if self.session.presented_path.as_deref() == Some(path.as_path()) {
                 self.session.clear_load_error();
                 if !self.unsaved_crop
-                    && !self.heal.history.can_undo()
+                    && !self.heal.history.has_applied_edits()
                     && !self.heal.history.can_redo()
                 {
                     self.start_auxiliary_load(&path);
@@ -10719,7 +10723,7 @@ impl App {
         let can_lossless_strip = !self.retain_exif
             && request.pixel_transform.is_identity()
             && !self.unsaved_crop
-            && !self.heal.history.can_undo()
+            && !self.heal.history.has_applied_edits()
             && !self.is_clipboard_image;
         let options = if self.retain_exif {
             crate::edit::SaveOptions::retain_exif()
@@ -11698,7 +11702,7 @@ impl App {
             .expect("save job exists after polling it")
             .into_context();
         let close_requested = std::mem::take(&mut self.close_after_save);
-        let includes_pixel_edits = self.unsaved_crop || self.heal.history.can_undo();
+        let includes_pixel_edits = self.unsaved_crop || self.heal.history.has_applied_edits();
         let terminal = match polled {
             JobPoll::Ready(Ok(metadata)) => {
                 self.show_toast(crate::save_state::save_success_message(
@@ -14552,7 +14556,8 @@ impl ApplicationHandler<UserEvent> for App {
                 let has_undo_edit = self.heal.history.can_undo();
                 let has_redo_edit = self.heal.history.can_redo();
                 let has_undo_trash = !self.last_trashed.is_empty();
-                let has_unsaved_pixel_edits = self.unsaved_crop || has_undo_edit;
+                let has_unsaved_pixel_edits =
+                    self.unsaved_crop || self.heal.history.has_applied_edits();
                 let heal_painting = self.heal.painting;
                 let is_panning =
                     self.transform.is_panning || (self.space_held && self.mouse_left_down);

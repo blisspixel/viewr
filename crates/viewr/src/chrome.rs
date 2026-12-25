@@ -553,6 +553,7 @@ pub(crate) struct ChromeInput {
     pub has_alternate_heal_source: bool,
     pub has_undo_edit: bool,
     pub has_redo_edit: bool,
+    pub has_unsaved_pixel_edits: bool,
     pub has_undo_trash: bool,
     pub restore_recovery_unsettled: bool,
     pub save_recovery_unsettled: bool,
@@ -854,6 +855,7 @@ impl ChromeViewModel {
         self.exclusive_work_clear()
             && !self.input.has_undo_edit
             && !self.input.has_redo_edit
+            && !self.input.has_unsaved_pixel_edits
             && !self.input.copy_busy
     }
 
@@ -1740,6 +1742,7 @@ mod tests {
             has_alternate_heal_source: true,
             has_undo_edit: true,
             has_redo_edit: true,
+            has_unsaved_pixel_edits: false,
             has_undo_trash: true,
             restore_recovery_unsettled: false,
             save_recovery_unsettled: false,
@@ -2859,6 +2862,10 @@ mod tests {
         let mut redo_only = clean_sequence;
         redo_only.has_redo_edit = true;
         assert!(!ChromeViewModel::new(redo_only).can_control_sequence());
+
+        let mut evicted_heal = clean_sequence;
+        evicted_heal.has_unsaved_pixel_edits = true;
+        assert!(!ChromeViewModel::new(evicted_heal).can_control_sequence());
 
         let mut loading = clean_sequence;
         loading.is_loading = true;

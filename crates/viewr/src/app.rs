@@ -304,6 +304,8 @@ fn run_internal(
         opened_decode_proof: None,
         auxiliary_job: None,
         open_with_job: None,
+        #[cfg(target_os = "linux")]
+        open_with_dialog_job: None,
         coherence_watch: None,
         unsaved_crop: false,
         pending_gone_notice: false,
@@ -837,6 +839,11 @@ struct AuxiliaryLoadContext {
     path: PathBuf,
     generation: u64,
 }
+
+#[cfg(target_os = "linux")]
+type OpenWithCheckOutput = Result<std::fs::File, crate::fs::ImageSourceMatch>;
+#[cfg(not(target_os = "linux"))]
+type OpenWithCheckOutput = crate::fs::ImageSourceMatch;
 
 struct OpenWithContext {
     path: PathBuf,
@@ -1764,7 +1771,10 @@ struct App {
     /// Replace-latest animation and metadata result for the current source.
     auxiliary_job: Option<OneShotJob<AuxiliaryLoadContext, AuxiliaryLoadResult>>,
     /// Generation-cancellable source verification before the native Open With chooser.
-    open_with_job: Option<OneShotJob<OpenWithContext, crate::fs::ImageSourceMatch>>,
+    open_with_job: Option<OneShotJob<OpenWithContext, OpenWithCheckOutput>>,
+    #[cfg(target_os = "linux")]
+    /// Non-blocking Linux desktop-portal `OpenFile` request.
+    open_with_dialog_job: Option<OneShotJob<PathBuf, crate::open_with::OpenWithOutcome>>,
     coherence_watch: Option<CoherenceWatch>,
     /// A crop has been applied to the presented pixels and is not on disk.
     unsaved_crop: bool,
@@ -4008,11 +4018,33 @@ impl App {
             Ok(()) => self.auxiliary_job = Some(job),
             Err(error) => {
                 log::error!("failed to queue current-image details");
+                let failed_path = job.into_context().path;
+                self.fail_auxiliary_rating(&failed_path);
                 self.show_toast(self.language.fill(
                     tr!("Image details unavailable: {error}"),
                     &[("error", &error.to_string())],
                 ));
             }
+        }
+    }
+
+    fn fail_auxiliary_rating(&mut self, path: &Path) {
+        let rating = rating_after_auxiliary_disconnect();
+        self.current_rating_capability = rating.capability;
+        self.presented_rating = next_presented_rating(
+            self.presented_rating,
+            PresentedRatingTransition::Replace(rating.state),
+        );
+        if let Some(playlist) = self.playlist.as_mut() {
+            playlist.set_rating(path, rating.state);
+        }
+        if self
+            .compare
+            .pending_rating
+            .as_ref()
+            .is_some_and(|(pending_path, _)| pending_path == path)
+        {
+            self.compare.pending_rating = None;
         }
     }
 
@@ -4042,15 +4074,7 @@ impl App {
             JobPoll::Ready(result) => result,
             JobPoll::Disconnected => {
                 log::error!("current-image details worker disconnected");
-                let rating = rating_after_auxiliary_disconnect();
-                self.current_rating_capability = rating.capability;
-                self.presented_rating = next_presented_rating(
-                    self.presented_rating,
-                    PresentedRatingTransition::Replace(rating.state),
-                );
-                if let Some(playlist) = self.playlist.as_mut() {
-                    playlist.set_rating(&context.path, rating.state);
-                }
+                self.fail_auxiliary_rating(&context.path);
                 self.show_toast(Localized::from_translated_seam(
                     auxiliary_disconnect_message(self.language),
                 ));
@@ -4068,6 +4092,32 @@ impl App {
         );
         if let Some(playlist) = self.playlist.as_mut() {
             playlist.set_rating(&path, rating.state);
+        }
+        if self.compare.is_active()
+            && self
+                .compare
+                .pending_rating
+                .as_ref()
+                .is_some_and(|(pending_path, _)| pending_path == &path)
+        {
+            let (pending_path, assignment) = self
+                .compare
+                .pending_rating
+                .take()
+                .expect("pending compare rating exists");
+            let still_valid = self.compare.focused_uploaded_path() == Some(pending_path.as_path())
+                && self.session.selected_path.as_deref() == Some(pending_path.as_path())
+                && !self.has_blocking_modal_for_rating()
+                && rating_recovery_blocker(self.rating_recovery_unsettled).is_none()
+                && !self.block_action_while_busy(BlockedAction::ChangeRating);
+            if still_valid {
+                self.apply_rating_assignment_with_observation(
+                    pending_path,
+                    assignment,
+                    rating.state,
+                    rating.capability,
+                );
+            }
         }
         if self.has_pixel_edits_blocking_sequence() {
             self.request_redraw();
@@ -4380,10 +4430,6 @@ impl App {
                 if self.auxiliary_job.is_some() {
                     let _ = source;
                     self.compare.pending_rating = Some((path.clone(), assignment));
-                    self.show_status_toast(
-                        self.language
-                            .localize(tr!("Wait for the selected image to finish loading")),
-                    );
                     return;
                 }
                 (path, self.presented_rating, self.current_rating_capability)
@@ -5103,11 +5149,15 @@ impl App {
         let spawn = std::thread::Builder::new()
             .name("viewr-open-with-check".into())
             .spawn(move || {
-                let source_match = source.matches_path_while(&path, || {
+                let keep_going = || {
                     !cancel.load(Ordering::Acquire)
                         && current_generation.load(Ordering::Acquire) == generation
-                });
-                let _ = completion.complete(source_match);
+                };
+                #[cfg(target_os = "linux")]
+                let output = source.open_verified_file_while(&path, keep_going);
+                #[cfg(not(target_os = "linux"))]
+                let output = source.matches_path_while(&path, keep_going);
+                let _ = completion.complete(output);
             });
         if spawn.is_err() {
             self.show_toast(
@@ -5150,8 +5200,8 @@ impl App {
         ) {
             return;
         }
-        let source_match = match polled {
-            JobPoll::Ready(source_match) => source_match,
+        let output = match polled {
+            JobPoll::Ready(output) => output,
             JobPoll::Disconnected => {
                 self.show_toast(
                     self.language
@@ -5161,6 +5211,13 @@ impl App {
             }
             JobPoll::Pending => unreachable!("pending Open With check returned early"),
         };
+        #[cfg(target_os = "linux")]
+        let (source_match, verified_file) = match output {
+            Ok(file) => (crate::fs::ImageSourceMatch::Same, Some(file)),
+            Err(status) => (status, None),
+        };
+        #[cfg(not(target_os = "linux"))]
+        let source_match = output;
         match source_match {
             crate::fs::ImageSourceMatch::Same => {}
             crate::fs::ImageSourceMatch::Changed | crate::fs::ImageSourceMatch::Missing => {
@@ -5184,9 +5241,61 @@ impl App {
                 return;
             }
         }
+        #[cfg(target_os = "linux")]
+        if let Some(file) = verified_file {
+            self.start_linux_open_with_dialog(context.path, file);
+        }
+        #[cfg(not(target_os = "linux"))]
         self.show_open_with_dialog(&context.path);
     }
 
+    #[cfg(target_os = "linux")]
+    fn start_linux_open_with_dialog(&mut self, path: PathBuf, file: std::fs::File) {
+        self.context_menu_pos = None;
+        let language = self.language;
+        let event_proxy = self.event_proxy.clone();
+        let (completion, job) = OneShotJob::new(path, move || {
+            let _ = event_proxy.send_event(UserEvent::Wake);
+        });
+        let spawn = std::thread::Builder::new()
+            .name("viewr-open-with-portal".into())
+            .spawn(move || {
+                let outcome = crate::open_with::show_open_with_dialog(&file, language);
+                let _ = completion.complete(outcome);
+            });
+        if spawn.is_err() {
+            self.apply_open_with_outcome(crate::open_with::OpenWithOutcome::Failed, false);
+            return;
+        }
+        // Replace-latest ensures a stalled portal thread cannot permanently
+        // wedge subsequent Open With requests for the rest of the session.
+        self.open_with_dialog_job = Some(job);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn finish_open_with_dialog(&mut self) {
+        let Some(job) = self.open_with_dialog_job.as_ref() else {
+            return;
+        };
+        let polled = job.poll();
+        if matches!(polled, JobPoll::Pending) {
+            return;
+        }
+        let path = self
+            .open_with_dialog_job
+            .take()
+            .expect("Open With portal job exists after terminal poll")
+            .into_context();
+        let outcome = match polled {
+            JobPoll::Ready(outcome) => outcome,
+            JobPoll::Disconnected => crate::open_with::OpenWithOutcome::Failed,
+            JobPoll::Pending => unreachable!("pending Open With portal job returned early"),
+        };
+        let same_current = self.current_loaded_path() == Some(path.as_path());
+        self.apply_open_with_outcome(outcome, same_current);
+    }
+
+    #[cfg(not(target_os = "linux"))]
     fn show_open_with_dialog(&mut self, path: &Path) {
         self.context_menu_pos = None;
         let outcome = {
@@ -5211,9 +5320,19 @@ impl App {
                 crate::open_with::show_open_with_dialog(path, self.language)
             }
         };
+        self.apply_open_with_outcome(outcome, true);
+    }
+
+    fn apply_open_with_outcome(
+        &mut self,
+        outcome: crate::open_with::OpenWithOutcome,
+        mark_external_edit: bool,
+    ) {
         match outcome {
             crate::open_with::OpenWithOutcome::Launched => {
-                self.external_edit_pending = true;
+                if mark_external_edit {
+                    self.external_edit_pending = true;
+                }
                 self.show_toast(self.language.localize(tr!(
                     "Source opened in another app. Changes reload when that is safe"
                 )));
@@ -9816,6 +9935,9 @@ impl App {
         for path in removed {
             self.forget_image_cache(path);
         }
+        if !removed.is_empty() {
+            self.prefetch_schedule.clear_budget_deferrals();
+        }
         if let Some(path) = selected_before.as_deref()
             && selected_was_removed
             && removed.iter().all(|gone| gone.as_path() != path)
@@ -11121,6 +11243,8 @@ impl App {
 
     fn poll_background_jobs(&mut self, event_loop: &ActiveEventLoop) {
         self.finish_open_with_check();
+        #[cfg(target_os = "linux")]
+        self.finish_open_with_dialog();
         self.poll_coherence_watch();
         self.poll_system_accessibility();
         self.poll_rating_write(event_loop);

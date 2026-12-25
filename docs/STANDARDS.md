@@ -275,7 +275,7 @@ rules keep it honest.
   external SHA-256 sidecar. The verifier rejects extra members, unsafe paths,
   leading or trailing ZIP data, target-label mismatches, non-canonical metadata,
   and checksum drift.
-- CI retains these archives as read-only workflow artifacts for the four declared
+- CI retains these archives as read-only workflow artifacts for the five declared
   desktop targets only after the complete reusable CI and fuzz workflows pass. It
   does not create a public release, install software, sign a package, or claim
   cross-environment bit-for-bit linker reproducibility.

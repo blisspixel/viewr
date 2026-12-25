@@ -1085,7 +1085,7 @@ fn report_binary_layout_for_exe<W: Write>(
         "       Release archives ship bin/viewr and bin/viewr-decode together; keep the pair.",
     )?;
     report.plain(
-        "       Core formats still open. Optional AVIF, HEIC, DNG, and Sony ARW previews report an error.",
+        "       Core formats still open. Optional AVIF, HEIC, DNG, CR2, CR3, NEF, ARW, RAF, ORF, and RW2 previews report an error.",
     )?;
     Ok((true, false))
 }

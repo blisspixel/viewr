@@ -4036,6 +4036,8 @@ dependencies = [
  "winres",
  "x11-dl",
  "zbus",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

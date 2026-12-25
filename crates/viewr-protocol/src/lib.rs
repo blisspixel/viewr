@@ -9,6 +9,8 @@ pub mod raw_preview;
 use std::io::{self, Read, Write};
 
 const REQUEST_FRAME_MAGIC: [u8; 4] = *b"VWI2";
+const RANGED_REQUEST_FRAME_MAGIC: [u8; 4] = *b"VWR2";
+const RANGE_REPLY_FRAME_MAGIC: [u8; 4] = *b"VRC2";
 const ACK_FRAME: [u8; 4] = *b"ACK2";
 const RESPONSE_FRAME_MAGIC: [u8; 4] = *b"VRS2";
 const REQUEST_FRAME_HEADER_BYTES: usize = 16;
@@ -19,6 +21,14 @@ pub const PROBE_FORMAT: &str = "probe";
 pub const MAX_FORMAT_BYTES: usize = 16;
 /// Largest encoded image accepted by the worker protocol.
 pub const MAX_ENCODED_INPUT_BYTES: u64 = 512 * 1024 * 1024;
+/// Largest initial prefix sent when starting a ranged RAW preview request.
+pub const MAX_RAW_PREFIX_BYTES: usize = 1024 * 1024;
+/// Maximum interactive range-request rounds permitted per RAW preview decode.
+pub const MAX_RANGE_ROUNDS: usize = 4;
+/// Maximum byte ranges requested or served in a single round.
+pub const MAX_RANGES_PER_ROUND: usize = 16;
+/// Maximum cumulative bytes requested or served across ranged preview rounds.
+pub const MAX_TOTAL_RANGE_BYTES: u64 = 64 * 1024 * 1024;
 /// Largest ICC profile carried across the worker boundary.
 pub const MAX_COLOR_PROFILE_BYTES: usize = 10 * 1024 * 1024;
 /// Largest decoder error carried across the worker boundary.
@@ -30,7 +40,12 @@ pub const MAX_RESPONSE_PAYLOAD_BYTES: usize = PIXEL_STREAM_FIXED_BYTES + MAX_COL
 const RESPONSE_PIXEL_STREAM: u8 = 1;
 const RESPONSE_ERROR: u8 = 2;
 const RESPONSE_PROBE: u8 = 3;
+const RESPONSE_NEED_RANGES: u8 = 4;
+const RESPONSE_FALLBACK_WHOLE_FILE: u8 = 5;
 const PROBE_PAYLOAD: [u8; 4] = *b"VWI2";
+const FALLBACK_PAYLOAD: [u8; 4] = *b"FULL";
+const NEED_RANGES_HEADER_BYTES: usize = 4;
+const NEED_RANGE_ENTRY_BYTES: usize = 16;
 const COLOR_PROFILE_UNKNOWN: u8 = 0;
 const COLOR_PROFILE_ICC: u8 = 1;
 const COLOR_PROFILE_CICP: u8 = 2;
@@ -49,6 +64,40 @@ pub struct DecodeRequest {
     pub format: String,
     /// Complete encoded image payload, bounded by [`MAX_ENCODED_INPUT_BYTES`].
     pub encoded: Vec<u8>,
+}
+
+/// One positional byte range requested from the retained source handle.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ByteRange {
+    /// Starting byte offset within the encoded container.
+    pub offset: u64,
+    /// Non-zero byte length to read from `offset`.
+    pub len: u64,
+}
+
+/// One served byte range returned from the parent to the worker.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RangeChunk {
+    /// Starting byte offset within the encoded container.
+    pub offset: u64,
+    /// Exact bytes read starting at `offset`.
+    pub bytes: Vec<u8>,
+}
+
+/// One versioned request received at the worker boundary.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum WorkerRequest {
+    /// Standard whole-file decode or probe request (`VWI2`).
+    Whole(DecodeRequest),
+    /// Ranged embedded RAW preview start with declared file length and prefix (`VWR2`).
+    RangedPreviewStart {
+        /// Lowercase ASCII camera RAW format identifier (e.g. `cr3`, `arw`).
+        format: String,
+        /// Exact length of the container on disk, bounded by [`MAX_ENCODED_INPUT_BYTES`].
+        total_len: u64,
+        /// Initial prefix starting at byte 0, bounded by [`MAX_RAW_PREFIX_BYTES`].
+        prefix: Vec<u8>,
+    },
 }
 
 /// ITU-T H.273 coded color-volume metadata associated with decoded RGB pixels.
@@ -163,6 +212,10 @@ pub enum WorkerResponse {
     Error(String),
     /// Exact acknowledgement of the encoded-input protocol handshake.
     Probe,
+    /// Worker needs additional bounded positional byte ranges from the source handle.
+    NeedRanges(Vec<ByteRange>),
+    /// Worker requests fallback to a standard whole-file decode request.
+    FallbackWholeFile,
 }
 
 impl std::fmt::Display for ShapeError {
@@ -316,6 +369,276 @@ pub fn read_decode_request(reader: &mut impl Read) -> io::Result<Option<DecodeRe
     Ok(Some(DecodeRequest { format, encoded }))
 }
 
+/// Write a ranged embedded RAW preview start frame (`VWR2`).
+///
+/// # Errors
+/// Returns an I/O error if the format, file length, or prefix violates protocol
+/// bounds or if writing fails.
+pub fn write_ranged_preview_start(
+    writer: &mut impl Write,
+    format: &str,
+    total_len: u64,
+    prefix: &[u8],
+) -> io::Result<()> {
+    if !valid_format(format) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid worker format identifier",
+        ));
+    }
+    let format_length = u8::try_from(format.len()).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid worker format identifier",
+        )
+    })?;
+    if total_len > MAX_ENCODED_INPUT_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "container length exceeds IPC safety limit",
+        ));
+    }
+    if prefix.len() > MAX_RAW_PREFIX_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "prefix exceeds ranged preview safety limit",
+        ));
+    }
+    let prefix_length = u64::try_from(prefix.len()).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "prefix length is not representable",
+        )
+    })?;
+    if prefix_length > total_len {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "prefix exceeds declared container length",
+        ));
+    }
+    writer.write_all(&RANGED_REQUEST_FRAME_MAGIC)?;
+    writer.write_all(&[format_length, 0, 0, 0])?;
+    writer.write_all(&total_len.to_le_bytes())?;
+    writer.write_all(&prefix_length.to_le_bytes())?;
+    writer.write_all(format.as_bytes())?;
+    writer.write_all(prefix)
+}
+
+/// Read either a whole-file (`VWI2`) or ranged preview (`VWR2`) worker request.
+///
+/// Returns `Ok(None)` only on clean EOF at a frame boundary.
+///
+/// # Errors
+/// Returns an I/O error for malformed, truncated, or oversized frames.
+pub fn read_worker_request(reader: &mut impl Read) -> io::Result<Option<WorkerRequest>> {
+    let mut header = [0_u8; REQUEST_FRAME_HEADER_BYTES];
+    match reader.read_exact(&mut header[..1]) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    reader.read_exact(&mut header[1..])?;
+    if header[5..8] != [0, 0, 0] {
+        return Err(invalid_data("invalid worker protocol header"));
+    }
+    let format_length = usize::from(header[4]);
+    if format_length == 0 || format_length > MAX_FORMAT_BYTES {
+        return Err(invalid_data("invalid worker format identifier"));
+    }
+    let first_len = u64::from_le_bytes(
+        header[8..16]
+            .try_into()
+            .map_err(|_| invalid_data("invalid worker protocol header"))?,
+    );
+
+    if header[..4] == REQUEST_FRAME_MAGIC {
+        if first_len > MAX_ENCODED_INPUT_BYTES {
+            return Err(invalid_data("encoded input exceeds IPC safety limit"));
+        }
+        let encoded_length = usize::try_from(first_len)
+            .map_err(|_| invalid_data("encoded input length is not representable"))?;
+        let format = read_format_string(reader, format_length)?;
+        let encoded =
+            read_bounded_bytes(reader, encoded_length, "encoded input allocation failed")?;
+        return Ok(Some(WorkerRequest::Whole(DecodeRequest {
+            format,
+            encoded,
+        })));
+    }
+
+    if header[..4] == RANGED_REQUEST_FRAME_MAGIC {
+        let total_len = first_len;
+        if total_len > MAX_ENCODED_INPUT_BYTES {
+            return Err(invalid_data("container length exceeds IPC safety limit"));
+        }
+        let mut prefix_len_bytes = [0_u8; 8];
+        reader.read_exact(&mut prefix_len_bytes)?;
+        let prefix_len_u64 = u64::from_le_bytes(prefix_len_bytes);
+        if prefix_len_u64 > total_len {
+            return Err(invalid_data("prefix exceeds declared container length"));
+        }
+        let prefix_len = usize::try_from(prefix_len_u64)
+            .map_err(|_| invalid_data("prefix length is not representable"))?;
+        if prefix_len > MAX_RAW_PREFIX_BYTES {
+            return Err(invalid_data("prefix exceeds ranged preview safety limit"));
+        }
+        let format = read_format_string(reader, format_length)?;
+        let prefix = read_bounded_bytes(reader, prefix_len, "ranged prefix allocation failed")?;
+        return Ok(Some(WorkerRequest::RangedPreviewStart {
+            format,
+            total_len,
+            prefix,
+        }));
+    }
+
+    Err(invalid_data("unsupported worker protocol frame"))
+}
+
+fn read_format_string(reader: &mut impl Read, format_length: usize) -> io::Result<String> {
+    let mut format = vec![0_u8; format_length];
+    reader.read_exact(&mut format)?;
+    let format =
+        String::from_utf8(format).map_err(|_| invalid_data("worker format is not UTF-8"))?;
+    if !valid_format(&format) {
+        return Err(invalid_data("invalid worker format identifier"));
+    }
+    Ok(format)
+}
+
+fn read_bounded_bytes(
+    reader: &mut impl Read,
+    length: usize,
+    oom_message: &'static str,
+) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(length)
+        .map_err(|_| io::Error::new(io::ErrorKind::OutOfMemory, oom_message))?;
+    bytes.resize(length, 0);
+    reader.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Write a ranged-byte reply (`VRC2`) from parent to worker.
+///
+/// # Errors
+/// Returns an I/O error if chunk count or total bytes violate protocol bounds
+/// or if writing fails.
+pub fn write_range_reply(writer: &mut impl Write, chunks: &[RangeChunk]) -> io::Result<()> {
+    if chunks.is_empty() || chunks.len() > MAX_RANGES_PER_ROUND {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "range reply count violates IPC safety limit",
+        ));
+    }
+    let mut total_bytes = 0_u64;
+    for chunk in chunks {
+        if chunk.bytes.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "range reply chunk must be non-empty",
+            ));
+        }
+        let len = u64::try_from(chunk.bytes.len()).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "range reply chunk length is not representable",
+            )
+        })?;
+        let end = chunk.offset.checked_add(len).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "range reply offset overflows container bounds",
+            )
+        })?;
+        if end > MAX_ENCODED_INPUT_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "range reply exceeds container safety limit",
+            ));
+        }
+        total_bytes = total_bytes
+            .checked_add(len)
+            .filter(|&sum| sum <= MAX_TOTAL_RANGE_BYTES)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "range reply exceeds total byte safety limit",
+                )
+            })?;
+    }
+    let count = u8::try_from(chunks.len()).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "range reply count violates IPC safety limit",
+        )
+    })?;
+    writer.write_all(&RANGE_REPLY_FRAME_MAGIC)?;
+    writer.write_all(&[count, 0, 0, 0])?;
+    for chunk in chunks {
+        writer.write_all(&chunk.offset.to_le_bytes())?;
+        let len = u64::try_from(chunk.bytes.len()).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "range reply chunk length is not representable",
+            )
+        })?;
+        writer.write_all(&len.to_le_bytes())?;
+        writer.write_all(&chunk.bytes)?;
+    }
+    Ok(())
+}
+
+/// Read and validate one ranged-byte reply (`VRC2`) on the worker side.
+///
+/// # Errors
+/// Returns an I/O error for malformed, truncated, or oversized replies.
+pub fn read_range_reply(reader: &mut impl Read) -> io::Result<Vec<RangeChunk>> {
+    let mut header = [0_u8; 8];
+    reader.read_exact(&mut header)?;
+    if header[..4] != RANGE_REPLY_FRAME_MAGIC || header[5..8] != [0, 0, 0] {
+        return Err(invalid_data("invalid range reply frame header"));
+    }
+    let count = usize::from(header[4]);
+    if count == 0 || count > MAX_RANGES_PER_ROUND {
+        return Err(invalid_data("range reply count violates IPC safety limit"));
+    }
+    let mut chunks = Vec::with_capacity(count);
+    let mut total_bytes = 0_u64;
+    for _ in 0..count {
+        let mut entry = [0_u8; 16];
+        reader.read_exact(&mut entry)?;
+        let offset = u64::from_le_bytes(
+            entry[0..8]
+                .try_into()
+                .map_err(|_| invalid_data("invalid range reply entry"))?,
+        );
+        let len = u64::from_le_bytes(
+            entry[8..16]
+                .try_into()
+                .map_err(|_| invalid_data("invalid range reply entry"))?,
+        );
+        if len == 0 {
+            return Err(invalid_data("range reply chunk must be non-empty"));
+        }
+        let end = offset
+            .checked_add(len)
+            .ok_or_else(|| invalid_data("range reply offset overflows container bounds"))?;
+        if end > MAX_ENCODED_INPUT_BYTES {
+            return Err(invalid_data("range reply exceeds container safety limit"));
+        }
+        total_bytes = total_bytes
+            .checked_add(len)
+            .filter(|&sum| sum <= MAX_TOTAL_RANGE_BYTES)
+            .ok_or_else(|| invalid_data("range reply exceeds total byte safety limit"))?;
+        let len_usize = usize::try_from(len)
+            .map_err(|_| invalid_data("range reply chunk length is not representable"))?;
+        let bytes = read_bounded_bytes(reader, len_usize, "range reply allocation failed")?;
+        chunks.push(RangeChunk { offset, bytes });
+    }
+    Ok(chunks)
+}
+
 fn valid_format(format: &str) -> bool {
     !format.is_empty()
         && format.len() <= MAX_FORMAT_BYTES
@@ -398,6 +721,12 @@ pub fn write_worker_response(writer: &mut impl Write, response: &WorkerResponse)
             payload.extend_from_slice(&PROBE_PAYLOAD);
             (RESPONSE_PROBE, payload)
         }
+        WorkerResponse::NeedRanges(ranges) => (RESPONSE_NEED_RANGES, encode_need_ranges(ranges)?),
+        WorkerResponse::FallbackWholeFile => {
+            let mut payload = response_payload(FALLBACK_PAYLOAD.len())?;
+            payload.extend_from_slice(&FALLBACK_PAYLOAD);
+            (RESPONSE_FALLBACK_WHOLE_FILE, payload)
+        }
     };
     if payload.len() > MAX_RESPONSE_PAYLOAD_BYTES {
         return Err(io::Error::new(
@@ -477,11 +806,95 @@ pub fn read_worker_response(reader: &mut impl Read) -> io::Result<WorkerResponse
             Ok(WorkerResponse::Error(message))
         }
         RESPONSE_PROBE if payload == PROBE_PAYLOAD => Ok(WorkerResponse::Probe),
+        RESPONSE_NEED_RANGES => parse_need_ranges(&payload),
+        RESPONSE_FALLBACK_WHOLE_FILE if payload == FALLBACK_PAYLOAD => {
+            Ok(WorkerResponse::FallbackWholeFile)
+        }
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "unknown worker response type",
         )),
     }
+}
+
+fn encode_need_ranges(ranges: &[ByteRange]) -> io::Result<Vec<u8>> {
+    validate_byte_ranges(ranges, io::ErrorKind::InvalidInput)?;
+    let count = u8::try_from(ranges.len()).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "range request count violates IPC safety limit",
+        )
+    })?;
+    let mut payload =
+        response_payload(NEED_RANGES_HEADER_BYTES + ranges.len() * NEED_RANGE_ENTRY_BYTES)?;
+    payload.extend_from_slice(&[count, 0, 0, 0]);
+    for range in ranges {
+        payload.extend_from_slice(&range.offset.to_le_bytes());
+        payload.extend_from_slice(&range.len.to_le_bytes());
+    }
+    Ok(payload)
+}
+
+fn validate_byte_ranges(ranges: &[ByteRange], kind: io::ErrorKind) -> io::Result<()> {
+    if ranges.is_empty() || ranges.len() > MAX_RANGES_PER_ROUND {
+        return Err(io::Error::new(
+            kind,
+            "range request count violates IPC safety limit",
+        ));
+    }
+    let mut total_bytes = 0_u64;
+    for range in ranges {
+        if range.len == 0 {
+            return Err(io::Error::new(
+                kind,
+                "requested byte range must be non-empty",
+            ));
+        }
+        let end = range.offset.checked_add(range.len).ok_or_else(|| {
+            io::Error::new(kind, "requested byte range overflows container bounds")
+        })?;
+        if end > MAX_ENCODED_INPUT_BYTES {
+            return Err(io::Error::new(
+                kind,
+                "requested byte range exceeds container safety limit",
+            ));
+        }
+        total_bytes = total_bytes
+            .checked_add(range.len)
+            .filter(|&sum| sum <= MAX_TOTAL_RANGE_BYTES)
+            .ok_or_else(|| {
+                io::Error::new(kind, "requested byte ranges exceed total byte safety limit")
+            })?;
+    }
+    Ok(())
+}
+
+fn parse_need_ranges(payload: &[u8]) -> io::Result<WorkerResponse> {
+    if payload.len() < NEED_RANGES_HEADER_BYTES || payload[1..4] != [0, 0, 0] {
+        return Err(invalid_data("invalid range request payload"));
+    }
+    let count = usize::from(payload[0]);
+    if count == 0
+        || count > MAX_RANGES_PER_ROUND
+        || payload.len() != NEED_RANGES_HEADER_BYTES + count * NEED_RANGE_ENTRY_BYTES
+    {
+        return Err(invalid_data("invalid range request count"));
+    }
+    let mut ranges = Vec::with_capacity(count);
+    for chunk in payload[NEED_RANGES_HEADER_BYTES..]
+        .as_chunks::<NEED_RANGE_ENTRY_BYTES>()
+        .0
+    {
+        let offset = u64::from_le_bytes([
+            chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+        ]);
+        let len = u64::from_le_bytes([
+            chunk[8], chunk[9], chunk[10], chunk[11], chunk[12], chunk[13], chunk[14], chunk[15],
+        ]);
+        ranges.push(ByteRange { offset, len });
+    }
+    validate_byte_ranges(&ranges, io::ErrorKind::InvalidData)?;
+    Ok(WorkerResponse::NeedRanges(ranges))
 }
 
 fn parse_pixel_stream(mut payload: Vec<u8>) -> io::Result<WorkerResponse> {
@@ -551,6 +964,10 @@ fn valid_response_length(tag: u8, length: usize) -> bool {
         }
         RESPONSE_ERROR => (1..=MAX_WORKER_ERROR_BYTES).contains(&length),
         RESPONSE_PROBE => length == PROBE_PAYLOAD.len(),
+        RESPONSE_NEED_RANGES => (NEED_RANGES_HEADER_BYTES + NEED_RANGE_ENTRY_BYTES
+            ..=NEED_RANGES_HEADER_BYTES + MAX_RANGES_PER_ROUND * NEED_RANGE_ENTRY_BYTES)
+            .contains(&length),
+        RESPONSE_FALLBACK_WHOLE_FILE => length == FALLBACK_PAYLOAD.len(),
         _ => false,
     }
 }
@@ -870,5 +1287,72 @@ mod tests {
             Some(super::FormatRefusal::Avif)
         );
         assert_eq!(super::FormatRefusal::parse("a plain decode error"), None);
+    }
+
+    #[test]
+    fn ranged_preview_frames_round_trip_and_reject_invalid_bounds() {
+        let mut frame = Vec::new();
+        super::write_ranged_preview_start(&mut frame, "cr3", 40_000_000, b"prefix-bytes").unwrap();
+        let request = super::read_worker_request(&mut Cursor::new(&frame))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            request,
+            super::WorkerRequest::RangedPreviewStart {
+                format: "cr3".into(),
+                total_len: 40_000_000,
+                prefix: b"prefix-bytes".to_vec(),
+            }
+        );
+
+        let ranges = vec![
+            super::ByteRange {
+                offset: 1_048_576,
+                len: 4096,
+            },
+            super::ByteRange {
+                offset: 12_000_000,
+                len: 65_536,
+            },
+        ];
+        let mut resp_buf = Vec::new();
+        write_worker_response(&mut resp_buf, &WorkerResponse::NeedRanges(ranges.clone())).unwrap();
+        assert_eq!(
+            read_worker_response(&mut Cursor::new(&resp_buf)).unwrap(),
+            WorkerResponse::NeedRanges(ranges)
+        );
+
+        let mut fallback_buf = Vec::new();
+        write_worker_response(&mut fallback_buf, &WorkerResponse::FallbackWholeFile).unwrap();
+        assert_eq!(
+            read_worker_response(&mut Cursor::new(&fallback_buf)).unwrap(),
+            WorkerResponse::FallbackWholeFile
+        );
+
+        let chunks = vec![super::RangeChunk {
+            offset: 4096,
+            bytes: vec![0xFF, 0xD8, 0xFF, 0xD9],
+        }];
+        let mut reply_buf = Vec::new();
+        super::write_range_reply(&mut reply_buf, &chunks).unwrap();
+        assert_eq!(
+            super::read_range_reply(&mut Cursor::new(&reply_buf)).unwrap(),
+            chunks
+        );
+
+        // Reject out-of-bounds, empty, and oversized requests/replies.
+        assert!(super::write_ranged_preview_start(&mut Vec::new(), "cr3", 4, b"12345").is_err());
+        assert!(
+            write_worker_response(&mut Vec::new(), &WorkerResponse::NeedRanges(Vec::new()))
+                .is_err()
+        );
+        assert!(
+            write_worker_response(
+                &mut Vec::new(),
+                &WorkerResponse::NeedRanges(vec![super::ByteRange { offset: 0, len: 0 }])
+            )
+            .is_err()
+        );
+        assert!(super::write_range_reply(&mut Vec::new(), &[]).is_err());
     }
 }

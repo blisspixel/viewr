@@ -86,7 +86,13 @@ returns no authority for file mutation.
 
 - A bounded, valid embedded RGB ICC profile is converted to the current sRGB
   working path before GPU upload. The same conversion applies to supported
-  animated frames. Missing profiles are treated as sRGB; invalid, oversized, or
+  animated frames. When a JPEG omits an embedded ICC profile but its bounded
+  EXIF declares DCF 2.0 Adobe RGB (`ColorSpace` `0xFFFF` Uncalibrated plus
+  Interoperability IFD `InteropIndex` `"R03"`), viewr converts from Adobe RGB
+  (1998) to sRGB on both full and reduced-IDCT decode paths, and lossless
+  metadata-strip Save As routes through pixel re-encode instead of dropping the
+  EXIF color declaration. Missing profiles without a DCF Adobe RGB declaration
+  are treated as sRGB; invalid, oversized, or
   unsupported profiles produce an explicit fallback status in Image Information.
   PNG and WebP containers are preflighted before decoder allocation. JPEG XL's
   locally reviewed `jxl-color` boundary rejects encoded, declared, or amplified

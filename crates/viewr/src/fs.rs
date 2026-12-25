@@ -147,7 +147,11 @@ pub(crate) struct DirectoryStamp {
     child_count: u32,
 }
 
+const DIRECTORY_STAMP_FAST_COUNT_THRESHOLD: u32 = 256;
+const DIRECTORY_STAMP_PERIODIC_RECOUNT_TICKS: u32 = 8;
+
 /// Snapshot the ordinary directory at `path` without following its final component.
+#[cfg(test)]
 #[must_use]
 pub(crate) fn directory_stamp(path: &Path) -> Option<DirectoryStamp> {
     let source = DirectorySource::open(path).ok()?;
@@ -163,6 +167,42 @@ pub(crate) fn directory_stamp(path: &Path) -> Option<DirectoryStamp> {
     Some(DirectoryStamp {
         identity: source.identity,
         version: file_version(&source.file, &metadata).ok()?,
+        child_count,
+    })
+}
+
+/// Version-first directory stamp for periodic coherence polling.
+///
+/// For folders with more than 256 entries, skips the full `read_dir` walk on
+/// ticks where the directory's native identity and version (`mtime`/`ctime`)
+/// match `previous`, while still recounting on every 8th tick to catch
+/// coarse-timestamp same-tick mutations.
+#[must_use]
+pub(crate) fn directory_stamp_for_watch(
+    path: &Path,
+    previous: Option<DirectoryStamp>,
+    poll_tick: u32,
+) -> Option<DirectoryStamp> {
+    let source = DirectorySource::open(path).ok()?;
+    let metadata = source.file.metadata().ok()?;
+    metadata_is_plain_directory(&metadata).then_some(())?;
+    let version = file_version(&source.file, &metadata).ok()?;
+    if let Some(prev) = previous
+        && prev.identity == source.identity
+        && prev.version == version
+        && prev.child_count > DIRECTORY_STAMP_FAST_COUNT_THRESHOLD
+        && !poll_tick.is_multiple_of(DIRECTORY_STAMP_PERIODIC_RECOUNT_TICKS)
+    {
+        return Some(prev);
+    }
+    let mut child_count = 0_u32;
+    for entry in std::fs::read_dir(path).ok()? {
+        let _ = entry;
+        child_count = child_count.saturating_add(1);
+    }
+    Some(DirectoryStamp {
+        identity: source.identity,
+        version,
         child_count,
     })
 }
@@ -5008,5 +5048,35 @@ mod tests {
         fs::write(&renamed, &mut mutated).unwrap();
         assert!(!reopened.version_is_current());
         assert!(reopened.reopen_renamed_same_content(&renamed).is_err());
+    }
+
+    #[test]
+    fn directory_stamp_for_watch_recounts_small_and_version_changed_folders() {
+        let workspace = tempfile::tempdir().unwrap();
+        fs::write(workspace.path().join("a.png"), b"a").unwrap();
+        let initial = super::directory_stamp(workspace.path()).unwrap();
+        assert_eq!(initial.child_count, 1);
+
+        // Small directory always recounts immediately on tick 1.
+        let unchanged =
+            super::directory_stamp_for_watch(workspace.path(), Some(initial), 1).unwrap();
+        assert!(unchanged == initial);
+
+        fs::write(workspace.path().join("b.png"), b"b").unwrap();
+        let updated = super::directory_stamp_for_watch(workspace.path(), Some(initial), 1).unwrap();
+        assert_eq!(updated.child_count, 2);
+
+        // Large-folder fast path skips read_dir when identity+version match on
+        // non-periodic ticks, then recounts on every 8th tick.
+        let simulated_large = super::DirectoryStamp {
+            child_count: 512,
+            ..updated
+        };
+        let fast =
+            super::directory_stamp_for_watch(workspace.path(), Some(simulated_large), 3).unwrap();
+        assert_eq!(fast.child_count, 512);
+        let periodic =
+            super::directory_stamp_for_watch(workspace.path(), Some(simulated_large), 8).unwrap();
+        assert_eq!(periodic.child_count, 2);
     }
 }

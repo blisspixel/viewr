@@ -24,6 +24,9 @@ pub enum LosslessStripSkipReason {
     NonIdentityOrientation,
     /// Source carries an embedded `ICC_PROFILE` requiring sRGB normalization.
     EmbeddedIccProfile,
+    /// Source carries DCF 2.0 Adobe RGB EXIF markers (`ColorSpace=0xFFFF` + `R03`)
+    /// requiring sRGB normalization before EXIF removal.
+    DcfAdobeRgbColorSpace,
 }
 
 /// Outcome of inspecting and attempting a lossless JPEG metadata strip.
@@ -164,10 +167,13 @@ fn classify_segment(
             }
         }
         0xE1 => {
-            if let Some(tiff) = payload.strip_prefix(b"Exif\0\0")
-                && has_non_identity_exif_orientation(tiff)
-            {
-                return Err(LosslessStripSkipReason::NonIdentityOrientation);
+            if let Some(tiff) = payload.strip_prefix(b"Exif\0\0") {
+                if has_non_identity_exif_orientation(tiff) {
+                    return Err(LosslessStripSkipReason::NonIdentityOrientation);
+                }
+                if exif_is_dcf_adobe_rgb(tiff) {
+                    return Err(LosslessStripSkipReason::DcfAdobeRgbColorSpace);
+                }
             }
             Ok(SegmentDisposition::Strip)
         }
@@ -331,6 +337,164 @@ fn has_non_identity_exif_orientation(tiff: &[u8]) -> bool {
             let val = order.u16(tiff, entry_offset + 8);
             return !(ty == Some(3) && count == Some(1) && val == Some(1));
         }
+    }
+    false
+}
+
+/// Return `true` when bounded EXIF TIFF metadata declares DCF 2.0 Adobe RGB:
+/// `ExifIFD` `ColorSpace (0xA001) == 0xFFFF` (Uncalibrated) together with
+/// Interoperability IFD `InteropIndex (0x0001)` beginning with `"R03"`.
+///
+/// Accepts either raw TIFF bytes (`II`/`MM`...) or an APP1 payload prefixed
+/// with `Exif\0\0`. Any malformed, truncated, or oversized structure returns
+/// `false` cleanly without panicking.
+#[must_use]
+pub fn exif_is_dcf_adobe_rgb(exif_or_tiff: &[u8]) -> bool {
+    const MAX_IFD_ENTRIES: usize = 64;
+    const TAG_EXIF_IFD: u16 = 0x8769;
+    const TAG_COLOR_SPACE: u16 = 0xA001;
+    const TAG_INTEROP_IFD: u16 = 0xA005;
+    const COLOR_SPACE_UNCALIBRATED: u16 = 0xFFFF;
+
+    let tiff = exif_or_tiff
+        .strip_prefix(b"Exif\0\0")
+        .unwrap_or(exif_or_tiff);
+    let order = match tiff.get(0..2) {
+        Some(b"II") => ByteOrder::Little,
+        Some(b"MM") => ByteOrder::Big,
+        _ => return false,
+    };
+    if order.u16(tiff, 2) != Some(42) {
+        return false;
+    }
+    let Some(ifd0_offset) = order.u32(tiff, 4).and_then(|v| usize::try_from(v).ok()) else {
+        return false;
+    };
+    let Some(exif_ifd_offset) = find_ifd_u32_tag(tiff, order, ifd0_offset, TAG_EXIF_IFD)
+        .and_then(|v| usize::try_from(v).ok())
+    else {
+        return false;
+    };
+    let Some(exif_count) = order
+        .u16(tiff, exif_ifd_offset)
+        .map(|c| usize::from(c).min(MAX_IFD_ENTRIES))
+    else {
+        return false;
+    };
+    let Some(exif_entries_start) = exif_ifd_offset.checked_add(2) else {
+        return false;
+    };
+
+    let mut color_space_uncalibrated = false;
+    let mut interop_ifd_offset: Option<usize> = None;
+    for index in 0..exif_count {
+        let Some(entry) = index
+            .checked_mul(12)
+            .and_then(|off| exif_entries_start.checked_add(off))
+        else {
+            return false;
+        };
+        let Some(tag) = order.u16(tiff, entry) else {
+            return false;
+        };
+        match tag {
+            TAG_COLOR_SPACE
+                if order.u16(tiff, entry + 2) == Some(3)
+                    && order.u32(tiff, entry + 4) == Some(1)
+                    && order.u16(tiff, entry + 8) == Some(COLOR_SPACE_UNCALIBRATED) =>
+            {
+                color_space_uncalibrated = true;
+            }
+            TAG_INTEROP_IFD
+                if matches!(order.u16(tiff, entry + 2), Some(4 | 13))
+                    && order.u32(tiff, entry + 4) == Some(1) =>
+            {
+                interop_ifd_offset = order
+                    .u32(tiff, entry + 8)
+                    .and_then(|v| usize::try_from(v).ok());
+            }
+            _ => {}
+        }
+    }
+    color_space_uncalibrated
+        && interop_ifd_offset
+            .is_some_and(|offset| interop_ifd_declares_r03(tiff, order, offset, MAX_IFD_ENTRIES))
+}
+
+fn find_ifd_u32_tag(
+    tiff: &[u8],
+    order: ByteOrder,
+    ifd_offset: usize,
+    wanted_tag: u16,
+) -> Option<u32> {
+    const MAX_IFD_ENTRIES: usize = 64;
+    let count = usize::from(order.u16(tiff, ifd_offset)?).min(MAX_IFD_ENTRIES);
+    let entries_start = ifd_offset.checked_add(2)?;
+    for index in 0..count {
+        let entry = entries_start.checked_add(index.checked_mul(12)?)?;
+        if order.u16(tiff, entry)? == wanted_tag {
+            let ty = order.u16(tiff, entry + 2)?;
+            let value_count = order.u32(tiff, entry + 4)?;
+            if value_count == 1 && (ty == 4 || ty == 13) {
+                return order.u32(tiff, entry + 8);
+            }
+        }
+    }
+    None
+}
+
+fn interop_ifd_declares_r03(
+    tiff: &[u8],
+    order: ByteOrder,
+    interop_offset: usize,
+    max_entries: usize,
+) -> bool {
+    const TAG_INTEROP_INDEX: u16 = 0x0001;
+    let Some(interop_count) = order
+        .u16(tiff, interop_offset)
+        .map(|c| usize::from(c).min(max_entries))
+    else {
+        return false;
+    };
+    let Some(interop_entries_start) = interop_offset.checked_add(2) else {
+        return false;
+    };
+    for index in 0..interop_count {
+        let Some(entry) = index
+            .checked_mul(12)
+            .and_then(|off| interop_entries_start.checked_add(off))
+        else {
+            return false;
+        };
+        if order.u16(tiff, entry) != Some(TAG_INTEROP_INDEX) {
+            continue;
+        }
+        if order.u16(tiff, entry + 2) != Some(2) {
+            return false;
+        }
+        let Some(len) = order
+            .u32(tiff, entry + 4)
+            .and_then(|v| usize::try_from(v).ok())
+        else {
+            return false;
+        };
+        if len < 3 {
+            return false;
+        }
+        let value_bytes = if len <= 4 {
+            tiff.get(entry + 8..entry + 12)
+        } else {
+            let Some(val_offset) = order
+                .u32(tiff, entry + 8)
+                .and_then(|v| usize::try_from(v).ok())
+            else {
+                return false;
+            };
+            val_offset
+                .checked_add(len)
+                .and_then(|end| tiff.get(val_offset..end))
+        };
+        return value_bytes.is_some_and(|bytes| bytes.starts_with(b"R03"));
     }
     false
 }
@@ -562,6 +726,81 @@ mod tests {
                 bytes: first,
                 removed_segments: 0,
             }
+        );
+    }
+
+    fn build_dcf_exif(little_endian: bool, color_space: u16, interop_index: [u8; 4]) -> Vec<u8> {
+        let put16 = |buf: &mut Vec<u8>, v: u16| {
+            if little_endian {
+                buf.extend_from_slice(&v.to_le_bytes());
+            } else {
+                buf.extend_from_slice(&v.to_be_bytes());
+            }
+        };
+        let put32 = |buf: &mut Vec<u8>, v: u32| {
+            if little_endian {
+                buf.extend_from_slice(&v.to_le_bytes());
+            } else {
+                buf.extend_from_slice(&v.to_be_bytes());
+            }
+        };
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(if little_endian { b"II" } else { b"MM" });
+        put16(&mut tiff, 42);
+        put32(&mut tiff, 8);
+        // IFD0: 1 entry -> ExifIFDPointer (0x8769) at 26.
+        put16(&mut tiff, 1);
+        put16(&mut tiff, 0x8769);
+        put16(&mut tiff, 4);
+        put32(&mut tiff, 1);
+        put32(&mut tiff, 26);
+        put32(&mut tiff, 0);
+        // ExifIFD at 26: 2 entries -> ColorSpace (0xA001) + InteropIFDPointer (0xA005) at 56.
+        put16(&mut tiff, 2);
+        put16(&mut tiff, 0xA001);
+        put16(&mut tiff, 3);
+        put32(&mut tiff, 1);
+        put16(&mut tiff, color_space);
+        put16(&mut tiff, 0);
+        put16(&mut tiff, 0xA005);
+        put16(&mut tiff, 4);
+        put32(&mut tiff, 1);
+        put32(&mut tiff, 56);
+        put32(&mut tiff, 0);
+        // InteropIFD at 56: 1 entry -> InteropIndex (0x0001).
+        put16(&mut tiff, 1);
+        put16(&mut tiff, 0x0001);
+        put16(&mut tiff, 2);
+        put32(&mut tiff, 4);
+        tiff.extend_from_slice(&interop_index);
+        put32(&mut tiff, 0);
+
+        let mut app1 = b"Exif\0\0".to_vec();
+        app1.extend_from_slice(&tiff);
+        app1
+    }
+
+    #[test]
+    fn dcf_adobe_rgb_detection_and_lossless_strip_refusal() {
+        let le_adobe = build_dcf_exif(true, 0xFFFF, *b"R03\0");
+        let be_adobe = build_dcf_exif(false, 0xFFFF, *b"R03\0");
+        let le_srgb = build_dcf_exif(true, 1, *b"R98\0");
+        let mismatch = build_dcf_exif(true, 1, *b"R03\0");
+
+        assert!(super::exif_is_dcf_adobe_rgb(&le_adobe));
+        assert!(super::exif_is_dcf_adobe_rgb(&be_adobe));
+        assert!(!super::exif_is_dcf_adobe_rgb(&le_srgb));
+        assert!(!super::exif_is_dcf_adobe_rgb(&mismatch));
+        assert!(!super::exif_is_dcf_adobe_rgb(b"Exif\0\0II*\0"));
+
+        let mut jpeg = vec![0xFF, 0xD8];
+        jpeg.extend_from_slice(&make_segment(0xE1, &le_adobe));
+        jpeg.extend_from_slice(&minimal_sof0());
+        jpeg.extend_from_slice(&minimal_sos());
+        jpeg.extend_from_slice(&[0x12, 0xFF, 0xD9]);
+        assert_eq!(
+            try_strip_jpeg_metadata(&jpeg),
+            LosslessStripOutcome::Ineligible(LosslessStripSkipReason::DcfAdobeRgbColorSpace)
         );
     }
 }

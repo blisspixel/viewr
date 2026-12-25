@@ -314,9 +314,16 @@ impl PrefetchSchedule {
         if self.collage_in_flight() >= MAX_ACTIVE_COLLAGE_JOBS {
             return false;
         }
+        let scale_hint = crate::decode::JpegScaleHint::for_display_limits(max_edge, max_pixels);
         self.submit(path, notify, schedule, true, move |path, cancellation| {
             collage_decode(
-                DecodedImage::load_background_if_current(path, cancellation, 0),
+                DecodedImage::load_background_scaled_if_current_with_hook(
+                    path,
+                    scale_hint,
+                    cancellation,
+                    0,
+                    || {},
+                ),
                 max_edge,
                 max_pixels,
                 cancellation,
@@ -341,9 +348,17 @@ impl PrefetchSchedule {
         if self.collage_in_flight() >= MAX_ACTIVE_COLLAGE_JOBS {
             return false;
         }
+        let scale_hint = crate::decode::JpegScaleHint::for_display_limits(max_edge, max_pixels);
         self.submit(path, notify, schedule, true, move |path, cancellation| {
             collage_decode(
-                DecodedImage::load_scanned_background_if_current(path, provenance, cancellation, 0),
+                DecodedImage::load_scanned_background_scaled_if_current_with_hook(
+                    path,
+                    provenance,
+                    scale_hint,
+                    cancellation,
+                    0,
+                    || {},
+                ),
                 max_edge,
                 max_pixels,
                 cancellation,

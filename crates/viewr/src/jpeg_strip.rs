@@ -83,11 +83,19 @@ pub fn try_strip_jpeg_metadata(source: &[u8]) -> LosslessStripOutcome {
 
             let seg_len = read_segment_length(source, &mut pos)?;
             let payload_len = seg_len - 2;
-            let payload = source
-                .get(pos..pos + payload_len)
+            let payload_end = pos
+                .checked_add(payload_len)
                 .ok_or(LosslessStripSkipReason::MalformedStructure)?;
-            let raw_segment_body = &source[pos - 2..pos + payload_len];
-            pos += payload_len;
+            let body_start = pos
+                .checked_sub(2)
+                .ok_or(LosslessStripSkipReason::MalformedStructure)?;
+            let payload = source
+                .get(pos..payload_end)
+                .ok_or(LosslessStripSkipReason::MalformedStructure)?;
+            let raw_segment_body = source
+                .get(body_start..payload_end)
+                .ok_or(LosslessStripSkipReason::MalformedStructure)?;
+            pos = payload_end;
 
             if marker == 0xDA {
                 if !has_frame {
@@ -108,6 +116,9 @@ pub fn try_strip_jpeg_metadata(source: &[u8]) -> LosslessStripOutcome {
             match classify_segment(marker, payload)? {
                 SegmentDisposition::Keep => {
                     if is_sof_marker(marker) {
+                        if has_frame {
+                            return Err(LosslessStripSkipReason::MalformedStructure);
+                        }
                         has_frame = true;
                     }
                     out.extend_from_slice(&[0xFF, marker]);
@@ -215,14 +226,19 @@ fn read_segment_length(source: &[u8], pos: &mut usize) -> Result<usize, Lossless
     let hi = *source
         .get(*pos)
         .ok_or(LosslessStripSkipReason::MalformedStructure)?;
+    let second = pos
+        .checked_add(1)
+        .ok_or(LosslessStripSkipReason::MalformedStructure)?;
     let lo = *source
-        .get(*pos + 1)
+        .get(second)
         .ok_or(LosslessStripSkipReason::MalformedStructure)?;
     let len = usize::from(u16::from_be_bytes([hi, lo]));
-    if len < 2 || pos.saturating_add(len) > source.len() {
+    if len < 2 || pos.checked_add(len).is_none_or(|end| end > source.len()) {
         return Err(LosslessStripSkipReason::MalformedStructure);
     }
-    *pos += 2;
+    *pos = pos
+        .checked_add(2)
+        .ok_or(LosslessStripSkipReason::MalformedStructure)?;
     Ok(len)
 }
 
@@ -261,7 +277,8 @@ enum ByteOrder {
 
 impl ByteOrder {
     fn u16(self, bytes: &[u8], offset: usize) -> Option<u16> {
-        let slice = bytes.get(offset..offset + 2)?;
+        let end = offset.checked_add(2)?;
+        let slice = bytes.get(offset..end)?;
         let raw = [slice[0], slice[1]];
         Some(match self {
             Self::Little => u16::from_le_bytes(raw),
@@ -270,7 +287,8 @@ impl ByteOrder {
     }
 
     fn u32(self, bytes: &[u8], offset: usize) -> Option<u32> {
-        let slice = bytes.get(offset..offset + 4)?;
+        let end = offset.checked_add(4)?;
+        let slice = bytes.get(offset..end)?;
         let raw = [slice[0], slice[1], slice[2], slice[3]];
         Some(match self {
             Self::Little => u32::from_le_bytes(raw),
@@ -511,5 +529,39 @@ mod tests {
                 panic!("expected clean strip with padded RST0, got {other:?}");
             }
         }
+    }
+
+    #[test]
+    fn rejects_duplicate_sof_and_strip_is_idempotent() {
+        let mut duplicate_sof = vec![0xFF, 0xD8];
+        duplicate_sof.extend_from_slice(&minimal_sof0());
+        duplicate_sof.extend_from_slice(&minimal_sof0());
+        duplicate_sof.extend_from_slice(&minimal_sos());
+        duplicate_sof.extend_from_slice(&[0x12, 0xFF, 0xD9]);
+        assert_eq!(
+            try_strip_jpeg_metadata(&duplicate_sof),
+            LosslessStripOutcome::Ineligible(LosslessStripSkipReason::MalformedStructure)
+        );
+
+        let mut jpeg = vec![0xFF, 0xD8];
+        jpeg.extend_from_slice(&make_segment(0xFE, b"comment"));
+        jpeg.extend_from_slice(&minimal_sof0());
+        jpeg.extend_from_slice(&minimal_sos());
+        jpeg.extend_from_slice(&[0x12, 0xFF, 0xD9]);
+        let LosslessStripOutcome::Stripped {
+            bytes: first,
+            removed_segments,
+        } = try_strip_jpeg_metadata(&jpeg)
+        else {
+            panic!("expected first strip to succeed");
+        };
+        assert_eq!(removed_segments, 1);
+        assert_eq!(
+            try_strip_jpeg_metadata(&first),
+            LosslessStripOutcome::Stripped {
+                bytes: first,
+                removed_segments: 0,
+            }
+        );
     }
 }

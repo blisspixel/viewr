@@ -130,3 +130,60 @@ fn unused_jxl_lf_level_regression_is_rejected_without_panicking() {
         assert!(result.is_err(), "malformed JXL input was accepted");
     }
 }
+
+#[test]
+fn jpeg_strip_fuzz_seeds_replay_and_remain_idempotent() {
+    use viewr::jpeg_strip::{LosslessStripOutcome, try_strip_jpeg_metadata};
+
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/jpeg_strip");
+    let mut stripped_count = 0_usize;
+    let mut total = 0_usize;
+    for entry in std::fs::read_dir(dir).expect("read jpeg_strip seed directory") {
+        let entry = entry.expect("read jpeg_strip seed entry");
+        let bytes = std::fs::read(entry.path()).expect("read jpeg_strip seed");
+        total += 1;
+        if let LosslessStripOutcome::Stripped {
+            bytes: stripped, ..
+        } = try_strip_jpeg_metadata(&bytes)
+        {
+            stripped_count += 1;
+            assert!(stripped.starts_with(&[0xFF, 0xD8]));
+            assert!(stripped.ends_with(&[0xFF, 0xD9]));
+            assert!(stripped.len() <= bytes.len());
+            assert_eq!(
+                try_strip_jpeg_metadata(&stripped),
+                LosslessStripOutcome::Stripped {
+                    bytes: stripped,
+                    removed_segments: 0,
+                }
+            );
+        }
+    }
+    assert!(total >= 3, "expected jpeg_strip corpus seeds");
+    assert!(
+        stripped_count >= 1,
+        "expected at least one stripped jpeg_strip seed"
+    );
+}
+
+#[test]
+fn ratings_xmp_fuzz_seeds_replay_without_panicking() {
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/ratings_xmp");
+    let mut valid_xmp_count = 0_usize;
+    let mut total = 0_usize;
+    for entry in std::fs::read_dir(dir).expect("read ratings_xmp seed directory") {
+        let entry = entry.expect("read ratings_xmp seed entry");
+        let bytes = std::fs::read(entry.path()).expect("read ratings_xmp seed");
+        total += 1;
+        if entry.file_name().to_string_lossy().starts_with("valid-") {
+            valid_xmp_count += 1;
+        }
+        viewr::ratings::fuzz_xmp_rating_bytes(&bytes);
+    }
+    assert!(total >= 4, "expected ratings_xmp corpus seeds");
+    assert!(
+        valid_xmp_count >= 2,
+        "expected at least two valid ratings_xmp seeds"
+    );
+}

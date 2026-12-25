@@ -1,15 +1,17 @@
 # Installing viewr
 
-viewr is pre-1.0. v0.8.8 is the preview described here, adding Linux ARM64
-portable archives, witness-bracketed auxiliary loading with hardware SHA-256,
-culling fixes, reduced-IDCT scaled JPEG thumbnails and collage slots,
-CR3/JPEG-strip/crop/XMP hardening, and two new fuzz targets over v0.8.7. Its portable
+viewr is pre-1.0. v0.8.9 is the preview described here, adding session-only
+RAW+JPEG pair culling, bounded ranged embedded RAW preview IPC, DCF 2.0 Adobe
+RGB normalization, off-UI opacity and version-first folder polling, display-size
+JPEG neighbor prefetch, Print preview ICC soft-proofing, mount-scoped Linux
+Trash and OpenFile portal support, and decoder/edit/print hardening over v0.8.8.
+Its portable
 archives are checksummed, manifest-verified, and attested, but the Windows
 artifacts are not Authenticode-signed and the macOS artifacts are not
 Developer ID-signed or notarized. Normal operating-system trust warnings
 may appear. Installation is per user and never requires elevation. The
 representative-hardware product-quality matrix was not completed for this
-tag; the [v0.8.8 notes](releases/v0.8.8.md) record that gap and the open
+tag; the [v0.8.9 notes](releases/v0.8.9.md) record that gap and the open
 print receipts.
 
 ## One-command install and update
@@ -17,10 +19,10 @@ print receipts.
 ### Windows 10 or 11, x64
 
 ```powershell
-irm https://github.com/blisspixel/viewr/releases/download/v0.8.8/install.ps1 | iex
+irm https://github.com/blisspixel/viewr/releases/download/v0.8.9/install.ps1 | iex
 ```
 
-The URL is the immutable v0.8.8 installer script, not a moving branch. The
+The URL is the immutable v0.8.9 installer script, not a moving branch. The
 script installs the newest stable release unless `-Version` is set.
 
 The installer:
@@ -41,9 +43,9 @@ page. The viewer does not check in the background.
 To install a specific version from a reviewed local copy of the script:
 
 ```powershell
-irm https://github.com/blisspixel/viewr/releases/download/v0.8.8/install.ps1 `
+irm https://github.com/blisspixel/viewr/releases/download/v0.8.9/install.ps1 `
   -OutFile $env:TEMP\viewr-install.ps1
-& $env:TEMP\viewr-install.ps1 -Version 0.8.8
+& $env:TEMP\viewr-install.ps1 -Version 0.8.9
 ```
 
 `-NoPath` skips the user PATH change, and `-NoShortcut` skips the Start menu
@@ -53,10 +55,10 @@ shortcut. `-InstallDir` is accepted only inside the current user's
 ### macOS and Linux
 
 ```sh
-curl -fsSL https://github.com/blisspixel/viewr/releases/download/v0.8.8/install.sh | sh
+curl -fsSL https://github.com/blisspixel/viewr/releases/download/v0.8.9/install.sh | sh
 ```
 
-The URL is the immutable v0.8.8 installer script, not a moving branch. The
+The URL is the immutable v0.8.9 installer script, not a moving branch. The
 script installs the newest stable release unless `VIEWR_VERSION` is set.
 
 The shell installer:
@@ -85,7 +87,7 @@ v0.7.7 needs glibc 2.39. musl users must build from source for now.
 To pin a release or override the user-local locations:
 
 ```sh
-VIEWR_VERSION=0.8.8 \
+VIEWR_VERSION=0.8.9 \
 VIEWR_INSTALL_ROOT="$HOME/.local/share/viewr" \
 VIEWR_BIN_DIR="$HOME/.local/bin" \
 sh install.sh
@@ -97,13 +99,13 @@ configuration. The installer reports this without editing profile files.
 ## Review before running
 
 Pipe-to-shell commands are convenient but execute installer code. The commands
-above download the immutable `v0.8.8` installer script rather than a moving
+above download the immutable `v0.8.9` installer script rather than a moving
 branch. The script installs the newest stable release unless `VIEWR_VERSION`
 or `-Version` selects one.
 To review it first:
 
 ```sh
-curl -fsSLO https://github.com/blisspixel/viewr/releases/download/v0.8.8/install.sh
+curl -fsSLO https://github.com/blisspixel/viewr/releases/download/v0.8.9/install.sh
 less install.sh
 sh install.sh
 ```
@@ -143,7 +145,7 @@ Extract the archive and keep `bin/viewr` and `bin/viewr-decode` side by side. Th
 archive also contains the project license, notice, third-party license inventory,
 security policy, canonical documentation, and a per-file release manifest.
 
-GitHub checksums and attestations improve integrity and provenance. The v0.8.8
+GitHub checksums and attestations improve integrity and provenance. The v0.8.9
 portable archives are not Authenticode-signed or Apple-notarized, so
 operating-system trust dialogs may still apply. Do not disable platform security
 controls to force a launch.
@@ -159,7 +161,7 @@ cd viewr
 cargo build --release --workspace --locked
 ```
 
-The v0.8.8 tag is the published preview. See the [changelog](../CHANGELOG.md)
+The v0.8.9 tag is prepared for publication. See the [changelog](../CHANGELOG.md)
 for any subsequent changes on main.
 
 The binaries are written to `target/release`. Keep the main executable and worker
@@ -301,7 +303,7 @@ not running. viewr uses the X server named by `DISPLAY` in that case rather than
 failing, and says so in the doctor report.
 
 The published v0.7.4 installer registers `com.github.blisspixel.viewr.desktop`.
-The v0.8.8 archive uses `io.github.blisspixel.viewr.desktop`. Neither
+The v0.8.9 archive uses `io.github.blisspixel.viewr.desktop`. Neither
 installation changes a default. File > Default
 Image Viewer offers commands matching its build. For current source builds,
 opt in explicitly:
@@ -394,18 +396,18 @@ be selected as a Finder default.
 Close viewr and change any file-type defaults first. Uninstalling viewr never
 changes file associations or deletes photos.
 
-The v0.8.8 installer removes an installer-owned directory, the command or PATH
+The v0.8.9 installer removes an installer-owned directory, the command or PATH
 entry that points at it, and the Linux launcher and icon or the Windows Start
 menu shortcut that opens it. A directory with any other file stays in place.
 Review the fixed-version script, then run:
 
 ```sh
-curl -fsSLO https://github.com/blisspixel/viewr/releases/download/v0.8.8/install.sh
+curl -fsSLO https://github.com/blisspixel/viewr/releases/download/v0.8.9/install.sh
 sh install.sh uninstall
 ```
 
 ```powershell
-irm https://github.com/blisspixel/viewr/releases/download/v0.8.8/install.ps1 `
+irm https://github.com/blisspixel/viewr/releases/download/v0.8.9/install.ps1 `
   -OutFile $env:TEMP\viewr-install.ps1
 & $env:TEMP\viewr-install.ps1 -Uninstall
 ```

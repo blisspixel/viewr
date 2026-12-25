@@ -309,7 +309,22 @@ pub(crate) fn observe_source_while(
     path: &Path,
     keep_going: impl FnMut() -> bool,
 ) -> RatingObservation {
-    observe_source_while_with_hook(source, path, || {}, keep_going)
+    observe_source_while_with_hook(source, path, || {}, true, keep_going)
+}
+
+/// Inspect one accepted rating inside an outer full-content witness bracket.
+///
+/// Callers must pass the source's accepted pathname and run a leading and
+/// trailing `source.version_is_current_while` check around the complete batch
+/// before exposing write capability. Every rating write still performs its own
+/// full content-witness check against `path`.
+#[must_use]
+pub(crate) fn observe_source_within_witness_bracket(
+    source: &ImageSource,
+    path: &Path,
+    keep_going: impl FnMut() -> bool,
+) -> RatingObservation {
+    observe_source_while_with_hook(source, path, || {}, false, keep_going)
 }
 
 #[cfg(test)]
@@ -318,16 +333,24 @@ fn observe_source_with_hook(
     path: &Path,
     before_final_version_check: impl FnOnce(),
 ) -> RatingObservation {
-    observe_source_while_with_hook(source, path, before_final_version_check, || true)
+    observe_source_while_with_hook(source, path, before_final_version_check, true, || true)
 }
 
 fn observe_source_while_with_hook(
     source: &ImageSource,
     path: &Path,
     before_final_version_check: impl FnOnce(),
+    verify_full_witness: bool,
     mut keep_going: impl FnMut() -> bool,
 ) -> RatingObservation {
-    if !source.version_is_current_while(&mut keep_going) {
+    let source_current = |keep_going: &mut _| {
+        if verify_full_witness {
+            source.version_is_current_while(keep_going)
+        } else {
+            source.native_version_and_path_current_while(keep_going)
+        }
+    };
+    if !source_current(&mut keep_going) {
         return unsafe_rating_observation();
     }
     let mut reader = match source.clone_for_decode() {
@@ -337,7 +360,7 @@ fn observe_source_while_with_hook(
     let header = read_jpeg_header(&mut reader);
     drop(reader);
     before_final_version_check();
-    if !source.version_is_current_while(&mut keep_going) {
+    if !source_current(&mut keep_going) {
         return unsafe_rating_observation();
     }
     let header = match header {
@@ -362,11 +385,14 @@ fn observe_source_while_with_hook(
         }
     };
     let state = rating_from_header(&header).unwrap_or(RatingState::Unsupported);
+    let path_match = if verify_full_witness {
+        source.matches_path_while(path, &mut keep_going)
+    } else {
+        source.matches_path_native_while(path, &mut keep_going)
+    };
     let capability = if matches!(state, RatingState::Unsupported | RatingState::Unreadable) {
         RatingWriteCapability::UnsupportedMetadata
-    } else if source.matches_path_while(path, &mut keep_going) != ImageSourceMatch::Same
-        || source.extra_hard_links()
-    {
+    } else if path_match != ImageSourceMatch::Same || source.extra_hard_links() {
         RatingWriteCapability::UnsafeSource
     } else {
         RatingWriteCapability::WritableJpeg

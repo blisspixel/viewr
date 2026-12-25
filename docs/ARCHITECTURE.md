@@ -254,13 +254,17 @@ Shipped:
   timestamp, and Linux change time can stay unchanged inside one coarse tick,
   each accepted source also retains an in-memory SHA-256 content witness.
   Windows computes it through CNG and other platforms use the same in-tree
-  digest. It is checked through serialized handle reads and is
+  digest (accelerated with SHA-NI on x86-64 and SHA-2 on Armv8 when detected).
+  It is checked through serialized handle reads and is
   never persisted, exposed, or used as an identifier. Source acceptance enforces
   the shared 512 MiB encoded-input ceiling before that streaming work. Decode
   generation cancellation is checked between fixed 64 KiB chunks, including
-  later witness comparisons. The replace-latest animation, details, and rating
-  task propagates the same generation check through every comparison and exits
-  between stages, so obsolete inspection cannot monopolize its sole executor.
+  later witness comparisons. The replace-latest animation, pages, details, and
+  rating task brackets its stages inside one leading and one trailing full
+  witness check, propagates the same generation check through every comparison,
+  and exits early on native version changes between stages, so obsolete
+  inspection cannot monopolize its sole executor. Every write and destructive-action path
+  still executes its own full content-witness check.
   Each replace-latest queue is supervised: a worker that stops, including one
   that unwinds, decrements a live-worker count, and the last one out closes the
   queue. A queue served by several workers therefore survives losing one, and a

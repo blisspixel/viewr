@@ -942,9 +942,6 @@ pub(crate) fn choose_jpeg_dct_scale(
         JpegScale::Quarter,
         JpegScale::ThreeEighths,
         JpegScale::Half,
-        JpegScale::FiveEighths,
-        JpegScale::ThreeQuarters,
-        JpegScale::SevenEighths,
     ] {
         let num = scale.numerator();
         let den = scale.denominator();
@@ -955,6 +952,92 @@ pub(crate) fn choose_jpeg_dct_scale(
         }
     }
     None
+}
+
+fn scaled_jpeg_sample_ratio_supported(ratio: zune_jpeg::SampleRatios) -> bool {
+    matches!(
+        ratio,
+        zune_jpeg::SampleRatios::None
+            | zune_jpeg::SampleRatios::H
+            | zune_jpeg::SampleRatios::V
+            | zune_jpeg::SampleRatios::HV
+    )
+}
+
+fn scaled_jpeg_budget_ok(scaled_width: u32, scaled_height: u32) -> bool {
+    // zune-jpeg allocates 6 bytes/pixel for its internal scaled scratch buffer
+    // in addition to our 3 bytes/pixel RGB output buffer.
+    u64::from(scaled_width)
+        .checked_mul(u64::from(scaled_height))
+        .and_then(|pixels| pixels.checked_mul(9))
+        .is_some_and(|bytes| bytes <= viewr_protocol::MAX_RGBA_BYTES)
+}
+
+/// Returns true only for single-scan baseline/extended-sequential JPEGs (SOF0/SOF1
+/// with every frame component in the first SOS scan), because zune-jpeg buffers
+/// full-resolution `i16` coefficients for progressive and multi-scan frames even
+/// on the reduced-IDCT path.
+fn jpeg_is_single_scan_baseline(encoded: &[u8]) -> bool {
+    if !encoded.starts_with(&[0xFF, 0xD8]) {
+        return false;
+    }
+    let mut pos = 2usize;
+    let mut sof_components: Option<u8> = None;
+    while pos < encoded.len() {
+        if encoded[pos] != 0xFF {
+            return false;
+        }
+        while pos < encoded.len() && encoded[pos] == 0xFF {
+            pos += 1;
+        }
+        let Some(&marker) = encoded.get(pos) else {
+            return false;
+        };
+        pos += 1;
+        if marker == 0x00 || marker == 0xD9 {
+            return false;
+        }
+        if marker == 0x01 || (0xD0..=0xD8).contains(&marker) {
+            continue;
+        }
+        let Some(len_bytes) = encoded.get(pos..pos + 2) else {
+            return false;
+        };
+        let seg_len = usize::from(u16::from_be_bytes([len_bytes[0], len_bytes[1]]));
+        if seg_len < 2 {
+            return false;
+        }
+        let Some(payload) = encoded.get(pos + 2..pos + seg_len) else {
+            return false;
+        };
+        match marker {
+            0xC0 | 0xC1 => {
+                if sof_components.is_some() || payload.len() < 6 {
+                    return false;
+                }
+                sof_components = Some(payload[5]);
+            }
+            0xC2 | 0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF => return false,
+            0xDA => {
+                return matches!(
+                    (sof_components, payload.first().copied()),
+                    (Some(expected), Some(ns)) if expected > 0 && ns == expected
+                );
+            }
+            _ => {}
+        }
+        pos += seg_len;
+    }
+    false
+}
+
+struct RawScaledJpeg {
+    pixels: Vec<u8>,
+    width: u32,
+    height: u32,
+    out_cs: zune_core::colorspace::ColorSpace,
+    icc: Option<Vec<u8>>,
+    orientation: image::metadata::Orientation,
 }
 
 impl DecodedImage {
@@ -1304,8 +1387,11 @@ impl DecodedImage {
         generation
             .ensure_current()
             .map_err(|error| Error::Decode(error.to_string()))?;
-        if let Some(scaled) = Self::try_decode_jpeg_scaled(&encoded, hint, generation)? {
-            return Ok(scaled);
+        if let Some(raw) = Self::try_decode_jpeg_scaled_raw(&encoded, hint, generation)? {
+            // Release both the encoded JPEG payload and zune-jpeg's internal
+            // scratch buffer before orienting and converting to RGBA8.
+            drop(encoded);
+            return Self::finish_scaled_jpeg(raw, generation);
         }
         // Drop the buffered copy before image-rs buffers its own copy so we
         // never retain two full JPEG payloads simultaneously on fallback.
@@ -1317,14 +1403,29 @@ impl DecodedImage {
         Self::decode_image_reader_with_eoi_checked(reader, generation, true)
     }
 
+    #[cfg(test)]
     fn try_decode_jpeg_scaled(
         encoded: &[u8],
         hint: JpegScaleHint,
         generation: DecodeGeneration<'_>,
     ) -> Result<Option<Self>, Error> {
+        let Some(raw) = Self::try_decode_jpeg_scaled_raw(encoded, hint, generation)? else {
+            return Ok(None);
+        };
+        Self::finish_scaled_jpeg(raw, generation).map(Some)
+    }
+
+    fn try_decode_jpeg_scaled_raw(
+        encoded: &[u8],
+        hint: JpegScaleHint,
+        generation: DecodeGeneration<'_>,
+    ) -> Result<Option<RawScaledJpeg>, Error> {
         use zune_core::bytestream::ZCursor;
         use zune_core::colorspace::ColorSpace;
 
+        if !jpeg_is_single_scan_baseline(encoded) {
+            return Ok(None);
+        }
         let options = zune_core::options::DecoderOptions::default()
             .set_strict_mode(false)
             .set_max_width(MAX_DECODE_DIMENSION as usize)
@@ -1333,6 +1434,12 @@ impl DecodedImage {
         decoder
             .decode_headers()
             .map_err(|error| Error::Decode(format!("decode failed: {error}")))?;
+        let Some(info) = decoder.info() else {
+            return Ok(None);
+        };
+        if !scaled_jpeg_sample_ratio_supported(info.sample_ratio) {
+            return Ok(None);
+        }
         let Some((w, h)) = decoder.dimensions() else {
             return Ok(None);
         };
@@ -1365,6 +1472,9 @@ impl DecodedImage {
             return Ok(None);
         };
         validate_dimensions(scaled_width, scaled_height)?;
+        if !scaled_jpeg_budget_ok(scaled_width, scaled_height) {
+            return Ok(None);
+        }
         let Some(buffer_len) = decoder.scaled_output_buffer_size(scale) else {
             return Ok(None);
         };
@@ -1376,25 +1486,41 @@ impl DecodedImage {
         decoder
             .decode_scaled_into(scale, &mut pixels)
             .map_err(|error| Error::Decode(format!("decode failed: {error}")))?;
+        drop(decoder);
         generation
             .ensure_current()
             .map_err(|error| Error::Decode(error.to_string()))?;
-        let mut dynamic_image = match out_cs {
-            ColorSpace::RGB => image::RgbImage::from_raw(scaled_width, scaled_height, pixels)
+        Ok(Some(RawScaledJpeg {
+            pixels,
+            width: scaled_width,
+            height: scaled_height,
+            out_cs,
+            icc,
+            orientation,
+        }))
+    }
+
+    fn finish_scaled_jpeg(
+        raw: RawScaledJpeg,
+        generation: DecodeGeneration<'_>,
+    ) -> Result<Self, Error> {
+        use zune_core::colorspace::ColorSpace;
+
+        let mut dynamic_image = match raw.out_cs {
+            ColorSpace::RGB => image::RgbImage::from_raw(raw.width, raw.height, raw.pixels)
                 .map(image::DynamicImage::ImageRgb8),
-            ColorSpace::Luma => image::GrayImage::from_raw(scaled_width, scaled_height, pixels)
+            ColorSpace::Luma => image::GrayImage::from_raw(raw.width, raw.height, raw.pixels)
                 .map(image::DynamicImage::ImageLuma8),
             _ => unreachable!("filtered to supported colorspaces above"),
         }
         .ok_or_else(|| Error::Decode("decoded scaled JPEG buffer size mismatch".into()))?;
-        dynamic_image.apply_orientation(orientation);
-        let color_normalizer = icc.as_deref().map_or_else(
+        dynamic_image.apply_orientation(raw.orientation);
+        let color_normalizer = raw.icc.as_deref().map_or_else(
             ColorNormalizer::assumed_srgb,
             ColorNormalizer::from_icc_profile,
         );
         color_normalizer
             .normalize_if_current(SourceImage::from_dynamic_image(dynamic_image)?, generation)
-            .map(Some)
             .map_err(|error| Error::Decode(error.to_string()))
     }
 
@@ -7468,9 +7594,10 @@ mod tests {
             Some(JpegScale::Quarter)
         );
         assert_eq!(choose_jpeg_dct_scale(800, 600, thumb), None);
+        assert_eq!(choose_jpeg_dct_scale(256, 256, thumb), None);
         assert_eq!(
-            choose_jpeg_dct_scale(256, 256, thumb),
-            Some(JpegScale::FiveEighths)
+            choose_jpeg_dct_scale(288, 288, thumb),
+            Some(JpegScale::Half)
         );
         assert_eq!(choose_jpeg_dct_scale(160, 160, thumb), None);
         // Non-MCU-multiple dimensions fall back cleanly to full decode.
@@ -7652,5 +7779,54 @@ mod tests {
         )
         .unwrap();
         assert_eq!((misnamed.width, misnamed.height), (12, 8));
+    }
+
+    #[test]
+    fn scaled_jpeg_gates_sample_ratios_and_memory_budget() {
+        use super::{scaled_jpeg_budget_ok, scaled_jpeg_sample_ratio_supported};
+        use zune_jpeg::SampleRatios;
+
+        assert!(scaled_jpeg_sample_ratio_supported(SampleRatios::None));
+        assert!(scaled_jpeg_sample_ratio_supported(SampleRatios::H));
+        assert!(scaled_jpeg_sample_ratio_supported(SampleRatios::V));
+        assert!(scaled_jpeg_sample_ratio_supported(SampleRatios::HV));
+        assert!(!scaled_jpeg_sample_ratio_supported(SampleRatios::Generic(
+            3, 1
+        )));
+        assert!(!scaled_jpeg_sample_ratio_supported(SampleRatios::Generic(
+            3, 2
+        )));
+
+        // 9 bytes/pixel (6 scratch + 3 RGB) must fit inside MAX_RGBA_BYTES.
+        assert!(scaled_jpeg_budget_ok(8000, 6000));
+        assert!(!scaled_jpeg_budget_ok(16384, 16384));
+        assert!(!scaled_jpeg_budget_ok(u32::MAX, 2));
+
+        // Single-scan baseline JPEG is accepted; progressive SOF2 and multi-scan
+        // baseline SOS (Ns < Nf) are rejected before coefficient allocation.
+        let baseline = synthetic_gradient_jpeg(64, 64);
+        assert!(super::jpeg_is_single_scan_baseline(&baseline));
+
+        let mut progressive = baseline.clone();
+        if let Some(pos) = progressive.windows(2).position(|w| w == [0xFF, 0xC0]) {
+            progressive[pos + 1] = 0xC2;
+        }
+        assert!(!super::jpeg_is_single_scan_baseline(&progressive));
+        assert!(
+            DecodedImage::try_decode_jpeg_scaled(
+                &progressive,
+                super::JpegScaleHint::for_min_long_edge(16),
+                super::DecodeGeneration::unconditional(),
+            )
+            .unwrap()
+            .is_none()
+        );
+
+        let mut multi_scan = baseline;
+        if let Some(pos) = multi_scan.windows(2).position(|w| w == [0xFF, 0xDA]) {
+            // Change SOS component count Ns (offset +4 after marker + 2-byte length) to 1.
+            multi_scan[pos + 4] = 1;
+        }
+        assert!(!super::jpeg_is_single_scan_baseline(&multi_scan));
     }
 }

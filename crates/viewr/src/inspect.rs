@@ -194,10 +194,15 @@ impl InspectState {
     /// `[clipping_zebras, focus_peaking, peaking_threshold, 0.0]`.
     #[must_use]
     pub fn shader_params(&self) -> [f32; 4] {
+        let threshold = if self.peaking_threshold.is_finite() {
+            self.peaking_threshold.clamp(0.05, 1.0)
+        } else {
+            DEFAULT_PEAKING_THRESHOLD
+        };
         [
             if self.clipping_zebras { 1.0 } else { 0.0 },
             if self.focus_peaking { 1.0 } else { 0.0 },
-            self.peaking_threshold.clamp(0.05, 1.0),
+            threshold,
             0.0,
         ]
     }
@@ -272,7 +277,7 @@ pub(crate) fn compute_loupe_transform(
     let target_zoom = if saved.zoom < actual_zoom * 0.98 {
         actual_zoom
     } else {
-        (actual_zoom * 2.0).clamp(saved.zoom, MAX_ZOOM)
+        (actual_zoom * 2.0).clamp(saved.zoom.min(MAX_ZOOM), MAX_ZOOM)
     };
     let cursor_ndc = cursor_to_ndc(cursor_px, viewport)?;
     let factor = target_zoom / saved.zoom;
@@ -463,5 +468,33 @@ mod tests {
         )
         .expect("loupe boost");
         assert!((boosted.zoom - 8.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn non_finite_peaking_threshold_and_excess_zoom_do_not_panic() {
+        let state = InspectState {
+            clipping_zebras: false,
+            focus_peaking: true,
+            peaking_threshold: f32::NAN,
+        };
+        assert_eq!(state.shader_params()[2], DEFAULT_PEAKING_THRESHOLD);
+
+        let excessive = SavedViewTransform {
+            zoom: super::MAX_ZOOM * 4.0,
+            offset_x: 0.0,
+            offset_y: 0.0,
+        };
+        let target = compute_loupe_transform(
+            excessive,
+            (1000, 750),
+            (4000, 3000),
+            false,
+            ViewportInsets::default(),
+            FitLimit::Fill,
+            (500.0, 375.0),
+            32.0,
+        )
+        .expect("excess zoom clamps cleanly");
+        assert!((target.zoom - super::MAX_ZOOM).abs() < 1e-4);
     }
 }

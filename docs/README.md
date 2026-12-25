@@ -38,6 +38,9 @@ Start with the document that matches the task.
 
 - [Roadmap](ROADMAP.md): the current release dashboard, version update points,
   ordered next steps, completed phases, and explicit non-goals.
+- [v0.8.9 release notes](releases/v0.8.9.md) cover the RAW+JPEG pair culling,
+  ranged RAW preview IPC, DCF Adobe RGB, prefetch/polling, Print soft-proofing,
+  and hardening candidate.
 - [v0.8.8 release notes](releases/v0.8.8.md) cover the Linux ARM64 archive,
   witness SHA-256, scaled JPEG thumbnail and collage, parsing-hardening, and
   fuzzing patch now available in the published archives.

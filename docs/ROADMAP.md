@@ -19,11 +19,11 @@ Two rules hold across every phase:
 | Item | State |
 | --- | --- |
 | Published install target | Immutable [v0.8.8](https://github.com/blisspixel/viewr/releases/tag/v0.8.8), adding Linux ARM64 portable archives, witness-bracketed auxiliary loading with hardware SHA-256, scaled JPEG thumbnails/collage, parsing hardening, and two new fuzz targets |
-| Workspace version | `0.8.8`, the published preview |
-| Source after that tag | The publication record adds verification results. The binaries match the tag. |
+| Workspace version | `0.8.9`, the RAW+JPEG pair culling, ranged RAW preview IPC, DCF Adobe RGB, prefetch/polling, Print soft-proofing, and hardening candidate |
+| Source after that tag | The candidate adds RAW+JPEG pair culling (#438), ranged embedded RAW preview IPC, DCF 2.0 Adobe RGB, off-UI opacity, version-first polling, display-size JPEG neighbor prefetch, Print preview ICC soft-proofing and wide-gamut color foundations, and refreshed screenshots and docs (#442), decoder/heal/edit/print/animation hardening (#443), and the Rust 1.101.0 toolchain update (#434). |
 | Active milestone | **v0.9.0** publisher authentication (Windows Authenticode, macOS Developer ID signing and notarization, verified Linux package) plus remaining representative-hardware and assistive-technology acceptance rows |
 | Next version update | Advance to v0.9.0 only in a reviewed release-preparation change after signing credentials and acceptance gates are ready |
-| Next tag allowed | **v0.9.0** after publisher authentication and remaining acceptance gates close. Narrow patches for shipped defects follow the same verification process. |
+| Next tag allowed | **v0.9.0** after publisher authentication and remaining acceptance gates close. Narrow patches for shipped defects follow the same verification process (`v0.8.9` candidate in review). |
 | Later tags | Blocked until every earlier minor gate is closed |
 
 Phases 0 through 5 and Phase 7 are complete for their local repository scope.

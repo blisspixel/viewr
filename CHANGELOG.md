@@ -5,8 +5,13 @@ and organized by user-visible concern.
 
 ## Unreleased
 
-- Fix the Linux ARM64 source build. An X11 display-profile binding assumed that C `char` is signed.
-- Build, check and publish a Linux ARM64 archive, and select it in `install.sh`.
+## 0.8.8 - 2026-12-25
+
+- Fix the Linux ARM64 source build where an X11 display-profile binding assumed signed C `char`, and publish `aarch64-unknown-linux-gnu` portable archives selected automatically by `install.sh` (#424, #428, Part of #427).
+- Cut redundant SHA-256 passes during image inspection with witness-bracketed auxiliary loading (keeping full SHA-256 verification at write and destructive boundaries), add runtime-detected hardware SHA-256 on non-Windows x86-64 (SHA-NI/SSE4.1/SSSE3) and AArch64 (Armv8 SHA-2) with scalar fallback, wait on rating keys during pending auxiliary loads (`RatingObservationStatus::Pending`), and scope prefetch budget deferrals to the current selection (#430).
+- Decode filmstrip thumbnails and full-image collage slots at whole-MCU-safe reduced IDCT scales via direct `zune-core`/`zune-jpeg` with bounded fallback to full decode, keeping primary viewing, zoom, loupe, Crop, Spot Heal, Save As, Print, Compare, and neighbor prefetch at full resolution (#431).
+- Harden CR3 `uuid` box and `extract_cr3_jpeg_box` bounds checks, reject duplicate `SOF` markers and use checked segment/`ByteOrder` arithmetic in `jpeg_strip`, fix `inscribed_crop_rect` lower clamping for extreme rotated panoramas, re-parse rewritten XMP packets to fail closed on XML limits, and add `jpeg_strip` and `ratings_xmp` `cargo-fuzz` targets with synthetic seeds and static `include_bytes!` replay tests (#432).
+- Skip corrupt coverage profiles from killed helper processes (#426), move Dependabot to daily updates covering Cargo, fuzz, GitHub Actions, pip quality tools, and the Rust toolchain (#429, Closes #420), update `taiki-e/install-action` to v2.91.6 (#421), and update `libc` to 0.2.192 with refreshed dependency records (#422).
 
 ## 0.8.7 - 2026-12-21
 

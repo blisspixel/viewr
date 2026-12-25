@@ -757,6 +757,22 @@ impl ImageSource {
             })
     }
 
+    /// Check native handle and pathname version evidence without recomputing
+    /// the full content witness. Intended only for early exits inside an outer
+    /// leading-and-trailing [`Self::version_is_current_while`] bracket.
+    #[must_use]
+    pub(crate) fn native_version_and_path_current_while(
+        &self,
+        mut keep_going: impl FnMut() -> bool,
+    ) -> bool {
+        self.native_version_is_current_while(&mut keep_going)
+            && self.accepted_path.as_deref().is_none_or(|path| {
+                !self.markable
+                    || self.matches_path_inner(path, false, true, &mut keep_going)
+                        == ImageSourceMatch::Same
+            })
+    }
+
     fn native_version_is_current_while(&self, keep_going: &mut impl FnMut() -> bool) -> bool {
         let Some(expected_version) = self.version else {
             return false;
@@ -928,6 +944,19 @@ impl ImageSource {
         mut keep_going: impl FnMut() -> bool,
     ) -> ImageSourceMatch {
         self.matches_path_inner(path, true, true, &mut keep_going)
+    }
+
+    /// Compare `path` using native identity and version evidence only.
+    ///
+    /// Callers must enclose this in leading and trailing full content-witness
+    /// checks before granting write capability.
+    #[must_use]
+    pub(crate) fn matches_path_native_while(
+        &self,
+        path: &Path,
+        mut keep_going: impl FnMut() -> bool,
+    ) -> ImageSourceMatch {
+        self.matches_path_inner(path, false, true, &mut keep_going)
     }
 
     fn matches_path_inner(
@@ -2288,17 +2317,26 @@ impl ContentSha256 {
     }
 
     fn update(&mut self, mut data: &[u8]) {
-        while !data.is_empty() {
+        if self.buffered != 0 {
             let space = self.buffer.len() - self.buffered;
             let take = space.min(data.len());
             self.buffer[self.buffered..self.buffered + take].copy_from_slice(&data[..take]);
             self.buffered += take;
             data = &data[take..];
             if self.buffered == self.buffer.len() {
-                self.compress();
+                compress_block(&mut self.state, &self.buffer);
                 self.buffered = 0;
                 self.bytes = self.bytes.saturating_add(64);
             }
+        }
+        let (blocks, remainder) = data.as_chunks::<64>();
+        for block in blocks {
+            compress_block(&mut self.state, block);
+            self.bytes = self.bytes.saturating_add(64);
+        }
+        if !remainder.is_empty() {
+            self.buffer[..remainder.len()].copy_from_slice(remainder);
+            self.buffered = remainder.len();
         }
     }
 
@@ -2311,13 +2349,13 @@ impl ContentSha256 {
         self.buffered += 1;
         if self.buffered > 56 {
             self.buffer[self.buffered..].fill(0);
-            self.compress();
+            compress_block(&mut self.state, &self.buffer);
             self.buffer.fill(0);
         } else {
             self.buffer[self.buffered..].fill(0);
         }
         self.buffer[56..].copy_from_slice(&bit_len.to_be_bytes());
-        self.compress();
+        compress_block(&mut self.state, &self.buffer);
         let mut digest = [0_u8; SHA256_BYTES];
         for (index, word) in self.state.iter().enumerate() {
             let start = index * 4;
@@ -2325,77 +2363,276 @@ impl ContentSha256 {
         }
         digest
     }
+}
 
-    #[allow(clippy::many_single_char_names, clippy::unreadable_literal)]
-    fn compress(&mut self) {
-        const K: [u32; 64] = [
-            0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
-            0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
-            0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
-            0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
-            0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
-            0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
-            0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
-            0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-            0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
-            0xc67178f2,
-        ];
-        let mut schedule = [0_u32; 64];
-        for (index, word) in schedule.iter_mut().enumerate().take(16) {
-            let start = index * 4;
-            let mut bytes = [0_u8; 4];
-            bytes.copy_from_slice(&self.buffer[start..start + 4]);
-            *word = u32::from_be_bytes(bytes);
+#[cfg(any(test, not(target_os = "windows")))]
+#[allow(clippy::unreadable_literal)]
+const SHA256_K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+#[cfg(any(test, not(target_os = "windows")))]
+fn compress_block(state: &mut [u32; 8], block: &[u8; 64]) {
+    #[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
+    {
+        static HAS_X86_SHA: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *HAS_X86_SHA.get_or_init(|| {
+            std::arch::is_x86_feature_detected!("sha")
+                && std::arch::is_x86_feature_detected!("sse4.1")
+                && std::arch::is_x86_feature_detected!("ssse3")
+        }) {
+            // SAFETY: Runtime feature detection above confirmed SHA, SSE4.1,
+            // and SSSE3 support before invoking the target-feature function.
+            #[allow(unsafe_code)] // invokes SHA-NI block compression after CPU feature detection
+            unsafe {
+                compress_block_x86_sha(state, block);
+            }
+            return;
         }
-        for index in 16..64 {
-            let s0 = schedule[index - 15].rotate_right(7)
-                ^ schedule[index - 15].rotate_right(18)
-                ^ (schedule[index - 15] >> 3);
-            let s1 = schedule[index - 2].rotate_right(17)
-                ^ schedule[index - 2].rotate_right(19)
-                ^ (schedule[index - 2] >> 10);
-            schedule[index] = schedule[index - 16]
-                .wrapping_add(s0)
-                .wrapping_add(schedule[index - 7])
-                .wrapping_add(s1);
-        }
-        let mut a = self.state[0];
-        let mut b = self.state[1];
-        let mut c = self.state[2];
-        let mut d = self.state[3];
-        let mut e = self.state[4];
-        let mut f = self.state[5];
-        let mut g = self.state[6];
-        let mut h = self.state[7];
-        for index in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let choose = (e & f) ^ (!e & g);
-            let temp1 = h
-                .wrapping_add(s1)
-                .wrapping_add(choose)
-                .wrapping_add(K[index])
-                .wrapping_add(schedule[index]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let majority = (a & b) ^ (a & c) ^ (b & c);
-            let temp2 = s0.wrapping_add(majority);
-            h = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(temp1);
-            d = c;
-            c = b;
-            b = a;
-            a = temp1.wrapping_add(temp2);
-        }
-        self.state[0] = self.state[0].wrapping_add(a);
-        self.state[1] = self.state[1].wrapping_add(b);
-        self.state[2] = self.state[2].wrapping_add(c);
-        self.state[3] = self.state[3].wrapping_add(d);
-        self.state[4] = self.state[4].wrapping_add(e);
-        self.state[5] = self.state[5].wrapping_add(f);
-        self.state[6] = self.state[6].wrapping_add(g);
-        self.state[7] = self.state[7].wrapping_add(h);
     }
+    #[cfg(all(target_arch = "aarch64", not(target_os = "windows")))]
+    {
+        static HAS_AARCH64_SHA2: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *HAS_AARCH64_SHA2.get_or_init(|| std::arch::is_aarch64_feature_detected!("sha2")) {
+            // SAFETY: Runtime feature detection above confirmed Armv8 SHA-2
+            // support before invoking the target-feature function.
+            #[allow(unsafe_code)] // invokes Armv8 SHA-2 compression after CPU feature detection
+            unsafe {
+                compress_block_aarch64_sha2(state, block);
+            }
+            return;
+        }
+    }
+    compress_block_scalar(state, block);
+}
+
+#[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
+#[target_feature(enable = "sha,sse4.1,ssse3")]
+fn compress_block_x86_sha(state: &mut [u32; 8], block: &[u8; 64]) {
+    use std::arch::x86_64::{
+        _mm_add_epi32, _mm_alignr_epi8, _mm_extract_epi32, _mm_set_epi32, _mm_sha256msg1_epu32,
+        _mm_sha256msg2_epu32, _mm_sha256rnds2_epu32, _mm_shuffle_epi32,
+    };
+
+    let load_be = |start: usize| {
+        let word = |offset: usize| {
+            u32::from_be_bytes([
+                block[offset],
+                block[offset + 1],
+                block[offset + 2],
+                block[offset + 3],
+            ])
+            .cast_signed()
+        };
+        _mm_set_epi32(
+            word(start + 12),
+            word(start + 8),
+            word(start + 4),
+            word(start),
+        )
+    };
+    let k_vec = |start: usize| {
+        _mm_set_epi32(
+            SHA256_K[start + 3].cast_signed(),
+            SHA256_K[start + 2].cast_signed(),
+            SHA256_K[start + 1].cast_signed(),
+            SHA256_K[start].cast_signed(),
+        )
+    };
+
+    let mut state0 = _mm_set_epi32(
+        state[0].cast_signed(),
+        state[1].cast_signed(),
+        state[4].cast_signed(),
+        state[5].cast_signed(),
+    );
+    let mut state1 = _mm_set_epi32(
+        state[2].cast_signed(),
+        state[3].cast_signed(),
+        state[6].cast_signed(),
+        state[7].cast_signed(),
+    );
+
+    let mut w0 = load_be(0);
+    let mut w1 = load_be(16);
+    let mut w2 = load_be(32);
+    let mut w3 = load_be(48);
+
+    macro_rules! four_rounds {
+        ($msg:expr, $k_start:expr) => {{
+            let wk = _mm_add_epi32($msg, k_vec($k_start));
+            state1 = _mm_sha256rnds2_epu32(state1, state0, wk);
+            let wk_hi = _mm_shuffle_epi32(wk, 0x0E);
+            state0 = _mm_sha256rnds2_epu32(state0, state1, wk_hi);
+        }};
+    }
+
+    for group in 0..16 {
+        let current = match group % 4 {
+            0 => w0,
+            1 => w1,
+            2 => w2,
+            _ => w3,
+        };
+        four_rounds!(current, group * 4);
+        if group < 12 {
+            let (m0, m1, m2, m3) = match group % 4 {
+                0 => (w0, w1, w2, w3),
+                1 => (w1, w2, w3, w0),
+                2 => (w2, w3, w0, w1),
+                _ => (w3, w0, w1, w2),
+            };
+            let t = _mm_sha256msg1_epu32(m0, m1);
+            let w9_12 = _mm_alignr_epi8(m3, m2, 4);
+            let next = _mm_sha256msg2_epu32(_mm_add_epi32(t, w9_12), m3);
+            match group % 4 {
+                0 => w0 = next,
+                1 => w1 = next,
+                2 => w2 = next,
+                _ => w3 = next,
+            }
+        }
+    }
+
+    state[0] = state[0].wrapping_add(_mm_extract_epi32::<3>(state0).cast_unsigned());
+    state[1] = state[1].wrapping_add(_mm_extract_epi32::<2>(state0).cast_unsigned());
+    state[2] = state[2].wrapping_add(_mm_extract_epi32::<3>(state1).cast_unsigned());
+    state[3] = state[3].wrapping_add(_mm_extract_epi32::<2>(state1).cast_unsigned());
+    state[4] = state[4].wrapping_add(_mm_extract_epi32::<1>(state0).cast_unsigned());
+    state[5] = state[5].wrapping_add(_mm_extract_epi32::<0>(state0).cast_unsigned());
+    state[6] = state[6].wrapping_add(_mm_extract_epi32::<1>(state1).cast_unsigned());
+    state[7] = state[7].wrapping_add(_mm_extract_epi32::<0>(state1).cast_unsigned());
+}
+
+#[cfg(all(target_arch = "aarch64", not(target_os = "windows")))]
+#[target_feature(enable = "sha2")]
+fn compress_block_aarch64_sha2(state: &mut [u32; 8], block: &[u8; 64]) {
+    use std::arch::aarch64::{
+        vaddq_u32, vdupq_n_u32, vgetq_lane_u32, vsetq_lane_u32, vsha256h2q_u32, vsha256hq_u32,
+        vsha256su0q_u32, vsha256su1q_u32,
+    };
+
+    let pack = |words: [u32; 4]| {
+        let v = vdupq_n_u32(0);
+        let v = vsetq_lane_u32::<0>(words[0], v);
+        let v = vsetq_lane_u32::<1>(words[1], v);
+        let v = vsetq_lane_u32::<2>(words[2], v);
+        vsetq_lane_u32::<3>(words[3], v)
+    };
+    let load_be = |start: usize| {
+        let word = |offset: usize| {
+            u32::from_be_bytes([
+                block[offset],
+                block[offset + 1],
+                block[offset + 2],
+                block[offset + 3],
+            ])
+        };
+        pack([
+            word(start),
+            word(start + 4),
+            word(start + 8),
+            word(start + 12),
+        ])
+    };
+
+    let mut abcd = pack([state[0], state[1], state[2], state[3]]);
+    let mut efgh = pack([state[4], state[5], state[6], state[7]]);
+    let mut w = [load_be(0), load_be(16), load_be(32), load_be(48)];
+
+    for group in 0..16 {
+        let k_start = group * 4;
+        let k_vec = pack([
+            SHA256_K[k_start],
+            SHA256_K[k_start + 1],
+            SHA256_K[k_start + 2],
+            SHA256_K[k_start + 3],
+        ]);
+        let wk = vaddq_u32(w[group % 4], k_vec);
+        let prev_abcd = abcd;
+        abcd = vsha256hq_u32(prev_abcd, efgh, wk);
+        efgh = vsha256h2q_u32(efgh, prev_abcd, wk);
+        if group < 12 {
+            let t = vsha256su0q_u32(w[group % 4], w[(group + 1) % 4]);
+            w[group % 4] = vsha256su1q_u32(t, w[(group + 2) % 4], w[(group + 3) % 4]);
+        }
+    }
+
+    state[0] = state[0].wrapping_add(vgetq_lane_u32::<0>(abcd));
+    state[1] = state[1].wrapping_add(vgetq_lane_u32::<1>(abcd));
+    state[2] = state[2].wrapping_add(vgetq_lane_u32::<2>(abcd));
+    state[3] = state[3].wrapping_add(vgetq_lane_u32::<3>(abcd));
+    state[4] = state[4].wrapping_add(vgetq_lane_u32::<0>(efgh));
+    state[5] = state[5].wrapping_add(vgetq_lane_u32::<1>(efgh));
+    state[6] = state[6].wrapping_add(vgetq_lane_u32::<2>(efgh));
+    state[7] = state[7].wrapping_add(vgetq_lane_u32::<3>(efgh));
+}
+
+#[cfg(any(test, not(target_os = "windows")))]
+#[allow(clippy::many_single_char_names)]
+fn compress_block_scalar(state: &mut [u32; 8], block: &[u8; 64]) {
+    let mut schedule = [0_u32; 64];
+    for (index, word) in schedule.iter_mut().enumerate().take(16) {
+        let start = index * 4;
+        let mut bytes = [0_u8; 4];
+        bytes.copy_from_slice(&block[start..start + 4]);
+        *word = u32::from_be_bytes(bytes);
+    }
+    for index in 16..64 {
+        let s0 = schedule[index - 15].rotate_right(7)
+            ^ schedule[index - 15].rotate_right(18)
+            ^ (schedule[index - 15] >> 3);
+        let s1 = schedule[index - 2].rotate_right(17)
+            ^ schedule[index - 2].rotate_right(19)
+            ^ (schedule[index - 2] >> 10);
+        schedule[index] = schedule[index - 16]
+            .wrapping_add(s0)
+            .wrapping_add(schedule[index - 7])
+            .wrapping_add(s1);
+    }
+    let mut a = state[0];
+    let mut b = state[1];
+    let mut c = state[2];
+    let mut d = state[3];
+    let mut e = state[4];
+    let mut f = state[5];
+    let mut g = state[6];
+    let mut h = state[7];
+    for index in 0..64 {
+        let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+        let choose = (e & f) ^ (!e & g);
+        let temp1 = h
+            .wrapping_add(s1)
+            .wrapping_add(choose)
+            .wrapping_add(SHA256_K[index])
+            .wrapping_add(schedule[index]);
+        let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+        let majority = (a & b) ^ (a & c) ^ (b & c);
+        let temp2 = s0.wrapping_add(majority);
+        h = g;
+        g = f;
+        f = e;
+        e = d.wrapping_add(temp1);
+        d = c;
+        c = b;
+        b = a;
+        a = temp1.wrapping_add(temp2);
+    }
+    state[0] = state[0].wrapping_add(a);
+    state[1] = state[1].wrapping_add(b);
+    state[2] = state[2].wrapping_add(c);
+    state[3] = state[3].wrapping_add(d);
+    state[4] = state[4].wrapping_add(e);
+    state[5] = state[5].wrapping_add(f);
+    state[6] = state[6].wrapping_add(g);
+    state[7] = state[7].wrapping_add(h);
 }
 
 #[cfg(any(test, not(target_os = "windows")))]
@@ -2410,11 +2647,28 @@ impl WitnessDigest for ContentSha256 {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_SHA256_PASS_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_test_sha256_pass_count() {
+    TEST_SHA256_PASS_COUNT.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn test_sha256_pass_count() -> usize {
+    TEST_SHA256_PASS_COUNT.with(std::cell::Cell::get)
+}
+
 fn sha256_file_while(
     file: &std::fs::File,
     max_bytes: u64,
     mut keep_going: impl FnMut() -> bool,
 ) -> io::Result<[u8; SHA256_BYTES]> {
+    #[cfg(test)]
+    TEST_SHA256_PASS_COUNT.with(|count| count.set(count.get().saturating_add(1)));
     #[cfg(target_os = "windows")]
     {
         let algorithm = Sha256Algorithm::open()?;
@@ -4139,6 +4393,108 @@ mod tests {
                 0x7a, 0xfe, 0xe9, 0xd1,
             ]
         );
+    }
+
+    #[test]
+    fn content_sha256_matches_scalar_oracle_across_lengths_and_chunks() {
+        fn scalar_digest(bytes: &[u8]) -> [u8; 32] {
+            let mut state = [
+                0x6a09_e667_u32,
+                0xbb67_ae85,
+                0x3c6e_f372,
+                0xa54f_f53a,
+                0x510e_527f,
+                0x9b05_688c,
+                0x1f83_d9ab,
+                0x5be0_cd19,
+            ];
+            let mut buffer = [0_u8; 64];
+            let mut buffered = 0_usize;
+            let mut total = 0_u64;
+            for chunk in bytes.chunks(64) {
+                if chunk.len() == 64 {
+                    let block: &[u8; 64] = chunk.try_into().expect("64-byte chunk");
+                    super::compress_block_scalar(&mut state, block);
+                    total += 64;
+                } else {
+                    buffer[..chunk.len()].copy_from_slice(chunk);
+                    buffered = chunk.len();
+                    total += chunk.len() as u64;
+                }
+            }
+            let bit_length = total.wrapping_mul(8);
+            buffer[buffered] = 0x80;
+            buffered += 1;
+            if buffered > 56 {
+                buffer[buffered..].fill(0);
+                super::compress_block_scalar(&mut state, &buffer);
+                buffered = 0;
+            }
+            buffer[buffered..56].fill(0);
+            buffer[56..64].copy_from_slice(&bit_length.to_be_bytes());
+            super::compress_block_scalar(&mut state, &buffer);
+            let mut out = [0_u8; 32];
+            for (index, word) in state.iter().enumerate() {
+                out[index * 4..index * 4 + 4].copy_from_slice(&word.to_be_bytes());
+            }
+            out
+        }
+
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut payload = vec![0_u8; 128 * 1024];
+        for byte in &mut payload {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            *byte = (seed >> 33) as u8;
+        }
+
+        for len in (0..=256).chain([511, 512, 513, 4096, 65_535, 65_536, 128 * 1024]) {
+            let expected = scalar_digest(&payload[..len]);
+            let mut whole = super::ContentSha256::new();
+            whole.update(&payload[..len]);
+            assert_eq!(whole.finish(), expected, "single-shot len={len}");
+        }
+
+        for chunk_size in [1, 3, 7, 13, 63, 64, 65, 127, 4096] {
+            let sample = &payload[..4099];
+            let expected = scalar_digest(sample);
+            let mut streamed = super::ContentSha256::new();
+            for piece in sample.chunks(chunk_size) {
+                streamed.update(piece);
+            }
+            assert_eq!(streamed.finish(), expected, "chunk_size={chunk_size}");
+        }
+
+        // Explicitly exercise the hardware block compressor when supported on this host.
+        #[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
+        if std::arch::is_x86_feature_detected!("sha")
+            && std::arch::is_x86_feature_detected!("sse4.1")
+            && std::arch::is_x86_feature_detected!("ssse3")
+        {
+            let mut hw_state = super::ContentSha256::new().state;
+            let mut sw_state = hw_state;
+            let block: &[u8; 64] = payload[..64].try_into().expect("64-byte block");
+            // SAFETY: Runtime feature detection above confirmed SHA, SSE4.1, and SSSE3.
+            #[allow(unsafe_code)]
+            // verifies SHA-NI block compression directly against scalar oracle
+            unsafe {
+                super::compress_block_x86_sha(&mut hw_state, block);
+            }
+            super::compress_block_scalar(&mut sw_state, block);
+            assert_eq!(hw_state, sw_state);
+        }
+        #[cfg(all(target_arch = "aarch64", not(target_os = "windows")))]
+        if std::arch::is_aarch64_feature_detected!("sha2") {
+            let mut hw_state = super::ContentSha256::new().state;
+            let mut sw_state = hw_state;
+            let block: &[u8; 64] = payload[..64].try_into().expect("64-byte block");
+            // SAFETY: Runtime feature detection above confirmed Armv8 SHA-2.
+            #[allow(unsafe_code)] // verifies Armv8 SHA-2 compression directly against scalar oracle
+            unsafe {
+                super::compress_block_aarch64_sha2(&mut hw_state, block);
+            }
+            super::compress_block_scalar(&mut sw_state, block);
+            assert_eq!(hw_state, sw_state);
+        }
     }
 
     #[test]

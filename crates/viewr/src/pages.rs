@@ -51,31 +51,18 @@ pub(crate) struct DecodedPages {
 }
 
 impl DecodedPages {
-    /// Decode TIFF pages or ICO frames. A still container returns `Ok(None)`.
-    pub(crate) fn load_background_if_current(
+    /// Decode TIFF pages or ICO frames inside an outer full-content witness bracket.
+    ///
+    /// Callers must run a leading and trailing `source.version_is_current_while`
+    /// check around the complete batch before publishing any returned pages.
+    pub(crate) fn load_background_within_witness_bracket(
         path: &Path,
         source: &crate::fs::ImageSource,
         current_generation: &AtomicU64,
         generation: u64,
-    ) -> Result<Option<Self>, Error> {
-        Self::load_background_if_current_with_hook(
-            path,
-            source,
-            current_generation,
-            generation,
-            || {},
-        )
-    }
-
-    fn load_background_if_current_with_hook(
-        path: &Path,
-        source: &crate::fs::ImageSource,
-        current_generation: &AtomicU64,
-        generation: u64,
-        before_final_version_check: impl FnOnce(),
     ) -> Result<Option<Self>, Error> {
         let is_current = || current_generation.load(Ordering::Acquire) == generation;
-        if !source.version_is_current_while(is_current) {
+        if !source.native_version_and_path_current_while(is_current) {
             return Ok(None);
         }
         let file = source
@@ -84,8 +71,7 @@ impl DecodedPages {
         let pages = crate::decode::with_background_decode_permit(|| {
             Self::load_file_with_cancellation(path, file, &is_current)
         })?;
-        before_final_version_check();
-        if !source.version_is_current_while(is_current) {
+        if !source.native_version_and_path_current_while(is_current) {
             return Ok(None);
         }
         Ok(pages)

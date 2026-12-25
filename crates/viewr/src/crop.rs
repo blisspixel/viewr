@@ -121,9 +121,11 @@ pub fn inscribed_crop_rect(
     let u_max = (w / (c + s / target_aspect)).min(h / (s + c / target_aspect));
     let v_max = u_max / target_aspect;
     // Slight inward epsilon keeps quantized integer edges strictly inside bounds.
+    // Never clamp the lower bound up past the inscribed maximum, or extreme
+    // panoramas rotated sharply will overflow outside [0, 1]^2.
     let safety = 0.9995_f32;
-    let half_uv_x = ((u_max * safety) / (2.0 * w)).clamp(MINIMUM_CROP_SPAN * 0.5, 0.5);
-    let half_uv_y = ((v_max * safety) / (2.0 * h)).clamp(MINIMUM_CROP_SPAN * 0.5, 0.5);
+    let half_uv_x = ((u_max * safety) / (2.0 * w)).clamp(0.0, 0.5);
+    let half_uv_y = ((v_max * safety) / (2.0 * h)).clamp(0.0, 0.5);
     [
         0.5 - half_uv_x,
         0.5 - half_uv_y,
@@ -1307,5 +1309,18 @@ mod tests {
             (800, 600),
             12.0
         ));
+
+        // Extreme panorama aspect ratios must never expand outside the rotated frame.
+        for size in [(10_000, 10), (10, 10_000)] {
+            for angle in [-45.0, -15.0, 15.0, 45.0] {
+                let rect = super::inscribed_crop_rect(size, angle, CropRatio::Original);
+                assert!(rect[0] >= 0.0 && rect[1] >= 0.0 && rect[2] <= 1.0 && rect[3] <= 1.0);
+                assert!(rect[2] > rect[0] && rect[3] > rect[1]);
+                assert!(
+                    super::crop_rect_fits_straightened(rect, size, angle),
+                    "extreme panorama {size:?} at {angle} deg overflowed: {rect:?}"
+                );
+            }
+        }
     }
 }

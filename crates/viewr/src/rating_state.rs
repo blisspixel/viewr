@@ -78,18 +78,30 @@ pub(crate) enum RatingKeyRefusal {
     SelectedFailed,
 }
 
+/// Whether the auxiliary job is still computing the presented photo's rating.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RatingObservationStatus {
+    Ready,
+    Pending,
+}
+
 /// Refuse a rating key while the selection is not the presented, source-ready
-/// photo. A failed open is not a load still in progress, so it must not reuse
-/// the wait sentence or write the photo that stayed on screen.
+/// photo or while its initial rating observation is still running. A failed
+/// open is not a load still in progress, so it must not reuse the wait sentence
+/// or write the photo that stayed on screen.
 #[must_use]
 pub(crate) const fn rating_key_refusal(
     selected_is_presented: bool,
     presented_source_ready: bool,
     selected_load_failed: bool,
+    observation_status: RatingObservationStatus,
 ) -> Option<RatingKeyRefusal> {
     if !selected_is_presented && selected_load_failed {
         Some(RatingKeyRefusal::SelectedFailed)
-    } else if !selected_is_presented || !presented_source_ready {
+    } else if !selected_is_presented
+        || !presented_source_ready
+        || matches!(observation_status, RatingObservationStatus::Pending)
+    {
         Some(RatingKeyRefusal::WaitForLoad)
     } else {
         None
@@ -399,26 +411,37 @@ mod tests {
 
     #[test]
     fn rating_key_names_a_failed_open_and_waits_only_while_loading() {
+        use super::RatingObservationStatus::{Pending, Ready};
+
         let name = "b_raw.dng";
         assert_eq!(
-            rating_key_refusal(true, true, true),
+            rating_key_refusal(true, true, true, Ready),
             None,
             "a presented photo with a source can still be rated"
         );
         assert_eq!(
-            rating_key_refusal(true, false, false),
+            rating_key_refusal(true, true, false, Pending),
+            Some(RatingKeyRefusal::WaitForLoad),
+            "pending auxiliary rating observation must wait instead of reporting unsafe source"
+        );
+        assert_eq!(
+            rating_key_refusal(true, false, false, Ready),
             Some(RatingKeyRefusal::WaitForLoad)
         );
         assert_eq!(
-            rating_key_refusal(false, true, false),
+            rating_key_refusal(false, true, false, Ready),
             Some(RatingKeyRefusal::WaitForLoad)
         );
         assert_eq!(
-            rating_key_refusal(false, true, true),
+            rating_key_refusal(false, true, true, Ready),
             Some(RatingKeyRefusal::SelectedFailed)
         );
         assert_eq!(
-            rating_key_refusal(false, false, true),
+            rating_key_refusal(false, false, true, Ready),
+            Some(RatingKeyRefusal::SelectedFailed)
+        );
+        assert_eq!(
+            rating_key_refusal(false, true, true, Pending),
             Some(RatingKeyRefusal::SelectedFailed)
         );
 

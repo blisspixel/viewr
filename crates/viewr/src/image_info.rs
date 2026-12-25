@@ -175,6 +175,27 @@ impl ImageDetails {
         if !source.version_is_current_while(&mut keep_going) {
             return Self::default();
         }
+        let details = Self::load_from_source_within_witness_bracket(path, source, &mut keep_going);
+        if source.version_is_current_while(&mut keep_going) {
+            details
+        } else {
+            Self::default()
+        }
+    }
+
+    /// Inspect retained facts inside an outer full-content witness bracket.
+    ///
+    /// Callers must run a leading and trailing `source.version_is_current_while`
+    /// check around the complete batch before publishing these details.
+    #[must_use]
+    pub(crate) fn load_from_source_within_witness_bracket(
+        path: &Path,
+        source: &crate::fs::ImageSource,
+        mut keep_going: impl FnMut() -> bool,
+    ) -> Self {
+        if !source.native_version_and_path_current_while(&mut keep_going) {
+            return Self::default();
+        }
         let mut details = Self {
             file_bytes: source
                 .clone_for_decode()
@@ -184,8 +205,8 @@ impl ImageDetails {
             format: detected_format_from_source(path, source),
             ..Self::default()
         };
-        let metadata = load_bounded_metadata_from_source_while(source, &mut keep_going);
-        if !source.version_is_current_while(&mut keep_going) {
+        let metadata = load_bounded_metadata_from_source_while(source, false, &mut keep_going);
+        if !source.native_version_and_path_current_while(&mut keep_going) {
             return Self::default();
         }
         let Some(metadata) = metadata else {
@@ -193,11 +214,43 @@ impl ImageDetails {
         };
 
         inspect_metadata(&mut details, &metadata);
-        if source.version_is_current_while(&mut keep_going) {
+        if source.native_version_and_path_current_while(&mut keep_going) {
             details
         } else {
             Self::default()
         }
+    }
+}
+
+/// Run a multi-stage auxiliary inspection inside a single leading and trailing
+/// full content-witness bracket so all stages share two full witness passes
+/// instead of re-hashing the accepted source before and after every stage.
+pub(crate) fn run_within_witness_bracket<T>(
+    source: &crate::fs::ImageSource,
+    mut keep_going: impl FnMut() -> bool,
+    inspect: impl FnOnce() -> T,
+    fail_closed: impl FnOnce() -> T,
+) -> Option<T> {
+    if !keep_going() {
+        return None;
+    }
+    if !source.version_is_current_while(&mut keep_going) {
+        return if keep_going() {
+            Some(fail_closed())
+        } else {
+            None
+        };
+    }
+    let output = inspect();
+    if !keep_going() {
+        return None;
+    }
+    if source.version_is_current_while(&mut keep_going) {
+        Some(output)
+    } else if keep_going() {
+        Some(fail_closed())
+    } else {
+        None
     }
 }
 
@@ -343,21 +396,26 @@ pub(crate) fn load_bounded_metadata(path: &Path) -> Option<Metadata> {
 pub(crate) fn load_bounded_metadata_from_source(
     source: &crate::fs::ImageSource,
 ) -> Option<Metadata> {
-    load_bounded_metadata_from_source_while(source, || true)
+    load_bounded_metadata_from_source_while(source, true, || true)
 }
 
 fn load_bounded_metadata_from_source_while(
     source: &crate::fs::ImageSource,
+    verify_full_witness: bool,
     mut keep_going: impl FnMut() -> bool,
 ) -> Option<Metadata> {
-    if !source.version_is_current_while(&mut keep_going) {
+    let check = |source: &crate::fs::ImageSource, keep_going: &mut _| {
+        if verify_full_witness {
+            source.version_is_current_while(keep_going)
+        } else {
+            source.native_version_and_path_current_while(keep_going)
+        }
+    };
+    if !check(source, &mut keep_going) {
         return None;
     }
     let metadata = load_bounded_metadata_from_file(source.clone_for_decode().ok()?);
-    source
-        .version_is_current_while(&mut keep_going)
-        .then_some(metadata)
-        .flatten()
+    check(source, &mut keep_going).then_some(metadata).flatten()
 }
 
 pub(crate) fn load_bounded_metadata_from_file(file: impl Read + Seek) -> Option<Metadata> {
@@ -2950,5 +3008,115 @@ mod tests {
                 "transparency at pixel {pos} was missed"
             );
         }
+    }
+
+    #[test]
+    fn witness_bracket_runs_two_full_sha256_passes_and_fails_closed_on_rewrites() {
+        use std::io::Write as _;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        let workspace = TempWorkspace::new("witness_bracket").unwrap();
+        let path = workspace.path().join("photo.jpg");
+        let mut jpeg = Vec::new();
+        image::RgbImage::from_pixel(16, 16, image::Rgb([12, 34, 56]))
+            .write_to(
+                &mut std::io::Cursor::new(&mut jpeg),
+                image::ImageFormat::Jpeg,
+            )
+            .unwrap();
+        std::fs::write(&path, &jpeg).unwrap();
+
+        let source = crate::fs::ImageSource::open(&path).unwrap();
+        let generation = AtomicU64::new(1);
+
+        // Normal full auxiliary sequence uses exactly 2 full SHA-256 passes.
+        crate::fs::reset_test_sha256_pass_count();
+        let result = super::run_within_witness_bracket(
+            &source,
+            || generation.load(Ordering::Acquire) == 1,
+            || {
+                let anim =
+                    crate::animated::DecodedAnimation::load_background_within_witness_bracket(
+                        &path,
+                        &source,
+                        &generation,
+                        1,
+                    )
+                    .unwrap();
+                let pages = crate::pages::DecodedPages::load_background_within_witness_bracket(
+                    &path,
+                    &source,
+                    &generation,
+                    1,
+                )
+                .unwrap();
+                let details = super::ImageDetails::load_from_source_within_witness_bracket(
+                    &path,
+                    &source,
+                    || generation.load(Ordering::Acquire) == 1,
+                );
+                let rating =
+                    crate::ratings::observe_source_within_witness_bracket(&source, &path, || {
+                        generation.load(Ordering::Acquire) == 1
+                    });
+                (
+                    anim.is_some(),
+                    pages.is_some(),
+                    details.file_bytes,
+                    rating.capability,
+                )
+            },
+            || {
+                (
+                    false,
+                    false,
+                    None,
+                    crate::ratings::RatingWriteCapability::UnsafeSource,
+                )
+            },
+        )
+        .expect("current generation completes");
+        assert_eq!(crate::fs::test_sha256_pass_count(), 2);
+        assert_eq!(result.2, Some(jpeg.len() as u64));
+        assert_eq!(
+            result.3,
+            crate::ratings::RatingWriteCapability::WritableJpeg
+        );
+
+        // Cancelled before leading check returns None without running inspect.
+        let mut ran = false;
+        let cancelled = super::run_within_witness_bracket(
+            &source,
+            || false,
+            || {
+                ran = true;
+                1_u8
+            },
+            || 0_u8,
+        );
+        assert_eq!(cancelled, None);
+        assert!(!ran);
+
+        // Same-length in-place rewrite between stages fails closed at trailing check.
+        let mut rewritten = jpeg.clone();
+        let last = rewritten.len() - 1;
+        rewritten[last] ^= 0x01;
+        let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let between = super::run_within_witness_bracket(
+            &source,
+            || true,
+            || {
+                let mut file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+                file.write_all(&rewritten).unwrap();
+                file.set_modified(mtime).unwrap();
+                1_u8
+            },
+            || 0_u8,
+        );
+        assert_eq!(between, Some(0));
+
+        // Leading check after rewrite returns Some(fail_closed()) instead of None.
+        let leading = super::run_within_witness_bracket(&source, || true, || 1_u8, || 0_u8);
+        assert_eq!(leading, Some(0));
     }
 }

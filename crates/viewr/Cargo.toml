@@ -78,6 +78,10 @@ tiff = "0.11"
 # image 0.25.10 and jxl-oxide 0.12.6 still require 0.8. The direct pin stays
 # on that line so the viewer does not ship two color engines.
 moxcms = "0.8.1"
+# Already used transitively by image-rs. Declared directly so thumbnail and
+# collage decodes can use reduced-IDCT JPEG scaling without adding a crate.
+zune-core = "0.5.5"
+zune-jpeg = "0.5.17"
 
 # Windows Job Object limits for the decode worker (kill-on-close with parent).
 [target.'cfg(windows)'.dependencies]

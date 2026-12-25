@@ -2687,6 +2687,9 @@ impl App {
             self.thumb_textures.remove(path);
             self.prefetch_schedule.allow(path);
         }
+        if !reconcile.removed.is_empty() {
+            self.prefetch_schedule.clear_budget_deferrals();
+        }
         if let Some(playlist) = self.playlist.as_ref() {
             let keep = playlist.files.iter().cloned().collect::<HashSet<_>>();
             self.prefetch.retain(|path| keep.contains(path));
@@ -3890,6 +3893,34 @@ impl App {
         self.session.prepare_for_load(preserve_missing_recovery);
     }
 
+    fn load_auxiliary_sequence_within_bracket(
+        job_path: &Path,
+        source: &crate::fs::ImageSource,
+        current_generation: &std::sync::atomic::AtomicU64,
+        generation: u64,
+    ) -> Result<AuxiliarySequence, String> {
+        match crate::animated::DecodedAnimation::load_background_within_witness_bracket(
+            job_path,
+            source,
+            current_generation,
+            generation,
+        ) {
+            Ok(Some(animation)) => Ok(AuxiliarySequence::Animation(animation)),
+            Ok(None) => match crate::pages::DecodedPages::load_background_within_witness_bracket(
+                job_path,
+                source,
+                current_generation,
+                generation,
+            ) {
+                Ok(Some(pages)) => Ok(AuxiliarySequence::Pages(pages)),
+                Ok(None) => Ok(AuxiliarySequence::None),
+                Err(error) => Err(error),
+            },
+            Err(error) => Err(error),
+        }
+        .map_err(|error| error.to_string())
+    }
+
     fn start_auxiliary_load(&mut self, path: &Path) {
         self.animation = None;
         self.pages = None;
@@ -3906,66 +3937,64 @@ impl App {
             });
         let source = self.current_source.clone();
         let scheduled = crate::decode::schedule_current_image_details(move || {
-            if current_generation.load(Ordering::Acquire) != generation {
+            let is_current = || current_generation.load(Ordering::Acquire) == generation;
+            if !is_current() {
                 return;
             }
-            let sequence = source
-                .as_ref()
-                .map_or(Ok(AuxiliarySequence::None), |source| {
-                    match crate::animated::DecodedAnimation::load_background_if_current(
-                        &job_path,
-                        source,
-                        &current_generation,
-                        generation,
-                    ) {
-                        Ok(Some(animation)) => Ok(AuxiliarySequence::Animation(animation)),
-                        Ok(None) => {
-                            match crate::pages::DecodedPages::load_background_if_current(
-                                &job_path,
-                                source,
-                                &current_generation,
-                                generation,
-                            ) {
-                                Ok(Some(pages)) => Ok(AuxiliarySequence::Pages(pages)),
-                                Ok(None) => Ok(AuxiliarySequence::None),
-                                Err(error) => Err(error),
-                            }
+            let fail_closed = || {
+                (
+                    Ok(AuxiliarySequence::None),
+                    crate::image_info::ImageDetails::default(),
+                    RatingObservation {
+                        state: RatingState::Unreadable,
+                        capability: RatingWriteCapability::UnsafeSource,
+                    },
+                )
+            };
+            let result = if let Some(source) = source.as_ref() {
+                crate::image_info::run_within_witness_bracket(
+                    source,
+                    is_current,
+                    || {
+                        let sequence = Self::load_auxiliary_sequence_within_bracket(
+                            &job_path,
+                            source,
+                            &current_generation,
+                            generation,
+                        );
+                        if !is_current() {
+                            return fail_closed();
                         }
-                        Err(error) => Err(error),
-                    }
-                });
-            let sequence = sequence.map_err(|error| error.to_string());
-            if current_generation.load(Ordering::Acquire) != generation {
-                return;
-            }
-            let details = source.as_ref().map_or_else(
-                || crate::image_info::ImageDetails::load(&job_path),
-                |source| {
-                    crate::image_info::ImageDetails::load_from_source_while(
-                        &job_path,
-                        source,
-                        || current_generation.load(Ordering::Acquire) == generation,
-                    )
-                },
-            );
-            if current_generation.load(Ordering::Acquire) != generation {
-                return;
-            }
-            let rating = source.as_ref().map_or(
-                RatingObservation {
+                        let details =
+                            crate::image_info::ImageDetails::load_from_source_within_witness_bracket(
+                                &job_path, source, is_current,
+                            );
+                        if !is_current() {
+                            return fail_closed();
+                        }
+                        let rating = crate::ratings::observe_source_within_witness_bracket(
+                            source, &job_path, is_current,
+                        );
+                        (sequence, details, rating)
+                    },
+                    fail_closed,
+                )
+            } else {
+                let details = crate::image_info::ImageDetails::load(&job_path);
+                if !is_current() {
+                    return;
+                }
+                let rating = RatingObservation {
                     state: RatingState::Unreadable,
                     capability: RatingWriteCapability::UnsafeSource,
-                },
-                |source| {
-                    crate::ratings::observe_source_while(source, &job_path, || {
-                        current_generation.load(Ordering::Acquire) == generation
-                    })
-                },
-            );
-            if current_generation.load(Ordering::Acquire) != generation {
-                return;
+                };
+                Some((Ok(AuxiliarySequence::None), details, rating))
+            };
+            if let Some(payload) = result
+                && is_current()
+            {
+                let _ = completion.complete(payload);
             }
-            let _ = completion.complete((sequence, details, rating));
         });
         match scheduled {
             Ok(()) => self.auxiliary_job = Some(job),
@@ -4340,6 +4369,15 @@ impl App {
                 return;
             };
             if self.session.presented_path.as_ref() == Some(&path) {
+                if self.auxiliary_job.is_some() {
+                    let _ = source;
+                    self.compare.pending_rating = Some((path.clone(), assignment));
+                    self.show_status_toast(
+                        self.language
+                            .localize(tr!("Wait for the selected image to finish loading")),
+                    );
+                    return;
+                }
                 (path, self.presented_rating, self.current_rating_capability)
             } else if let Some(observation) = self.compare.cached_observation(&path) {
                 (path, observation.state, observation.capability)
@@ -4357,10 +4395,16 @@ impl App {
                 );
                 return;
             };
+            let observation_status = if self.auxiliary_job.is_some() {
+                crate::rating_state::RatingObservationStatus::Pending
+            } else {
+                crate::rating_state::RatingObservationStatus::Ready
+            };
             if let Some(refusal) = rating_key_refusal(
                 self.session.selected_path.as_ref() == Some(&path),
                 self.current_source.is_some(),
                 self.session.load_error.is_some(),
+                observation_status,
             ) {
                 let name = self
                     .session
@@ -7640,6 +7684,8 @@ impl App {
         let Some(playlist) = &self.playlist else {
             return;
         };
+        self.prefetch_schedule
+            .sync_selection(self.session.selected_path.as_deref());
         let candidate_paths: Vec<PathBuf> = if let Some(pair) = self.compare.pair.as_ref() {
             pair.indices()
                 .into_iter()
@@ -7724,6 +7770,37 @@ impl App {
         }
     }
 
+    fn record_non_retained_prefetch(
+        &mut self,
+        path: &Path,
+        image_bytes: usize,
+        overview_active: bool,
+    ) -> (bool, Option<String>) {
+        let disposition = crate::prefetch::prefetch_non_retained_disposition(
+            overview_active,
+            image_bytes,
+            self.prefetch.max_bytes(),
+        );
+        if self.mosaic.is_active() {
+            self.mosaic.memory_limited = true;
+            self.mosaic.unavailable_paths.insert(path.to_path_buf());
+        } else if self.compare.is_active() {
+            self.compare.memory_limited = true;
+            self.compare.unavailable_paths.insert(path.to_path_buf());
+        } else if disposition == crate::prefetch::PrefetchNonRetainedDisposition::DeferForSelection
+        {
+            self.prefetch_schedule.defer_for_current_selection(path);
+        }
+        let terminal = disposition == crate::prefetch::PrefetchNonRetainedDisposition::Terminal;
+        let diagnostic = terminal.then(|| {
+            format!(
+                "neighbor prefetch skipped for {} because it exceeds the cache budget",
+                prefetch::privacy_safe_file_name(path)
+            )
+        });
+        (terminal, diagnostic)
+    }
+
     fn poll_prefetch(&mut self) {
         let poll = self.prefetch_schedule.poll();
         let completed = poll.made_progress();
@@ -7762,20 +7839,13 @@ impl App {
                         } else {
                             self.insert_ranked_neighbor(path.clone(), image)
                         };
-                        if !retained {
-                            if self.mosaic.is_active() {
-                                self.mosaic.memory_limited = true;
-                                self.mosaic.unavailable_paths.insert(path.clone());
-                            } else if self.compare.is_active() {
-                                self.compare.memory_limited = true;
-                                self.compare.unavailable_paths.insert(path.clone());
-                            }
-                            diagnostic = Some(format!(
-                                "neighbor prefetch skipped for {} because it exceeds the cache budget",
-                                prefetch::privacy_safe_file_name(&path)
-                            ));
-                        }
-                        !retained && (overview_active || image_bytes > self.prefetch.max_bytes())
+                        let (is_terminal, message) = if retained {
+                            (false, None)
+                        } else {
+                            self.record_non_retained_prefetch(&path, image_bytes, overview_active)
+                        };
+                        diagnostic = message;
+                        is_terminal
                     }
                     PrefetchDestination::Ignore => false,
                 },

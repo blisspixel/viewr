@@ -328,16 +328,16 @@ fn generate_thumb_with_hook(
     cancellation: &AtomicU64,
     on_permit_acquired: Option<&(dyn Fn() + Send + Sync)>,
 ) -> ThumbnailWorkerResult {
-    let loaded = if let Some(hook) = on_permit_acquired {
-        crate::decode::DecodedImage::load_background_if_current_with_hook(
-            path,
-            cancellation,
-            0,
-            hook,
-        )
-    } else {
-        crate::decode::DecodedImage::load_background_if_current(path, cancellation, 0)
-    }
+    // Keep at least a 2x downscale margin for the 72 px filmstrip box.
+    let scale_hint = crate::decode::JpegScaleHint::for_min_long_edge(THUMB_EDGE * 2);
+    let hook = on_permit_acquired.unwrap_or(&|| {});
+    let loaded = crate::decode::DecodedImage::load_background_scaled_if_current_with_hook(
+        path,
+        scale_hint,
+        cancellation,
+        0,
+        hook,
+    )
     .map_err(|_| ThumbnailFailure::Decode)?;
     finish_decoded_thumb(loaded, cancellation)
 }
@@ -348,22 +348,17 @@ fn generate_scanned_thumb_with_hook(
     cancellation: &AtomicU64,
     on_permit_acquired: Option<&(dyn Fn() + Send + Sync)>,
 ) -> ThumbnailWorkerResult {
-    let loaded = if let Some(hook) = on_permit_acquired {
-        crate::decode::DecodedImage::load_scanned_background_if_current_with_hook(
-            path,
-            provenance,
-            cancellation,
-            0,
-            hook,
-        )
-    } else {
-        crate::decode::DecodedImage::load_scanned_background_if_current(
-            path,
-            provenance,
-            cancellation,
-            0,
-        )
-    }
+    // Keep at least a 2x downscale margin for the 72 px filmstrip box.
+    let scale_hint = crate::decode::JpegScaleHint::for_min_long_edge(THUMB_EDGE * 2);
+    let hook = on_permit_acquired.unwrap_or(&|| {});
+    let loaded = crate::decode::DecodedImage::load_scanned_background_scaled_if_current_with_hook(
+        path,
+        provenance,
+        scale_hint,
+        cancellation,
+        0,
+        hook,
+    )
     .map_err(|_| ThumbnailFailure::Decode)?;
     finish_decoded_thumb(loaded, cancellation)
 }

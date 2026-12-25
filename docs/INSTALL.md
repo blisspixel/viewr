@@ -352,7 +352,7 @@ Intel qualification is not required for new baseline work. This is intent.
 It is not a record of a machine that has run viewr.
 
 `packaging/macos/Info.plist` sets `LSMinimumSystemVersion` to 12.0. That key
-applies to the sandbox bundle. The pinned Rust toolchain, 1.100.1, links
+applies to the sandbox bundle. The pinned Rust toolchain, 1.101.0, links
 `aarch64-apple-darwin` at deployment target 11.0.
 It also links `x86_64-apple-darwin` at deployment target 10.12.
 The repository does not set `MACOSX_DEPLOYMENT_TARGET`.

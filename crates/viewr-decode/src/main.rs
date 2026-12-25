@@ -16,7 +16,7 @@
 
 #![allow(missing_docs)] // binary entry; module docs live above
 
-use std::io::{BufReader, IsTerminal, Read, Write};
+use std::io::{IsTerminal, Read, Write};
 use viewr_protocol::raw_preview::{SparseBytes, SparsePreviewPlan, plan_sparse_raw_previews};
 use viewr_protocol::{
     MAX_RANGE_ROUNDS, MAX_TOTAL_RANGE_BYTES, WorkerColorProfile, WorkerRequest, WorkerResponse,
@@ -81,7 +81,7 @@ fn main() {
 
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
-    let mut input = BufReader::new(stdin.lock());
+    let mut input = stdin.lock();
 
     loop {
         let request = match viewr_protocol::read_worker_request(&mut input) {

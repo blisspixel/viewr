@@ -42,6 +42,7 @@ pub(crate) struct DecodedAnimation {
 impl DecodedAnimation {
     /// Decode animation frames for GIF, animated WebP, or APNG. A still image
     /// or a supported container with only one frame returns `Ok(None)`.
+    #[cfg(test)]
     pub(crate) fn load_background_if_current(
         path: &Path,
         source: &crate::fs::ImageSource,
@@ -57,6 +58,33 @@ impl DecodedAnimation {
         )
     }
 
+    /// Decode animation frames inside an outer full-content witness bracket.
+    ///
+    /// Callers must run a leading and trailing `source.version_is_current_while`
+    /// check around the complete batch before publishing any returned frames.
+    pub(crate) fn load_background_within_witness_bracket(
+        path: &Path,
+        source: &crate::fs::ImageSource,
+        current_generation: &AtomicU64,
+        generation: u64,
+    ) -> Result<Option<Self>, Error> {
+        let is_current = || current_generation.load(Ordering::Acquire) == generation;
+        if !source.native_version_and_path_current_while(is_current) {
+            return Ok(None);
+        }
+        let file = source
+            .clone_for_decode()
+            .map_err(|error| Error::Decode(error.to_string()))?;
+        let animation = crate::decode::with_background_decode_permit(|| {
+            Self::load_file_with_cancellation(path, file, &is_current)
+        })?;
+        if !source.native_version_and_path_current_while(is_current) {
+            return Ok(None);
+        }
+        Ok(animation)
+    }
+
+    #[cfg(test)]
     fn load_background_if_current_with_hook(
         path: &Path,
         source: &crate::fs::ImageSource,

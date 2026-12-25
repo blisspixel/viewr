@@ -53,6 +53,10 @@ jobs:
             max_len: 1048576
           - target: protocol_frames
             max_len: 1048592
+          - target: jpeg_strip
+            max_len: 1048576
+          - target: ratings_xmp
+            max_len: 1048576
     steps:
       - name: Require a full commit pin
         shell: bash

@@ -597,25 +597,29 @@ fn cr3_previews(bytes: &[u8]) -> Vec<PreviewCandidate> {
                 stack.push((bx.payload_start, bx.box_end, child_depth));
             }
             b"uuid" if child_depth <= CR3_MAX_BOX_DEPTH => {
-                let Some(uuid) = bytes.get(bx.payload_start..bx.payload_start + 16) else {
+                let Some(uuid_end) = bx
+                    .payload_start
+                    .checked_add(16)
+                    .filter(|&end| end <= bx.box_end)
+                else {
+                    continue;
+                };
+                let Some(uuid) = bytes.get(bx.payload_start..uuid_end) else {
                     continue;
                 };
                 if uuid == CR3_UUID_META {
-                    stack.push((bx.payload_start + 16, bx.box_end, child_depth));
+                    if uuid_end < bx.box_end {
+                        stack.push((uuid_end, bx.box_end, child_depth));
+                    }
                 } else if uuid == CR3_UUID_PRVW {
-                    let body_start = bx.payload_start + 16;
+                    let body_start = uuid_end;
+                    let uuid_body = bytes.get(body_start..bx.box_end).unwrap_or_default();
                     // Canon CR3 embeds either nested boxes directly after the
                     // UUID or after an 8-byte FullBox/flags prefix.
-                    let sub_start = if bytes
-                        .get(body_start + 4..body_start + 8)
-                        .is_some_and(|tag| tag == b"PRVW")
-                    {
+                    let sub_start = if uuid_body.get(4..8).is_some_and(|tag| tag == b"PRVW") {
                         body_start
-                    } else if bytes
-                        .get(body_start + 12..body_start + 16)
-                        .is_some_and(|tag| tag == b"PRVW")
-                    {
-                        body_start + 8
+                    } else if uuid_body.get(12..16).is_some_and(|tag| tag == b"PRVW") {
+                        body_start.saturating_add(8)
                     } else {
                         body_start
                     };
@@ -671,14 +675,16 @@ fn extract_cr3_jpeg_box(
     seen_ranges: &mut BTreeSet<(usize, usize)>,
     found: &mut Vec<PreviewCandidate>,
 ) {
-    let Some(header) = payload_start
-        .checked_add(16)
-        .filter(|&end| end <= box_end)
-        .and_then(|end| bytes.get(payload_start..end))
-    else {
+    let Some(header_end) = payload_start.checked_add(16).filter(|&end| end <= box_end) else {
         return;
     };
-    let Some(len_bytes) = header.get(len_field_rel_offset..len_field_rel_offset + 4) else {
+    let Some(header) = bytes.get(payload_start..header_end) else {
+        return;
+    };
+    let Some(len_end) = len_field_rel_offset.checked_add(4) else {
+        return;
+    };
+    let Some(len_bytes) = header.get(len_field_rel_offset..len_end) else {
         return;
     };
     let Ok(len_arr) = len_bytes.try_into() else {
@@ -690,7 +696,7 @@ fn extract_cr3_jpeg_box(
     if jpeg_len == 0 {
         return;
     }
-    let jpeg_start = payload_start + 16;
+    let jpeg_start = header_end;
     if jpeg_start
         .checked_add(jpeg_len)
         .is_none_or(|end| end > box_end)
@@ -1068,5 +1074,50 @@ mod tests {
             .unwrap();
         non_interleaved[sos_pos + 4] = 1;
         assert_eq!(baseline_size(&non_interleaved), None);
+
+        // Short CR3 uuid box ending immediately after UUID must not peek into sibling boxes.
+        let mut short_uuid = Vec::new();
+        short_uuid.extend_from_slice(&24_u32.to_be_bytes());
+        short_uuid.extend_from_slice(b"ftypcrx \x00\x00\x00\x00crx isom");
+        let uuid_size = 8_u32 + 16_u32;
+        let moov_size = 8_u32 + uuid_size + 8_u32;
+        short_uuid.extend_from_slice(&moov_size.to_be_bytes());
+        short_uuid.extend_from_slice(b"moov");
+        short_uuid.extend_from_slice(&uuid_size.to_be_bytes());
+        short_uuid.extend_from_slice(b"uuid");
+        short_uuid.extend_from_slice(&CR3_UUID_PRVW);
+        short_uuid.extend_from_slice(&8_u32.to_be_bytes());
+        short_uuid.extend_from_slice(b"PRVW");
+        assert_eq!(embedded_baseline_previews("cr3", &short_uuid), []);
+
+        // Truncated uuid payload (< 16 bytes) and 4-byte uuid_body before a sibling PRVW box.
+        let mut truncated_uuid = Vec::new();
+        truncated_uuid.extend_from_slice(&24_u32.to_be_bytes());
+        truncated_uuid.extend_from_slice(b"ftypcrx \x00\x00\x00\x00crx isom");
+        let short_box = 8_u32 + 8_u32;
+        let short_moov = 8_u32 + short_box + 8_u32;
+        truncated_uuid.extend_from_slice(&short_moov.to_be_bytes());
+        truncated_uuid.extend_from_slice(b"moov");
+        truncated_uuid.extend_from_slice(&short_box.to_be_bytes());
+        truncated_uuid.extend_from_slice(b"uuid");
+        truncated_uuid.extend_from_slice(&CR3_UUID_PRVW[..8]);
+        truncated_uuid.extend_from_slice(&8_u32.to_be_bytes());
+        truncated_uuid.extend_from_slice(b"PRVW");
+        assert_eq!(embedded_baseline_previews("cr3", &truncated_uuid), []);
+
+        let mut four_byte_body = Vec::new();
+        four_byte_body.extend_from_slice(&24_u32.to_be_bytes());
+        four_byte_body.extend_from_slice(b"ftypcrx \x00\x00\x00\x00crx isom");
+        let body_box = 8_u32 + 16_u32 + 4_u32;
+        let body_moov = 8_u32 + body_box + 16_u32;
+        four_byte_body.extend_from_slice(&body_moov.to_be_bytes());
+        four_byte_body.extend_from_slice(b"moov");
+        four_byte_body.extend_from_slice(&body_box.to_be_bytes());
+        four_byte_body.extend_from_slice(b"uuid");
+        four_byte_body.extend_from_slice(&CR3_UUID_PRVW);
+        four_byte_body.extend_from_slice(&[0; 4]);
+        four_byte_body.extend_from_slice(&16_u32.to_be_bytes());
+        four_byte_body.extend_from_slice(b"PRVW\x00\x00\x00\x00\x00\x00\x00\x00");
+        assert_eq!(embedded_baseline_previews("cr3", &four_byte_body), []);
     }
 }

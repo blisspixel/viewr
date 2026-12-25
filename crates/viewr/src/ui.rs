@@ -294,6 +294,8 @@ pub(crate) enum UiAction {
     ToggleCapFitAtActualSize,
     /// Move to the next photo after an accepted rating. Not saved.
     ToggleAdvanceAfterRating,
+    /// Collapse exact same-folder RAW+JPEG pairs to the JPEG for this session. Not saved.
+    TogglePairRawJpeg,
     /// Pause or resume the current animated image.
     ToggleAnimationPlayback,
     /// Step the current animation frame or document page without wrapping.
@@ -406,6 +408,12 @@ pub(crate) struct UiFrameOwned {
     pub cap_fit_at_actual_size: bool,
     /// Session-only cull step after an accepted rating. Not saved.
     pub advance_after_rating: bool,
+    /// Session-only exact-stem RAW+JPEG pair collapse. Not saved.
+    pub pair_raw_jpeg: bool,
+    /// Privacy-safe basename of the paired camera RAW twin for the presented JPEG.
+    pub paired_raw_twin_name: Option<String>,
+    /// Number of paired camera RAW twins hidden in the current folder.
+    pub hidden_raw_twin_count: usize,
     /// Session-only image background. Theme default follows the resolved appearance.
     pub background_override: crate::theme::ImageBackground,
     /// Whether the decoded image has any alpha byte below 255.
@@ -3759,6 +3767,20 @@ fn view_menu(
                 actions.push(UiAction::ToggleAdvanceAfterRating);
                 ui.close();
             }
+            let mut pair_raw_jpeg = frame.pair_raw_jpeg;
+            if ui
+                .checkbox(
+                    &mut pair_raw_jpeg,
+                    frame.text(tr!("Show RAW+JPEG pairs once")),
+                )
+                .on_hover_text(frame.text(tr!(
+                    "On for this session only. Hides the matching camera RAW file beside its JPEG while browsing and filtering. Ratings write to the JPEG only. Trash moves only the JPEG and reveals its RAW twin. This choice is not saved."
+                )))
+                .changed()
+            {
+                actions.push(UiAction::TogglePairRawJpeg);
+                ui.close();
+            }
             ui.separator();
             let rating_filter_label = chrome.rating_filter_menu_label();
             ui.add_enabled_ui(chrome.is_enabled(ChromeControl::RatingFilterMenu), |ui| {
@@ -7068,6 +7090,7 @@ fn render_file_info(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, frame: &UiFr
     if frame.has_transparency {
         ui.label(RichText::new(frame.text(tr!("Transparency: yes"))).color(colors.muted));
     }
+    render_raw_pair_info(ui, frame, colors);
     if let Some(color_profile) = frame.color_profile {
         ui.label(
             RichText::new(color_profile_line(
@@ -7096,6 +7119,31 @@ fn render_file_info(ui: &mut egui::Ui, actions: &mut Vec<UiAction>, frame: &UiFr
     }
     render_animation_controls(ui, actions, frame, colors);
     render_page_controls(ui, actions, frame, colors);
+}
+
+fn render_raw_pair_info(ui: &mut egui::Ui, frame: &UiFrameOwned, colors: ChromeColors) {
+    if let Some(twin_name) = frame.paired_raw_twin_name.as_deref() {
+        let line = frame
+            .language
+            .fill(tr!("RAW twin: {name}"), &[("name", twin_name)]);
+        ui.label(RichText::new(line.as_str()).color(colors.muted));
+        ui.label(
+            RichText::new(frame.text(tr!("Paired ratings write to the JPEG only.")))
+                .color(colors.muted),
+        );
+    }
+    if frame.hidden_raw_twin_count > 0 {
+        let count_text = frame.hidden_raw_twin_count.to_string();
+        let line = if frame.hidden_raw_twin_count == 1 {
+            frame.language.localize(tr!("1 RAW twin paired in folder"))
+        } else {
+            frame.language.fill(
+                tr!("{count} RAW twins paired in folder"),
+                &[("count", count_text.as_str())],
+            )
+        };
+        ui.label(RichText::new(line.as_str()).color(colors.muted));
+    }
 }
 
 fn color_profile_line(language: Language, profile: &str) -> String {
@@ -9525,6 +9573,9 @@ mod tests {
             retain_exif: false,
             cap_fit_at_actual_size: false,
             advance_after_rating: false,
+            pair_raw_jpeg: false,
+            paired_raw_twin_name: None,
+            hidden_raw_twin_count: 0,
             background_override: crate::theme::ImageBackground::ThemeDefault,
             has_transparency: false,
             theme_preference: crate::theme::Preference::System,
@@ -10212,6 +10263,66 @@ mod tests {
             assert_eq!(node.role(), egui::accesskit::Role::CheckBox);
             assert_eq!(node.toggled(), Some(toggled));
         }
+    }
+
+    #[test]
+    fn pair_raw_jpeg_checkbox_and_image_info_twin_note_render_and_localize() {
+        if !cfg!(target_os = "macos") {
+            for (enabled, toggled) in [
+                (false, egui::accesskit::Toggled::False),
+                (true, egui::accesskit::Toggled::True),
+            ] {
+                let mut frame = accessibility_test_frame();
+                frame.pair_raw_jpeg = enabled;
+                let update = accesskit_update_after_key(&frame, egui::Key::V, egui::Modifiers::ALT);
+                let node = update
+                    .nodes
+                    .iter()
+                    .map(|(_, node)| node)
+                    .find(|node| {
+                        node.label()
+                            .is_some_and(|label| label.starts_with("Show RAW+JPEG pairs once"))
+                    })
+                    .expect("Alt+V lists Show RAW+JPEG pairs once");
+                assert_eq!(node.role(), egui::accesskit::Role::CheckBox);
+                assert_eq!(node.toggled(), Some(toggled));
+            }
+        }
+        let mut frame = accessibility_test_frame();
+        frame.pair_raw_jpeg = true;
+        frame.paired_raw_twin_name = Some("IMG_0001.CR3".to_owned());
+        frame.hidden_raw_twin_count = 3;
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        let output = run_frame(&context, accessibility_input(), |ui| {
+            let _ = render(ui, &frame);
+        });
+        let texts: Vec<String> = output
+            .platform_output
+            .accesskit_update
+            .expect("RAW+JPEG twin AccessKit update should be generated")
+            .nodes
+            .iter()
+            .flat_map(|(_, node)| [node.label(), node.value()])
+            .flatten()
+            .map(str::to_owned)
+            .collect();
+        assert!(
+            texts.iter().any(|text| text == "RAW twin: IMG_0001.CR3"),
+            "Image Info shows paired RAW twin basename: {texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|text| text == "Paired ratings write to the JPEG only."),
+            "Image Info states JPEG-only rating boundary: {texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|text| text == "3 RAW twins paired in folder"),
+            "Image Info reports hidden RAW twin count: {texts:?}"
+        );
     }
 
     /// Run one egui pass and discard its texture updates.

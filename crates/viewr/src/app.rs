@@ -289,6 +289,7 @@ fn run_internal(
         is_fullscreen: false,
         cap_fit_at_actual_size: false,
         advance_after_rating: false,
+        pair_raw_jpeg: false,
         mosaic: MosaicView::default(),
         compare: CompareView::default(),
         last_trashed: Vec::new(),
@@ -1739,6 +1740,8 @@ struct App {
     cap_fit_at_actual_size: bool,
     /// Session-only cull step after an accepted rating. Not saved.
     advance_after_rating: bool,
+    /// Session-only exact-stem RAW+JPEG pair collapse. Not saved.
+    pair_raw_jpeg: bool,
     /// Transient, memory-bounded full-image mosaic. Never persisted.
     mosaic: MosaicView,
     compare: CompareView,
@@ -2550,7 +2553,12 @@ impl App {
         self.install_playlist(Playlist::from_scan(entries, index));
     }
 
-    fn install_playlist(&mut self, playlist: Playlist) {
+    fn install_playlist(&mut self, mut playlist: Playlist) {
+        if self.pair_raw_jpeg
+            && let FilterSelection::Select(index) = playlist.set_pair_raw_jpeg(true)
+        {
+            let _ = playlist.select(index);
+        }
         if let Some(worker) = self.rating_scan_worker.take() {
             worker.cancel.store(true, Ordering::Release);
         }
@@ -4644,6 +4652,42 @@ impl App {
         if matches!(close_disposition, RatingCloseDisposition::Exit) {
             event_loop.exit();
         }
+    }
+
+    fn toggle_pair_raw_jpeg(&mut self) {
+        if self.block_action_while_busy(BlockedAction::ChangeRatingFilter) {
+            return;
+        }
+        self.pair_raw_jpeg = !self.pair_raw_jpeg;
+        let selection = self
+            .playlist
+            .as_mut()
+            .map(|playlist| playlist.set_pair_raw_jpeg(self.pair_raw_jpeg));
+        let hidden = self
+            .playlist
+            .as_ref()
+            .map_or(0, Playlist::hidden_raw_twin_count);
+        if let Some(selection) = selection {
+            self.apply_filter_selection(selection);
+        }
+        let message = if !self.pair_raw_jpeg {
+            self.language
+                .localize(tr!("Showing all RAW and JPEG files separately"))
+        } else if hidden == 0 {
+            self.language
+                .localize(tr!("Showing RAW+JPEG pairs once for this session"))
+        } else if hidden == 1 {
+            self.language.localize(tr!(
+                "Showing RAW+JPEG pairs once (1 RAW twin hidden; ratings apply to JPEG only)"
+            ))
+        } else {
+            let count_text = hidden.to_string();
+            self.language.fill(
+                tr!("Showing RAW+JPEG pairs once ({count} RAW twins hidden; ratings apply to JPEG only)"),
+                &[("count", count_text.as_str())],
+            )
+        };
+        self.show_toast(message);
     }
 
     fn set_rating_filter(&mut self, filter: RatingFilter) {
@@ -14062,7 +14106,7 @@ impl ApplicationHandler<UserEvent> for App {
                             .map(|position| (position.saturating_add(1), playlist.visible_len())),
                         match_count: playlist.visible_len(),
                         current_catalog_index: playlist.catalog_index(),
-                        folder_count: playlist.files.len(),
+                        folder_count: playlist.catalog_len_for_display(),
                         rated_count: playlist.rated_count(),
                         pending_disclosure: self
                             .pending_rating_write
@@ -14290,6 +14334,20 @@ impl ApplicationHandler<UserEvent> for App {
                 let img_size = renderer.image_size();
                 let heal_supported =
                     image_is_fully_displayed(source_image_size, renderer.image_texture_size());
+                let paired_raw_twin_name = self
+                    .playlist
+                    .as_ref()
+                    .and_then(|playlist| {
+                        self.session
+                            .presented_path
+                            .as_deref()
+                            .and_then(|path| playlist.raw_twin_for_path(path))
+                    })
+                    .map(prefetch::privacy_safe_file_name);
+                let hidden_raw_twin_count = self
+                    .playlist
+                    .as_ref()
+                    .map_or(0, Playlist::hidden_raw_twin_count);
                 let frame = crate::ui::UiFrameOwned {
                     open_path_text: self.open_path_text.clone(),
                     open_path_error: self.open_path_error.clone().map(Localized::into_string),
@@ -14299,6 +14357,9 @@ impl ApplicationHandler<UserEvent> for App {
                     retain_exif,
                     cap_fit_at_actual_size: self.cap_fit_at_actual_size,
                     advance_after_rating: self.advance_after_rating,
+                    pair_raw_jpeg: self.pair_raw_jpeg,
+                    paired_raw_twin_name,
+                    hidden_raw_twin_count,
                     background_override: bg_override,
                     has_transparency: self.presented_has_transparency,
                     theme_preference,
@@ -14829,6 +14890,9 @@ impl ApplicationHandler<UserEvent> for App {
                             } else {
                                 tr!("Advance after rating is off")
                             }));
+                        }
+                        crate::ui::UiAction::TogglePairRawJpeg => {
+                            self.toggle_pair_raw_jpeg();
                         }
                         crate::ui::UiAction::ToggleCapFitAtActualSize => {
                             self.cap_fit_at_actual_size = !self.cap_fit_at_actual_size;

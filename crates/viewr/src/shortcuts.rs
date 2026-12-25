@@ -682,7 +682,10 @@ mod tests {
             rows += 1;
             let needle = match action {
                 "Open typed path" => "Open file",
-                "Folder order" | "Interface language" | "Show unrated photos" => continue,
+                "Folder order"
+                | "Interface language"
+                | "Show unrated photos"
+                | "Show RAW+JPEG pairs once" => continue,
                 "Previous or next image" => "Previous / next image",
                 "Previous or next page or frame" => "Previous / next page or frame",
                 "Pan" => "Drag to pan",

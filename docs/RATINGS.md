@@ -149,6 +149,17 @@ rating filter is a derived projection of indices, never a second mutable playlis
   not saved.
 - Trash receipts and Undo use canonical folder positions, never filtered
   positions. Embedded ratings move and restore with the exact file.
+- View > Show RAW+JPEG pairs once is an optional session-only projection that
+  collapses exact same-folder 1-to-1 stem pairs (one `.jpg`/`.jpeg` and one
+  listed camera RAW file) to the JPEG entry. Ambiguous stems with multiple
+  RAWs or multiple JPEGs stay expanded, and RAW-only frames remain visible.
+  Navigation, rating filters, rated counts, Full-Image Collage, and Two-Up
+  Compare operate on the collapsed list so Unrated converges to zero once every
+  paired JPEG is rated. Image Information displays the paired RAW twin basename
+  and folder twin count without showing paths, and states that ratings write to
+  the JPEG only. Moving a paired JPEG to Trash moves only the JPEG and reveals
+  its RAW twin in place; Undo restores the JPEG and re-pairs them. The toggle
+  is off at launch and is not saved.
 - Rating discovery is in-memory, bounded, cancellable, generation-tagged, and
   limited to the explicitly opened folder. It creates no watcher or persistent
   index. It never overlaps a rating write for the same playlist generation. A

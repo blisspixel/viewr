@@ -16,7 +16,7 @@
 
 #![allow(missing_docs)] // binary entry; module docs live above
 
-use std::io::{BufReader, IsTerminal, Write};
+use std::io::{IsTerminal, Write};
 use viewr_protocol::{WorkerColorProfile, WorkerResponse};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -78,7 +78,7 @@ fn main() {
 
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
-    let mut input = BufReader::new(stdin.lock());
+    let mut input = stdin.lock();
 
     loop {
         let request = match viewr_protocol::read_decode_request(&mut input) {

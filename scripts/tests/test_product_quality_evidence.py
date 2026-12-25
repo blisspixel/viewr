@@ -11,12 +11,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
-import zipfile
 
 from scripts import product_quality_evidence as evidence
-
 
 VERSION = evidence.EVIDENCE_VERSION
 
@@ -1229,17 +1228,19 @@ class ProductQualityEvidenceTests(unittest.TestCase):
 
     def test_candidate_gate_runs_canonical_archive_verification(self) -> None:
         artifact_root = self.write_candidate_gate()
-        with mock.patch.object(
-            evidence.release_artifact,
-            "verify_release_artifact",
-            side_effect=evidence.release_artifact.ReleaseError("manifest mismatch"),
-        ):
-            with self.assertRaisesRegex(
+        with (
+            mock.patch.object(
+                evidence.release_artifact,
+                "verify_release_artifact",
+                side_effect=evidence.release_artifact.ReleaseError("manifest mismatch"),
+            ),
+            self.assertRaisesRegex(
                 evidence.EvidenceError, "canonical archive verification failed"
-            ):
-                evidence.validate_candidate_gate(
-                    self.directory, artifact_root, self.run_metadata()
-                )
+            ),
+        ):
+            evidence.validate_candidate_gate(
+                self.directory, artifact_root, self.run_metadata()
+            )
 
     def test_candidate_gate_rejects_archive_or_sidecar_changes_during_verification(
         self,
@@ -1253,10 +1254,15 @@ class ProductQualityEvidenceTests(unittest.TestCase):
                 )
                 original_verify = self.verify_test_archive
 
-                def mutate_during_verification(path: Path) -> dict[str, object]:
-                    manifest = original_verify(path)
-                    if path.name == archive.name:
-                        if changed_part == "archive":
+                def mutate_during_verification(
+                    path: Path,
+                    _original_verify=original_verify,
+                    _archive=archive,
+                    _changed_part=changed_part,
+                ) -> dict[str, object]:
+                    manifest = _original_verify(path)
+                    if path.name == _archive.name:
+                        if _changed_part == "archive":
                             path.write_bytes(b"replacement archive bytes")
                         else:
                             path.with_suffix(".zip.sha256").write_bytes(
@@ -1264,17 +1270,19 @@ class ProductQualityEvidenceTests(unittest.TestCase):
                             )
                     return manifest
 
-                with mock.patch.object(
-                    evidence.release_artifact,
-                    "verify_release_artifact",
-                    side_effect=mutate_during_verification,
-                ):
-                    with self.assertRaisesRegex(
+                with (
+                    mock.patch.object(
+                        evidence.release_artifact,
+                        "verify_release_artifact",
+                        side_effect=mutate_during_verification,
+                    ),
+                    self.assertRaisesRegex(
                         evidence.EvidenceError, "changed during canonical verification"
-                    ):
-                        evidence.validate_candidate_gate(
-                            self.directory, artifact_root, self.run_metadata()
-                        )
+                    ),
+                ):
+                    evidence.validate_candidate_gate(
+                        self.directory, artifact_root, self.run_metadata()
+                    )
 
     def test_candidate_gate_applies_bounded_reads_and_aggregate_budget(self) -> None:
         cases = (
@@ -1286,38 +1294,46 @@ class ProductQualityEvidenceTests(unittest.TestCase):
         for constant, limit, message in cases:
             with self.subTest(constant=constant):
                 artifact_root = self.write_candidate_gate()
-                with mock.patch.object(evidence, constant, limit):
-                    with self.assertRaisesRegex(evidence.EvidenceError, message):
-                        evidence.validate_candidate_gate(
-                            self.directory, artifact_root, self.run_metadata()
-                        )
+                with (
+                    mock.patch.object(evidence, constant, limit),
+                    self.assertRaisesRegex(evidence.EvidenceError, message),
+                ):
+                    evidence.validate_candidate_gate(
+                        self.directory, artifact_root, self.run_metadata()
+                    )
 
         artifact_root = self.write_candidate_gate()
-        with mock.patch.object(evidence, "MAX_PERFORMANCE_REPORT_BYTES", 1):
-            with self.assertRaisesRegex(evidence.EvidenceError, "safety limit"):
-                evidence.validate_candidate_gate(
-                    self.directory, artifact_root, self.run_metadata()
-                )
+        with (
+            mock.patch.object(evidence, "MAX_PERFORMANCE_REPORT_BYTES", 1),
+            self.assertRaisesRegex(evidence.EvidenceError, "safety limit"),
+        ):
+            evidence.validate_candidate_gate(
+                self.directory, artifact_root, self.run_metadata()
+            )
 
         path = self.write_record("windows")
-        with mock.patch.object(evidence, "MAX_RECORD_BYTES", 1):
-            with self.assertRaisesRegex(evidence.EvidenceError, "safety limit"):
-                evidence.parse_record(path)
+        with (
+            mock.patch.object(evidence, "MAX_RECORD_BYTES", 1),
+            self.assertRaisesRegex(evidence.EvidenceError, "safety limit"),
+        ):
+            evidence.parse_record(path)
 
     def test_record_paths_reject_link_like_files_and_directories(self) -> None:
         path = self.write_record("windows")
         real_is_link_like = evidence._is_link_like
         for linked_path in (path, path.parent):
-            with self.subTest(linked_path=linked_path):
-                with mock.patch.object(
+            with (
+                self.subTest(linked_path=linked_path),
+                mock.patch.object(
                     evidence,
                     "_is_link_like",
                     side_effect=lambda candidate, linked=linked_path: (
                         candidate == linked or real_is_link_like(candidate)
                     ),
-                ):
-                    with self.assertRaisesRegex(evidence.EvidenceError, "linked"):
-                        evidence.parse_record(path)
+                ),
+                self.assertRaisesRegex(evidence.EvidenceError, "linked"),
+            ):
+                evidence.parse_record(path)
 
     @unittest.skipUnless(sys.platform == "win32", "Windows junction test")
     def test_candidate_gate_rejects_application_fixture_and_report_junctions(
@@ -1655,13 +1671,15 @@ class ProductQualityEvidenceTests(unittest.TestCase):
             ("url", RUN_URL + "/attempts/2", "url"),
         )
         for field, value, message in cases:
-            with self.subTest(field=field):
-                with self.assertRaisesRegex(evidence.EvidenceError, message):
-                    evidence.validate_candidate_gate(
-                        self.directory,
-                        artifact_root,
-                        self.run_metadata(**{field: value}),
-                    )
+            with (
+                self.subTest(field=field),
+                self.assertRaisesRegex(evidence.EvidenceError, message),
+            ):
+                evidence.validate_candidate_gate(
+                    self.directory,
+                    artifact_root,
+                    self.run_metadata(**{field: value}),
+                )
 
     def test_candidate_gate_rejects_unbound_artifacts(self) -> None:
         artifact_root = self.write_candidate_gate()
@@ -1775,14 +1793,18 @@ class ProductQualityEvidenceTests(unittest.TestCase):
             self.assertEqual(evidence._load_run_metadata(123456), self.run_metadata())
 
         failure = mock.Mock(returncode=1, stdout="", stderr="not found")
-        with mock.patch.object(evidence.subprocess, "run", return_value=failure):
-            with self.assertRaisesRegex(evidence.EvidenceError, "not found"):
-                evidence._load_run_metadata(123456)
+        with (
+            mock.patch.object(evidence.subprocess, "run", return_value=failure),
+            self.assertRaisesRegex(evidence.EvidenceError, "not found"),
+        ):
+            evidence._load_run_metadata(123456)
 
         invalid = mock.Mock(returncode=0, stdout="not json", stderr="")
-        with mock.patch.object(evidence.subprocess, "run", return_value=invalid):
-            with self.assertRaisesRegex(evidence.EvidenceError, "invalid JSON"):
-                evidence._load_run_metadata(123456)
+        with (
+            mock.patch.object(evidence.subprocess, "run", return_value=invalid),
+            self.assertRaisesRegex(evidence.EvidenceError, "invalid JSON"),
+        ):
+            evidence._load_run_metadata(123456)
 
     def test_fixture_manifest_command_is_canonical_and_refuses_overwrite(self) -> None:
         fixture_root = self.directory / "standalone-fixtures"
@@ -2001,11 +2023,13 @@ class ProductQualityEvidenceTests(unittest.TestCase):
                     stdout=evidence.json.dumps(payload),
                     stderr="",
                 )
-                with mock.patch.object(
-                    evidence.subprocess, "run", return_value=completed
-                ) as execute:
-                    with self.assertRaisesRegex(evidence.EvidenceError, message):
-                        evidence._verify_remote_artifact_metadata(123456)
+                with (
+                    mock.patch.object(
+                        evidence.subprocess, "run", return_value=completed
+                    ) as execute,
+                    self.assertRaisesRegex(evidence.EvidenceError, message),
+                ):
+                    evidence._verify_remote_artifact_metadata(123456)
                 execute.assert_called_once()
 
         with mock.patch.object(evidence, "MAX_ARTIFACT_SET_BYTES", 1):
@@ -2014,9 +2038,11 @@ class ProductQualityEvidenceTests(unittest.TestCase):
                 stdout=evidence.json.dumps(valid),
                 stderr="",
             )
-            with mock.patch.object(evidence.subprocess, "run", return_value=completed):
-                with self.assertRaisesRegex(evidence.EvidenceError, "set exceeds"):
-                    evidence._verify_remote_artifact_metadata(123456)
+            with (
+                mock.patch.object(evidence.subprocess, "run", return_value=completed),
+                self.assertRaisesRegex(evidence.EvidenceError, "set exceeds"),
+            ):
+                evidence._verify_remote_artifact_metadata(123456)
 
     def test_remote_gate_validates_only_a_fresh_recorded_run_download(self) -> None:
         artifact_root = self.write_candidate_gate()

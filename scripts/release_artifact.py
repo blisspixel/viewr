@@ -4,14 +4,10 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
-from dataclasses import dataclass
-from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
 import os
-from pathlib import Path, PurePosixPath
 import re
 import shutil
 import stat
@@ -20,10 +16,13 @@ import subprocess
 import sys
 import tempfile
 import tomllib
-from typing import BinaryIO
 import zipfile
 import zlib
-
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path, PurePosixPath
+from typing import BinaryIO
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
 SUPPORTED_TARGETS = frozenset(
@@ -629,8 +628,9 @@ def _require_binary_target_bytes(
             if (
                 characteristics & 0x20000020 == 0x20000020
                 and raw_size > 0
-                and virtual_address <= entry_rva
-                and entry_rva < virtual_address + min(mapped_size, raw_size)
+                and virtual_address
+                <= entry_rva
+                < virtual_address + min(mapped_size, raw_size)
             ):
                 entry_is_executable = True
         if entry_rva == 0 or not entry_is_executable:
@@ -686,8 +686,9 @@ def _require_binary_target_bytes(
                 program_type == 1
                 and flags & 0x1 != 0
                 and file_segment_size > 0
-                and virtual_address <= entry_address
-                and entry_address < virtual_address + file_segment_size
+                and virtual_address
+                <= entry_address
+                < virtual_address + file_segment_size
             ):
                 entry_is_executable = True
         if entry_address == 0 or not entry_is_executable:
@@ -789,7 +790,7 @@ def _zip_timestamp(source_date_epoch: int) -> tuple[int, int, int, int, int, int
     if isinstance(source_date_epoch, bool) or source_date_epoch < 0:
         raise ReleaseError("SOURCE_DATE_EPOCH must be a non-negative integer")
     try:
-        timestamp = datetime.fromtimestamp(source_date_epoch, timezone.utc)
+        timestamp = datetime.fromtimestamp(source_date_epoch, UTC)
     except (OSError, OverflowError, ValueError) as error:
         raise ReleaseError(
             "SOURCE_DATE_EPOCH is outside the supported date range"

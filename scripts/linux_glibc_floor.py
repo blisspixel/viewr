@@ -10,11 +10,10 @@ archive was linked on Ubuntu 26.04 and needs glibc 2.43.
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
 import re
 import subprocess
 import sys
-
+from pathlib import Path
 
 # Glibc symbol versions are small major.minor pairs. A bounded pattern keeps
 # objdump text, which is external tool output, off an open-ended digit match.

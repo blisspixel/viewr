@@ -10,11 +10,11 @@ Anything else is an error, including zero matches and more than one match.
 
 from __future__ import annotations
 
-from pathlib import Path
 import argparse
 import json
 import re
 import sys
+from pathlib import Path
 
 DEPENDABOT_ACTOR = "dependabot[bot]"
 _SHA = re.compile(r"[0-9a-f]{40}\Z")

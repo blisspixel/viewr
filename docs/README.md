@@ -40,7 +40,7 @@ Start with the document that matches the task.
   ordered next steps, completed phases, and explicit non-goals.
 - [v0.8.8 release notes](releases/v0.8.8.md) cover the Linux ARM64 archive,
   witness SHA-256, scaled JPEG thumbnail and collage, parsing-hardening, and
-  fuzzing patch prepared for publication.
+  fuzzing patch now available in the published archives.
 - [v0.8.7 release notes](releases/v0.8.7.md) cover the expanded camera RAW
   previews, optical culling inspection tools, Horizon Straighten, clipboard
   image paste, lossless JPEG metadata stripping, and burst culling patch now available in the published archives.

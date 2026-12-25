@@ -168,8 +168,8 @@ Four version states must not be conflated:
    currently v0.8.7.
 2. **Workspace version:** the semantic version compiled into `viewr`, used in
    archive names, and recorded in `Cargo.toml` and `Cargo.lock`. It is currently
-   `0.8.7`, the published RAW previews, optical culling, straighten, clipboard paste, lossless JPEG strip, and burst culling update.
-   The previous workspace version was `0.8.6`, the published Print preview, composition guides, resize, and Save As update.
+   `0.8.8`, the Linux ARM64, witness SHA-256, scaled JPEG thumbnail/collage, parsing-hardening, and fuzzing candidate.
+   The previous workspace version was `0.8.7`, the published RAW previews, optical culling, straighten, clipboard paste, lossless JPEG strip, and burst culling update.
 3. **Candidate identity:** the full commit SHA plus one non-publishing
    `Release artifacts` workflow run. A candidate is not a public release, even
    when its workspace version matches the public version. Never identify it by
@@ -379,6 +379,15 @@ culling speedups and hardening (#403). [Release notes](releases/v0.8.7.md)
 describe the changes and open verification receipts. Public links advance to the
 immutable v0.8.7 targets in the tag-ready change.
 
+The v0.8.8 update adds Linux ARM64 portable archives (#424, #428),
+witness-bracketed auxiliary loading, hardware SHA-256, pending rating guards,
+and selection-scoped prefetch deferrals (#430), reduced-IDCT scaled JPEG
+decoding for thumbnails and collage slots (#431), CR3/JPEG-strip/crop/XMP
+hardening and two new fuzz targets (#432), and CI and dependency maintenance
+(#421, #422, #426, #429). [Release notes](releases/v0.8.8.md) describe the
+changes and open verification receipts. Public links advance to the immutable
+v0.8.8 targets in the tag-ready change.
+
 ## Pre-1.0 release procedure
 
 This is the procedure used for `v0.1.0` and repeated for each later tag. The
@@ -396,7 +405,7 @@ production environment.
    validator when the required platform records are available:
 
    ```text
-   python -B scripts/product_quality_evidence.py gate docs/release-evidence/product-quality/v0.8.7
+   python -B scripts/product_quality_evidence.py gate docs/release-evidence/product-quality/v0.8.8
    ```
 
 2. On a feature branch, make the single version transition described in

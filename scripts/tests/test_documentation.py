@@ -310,6 +310,13 @@ class DocumentationTests(unittest.TestCase):
                 "notarized",
                 "Representative-hardware",
             ),
+            "docs/releases/v0.8.8.md": (
+                "Linux ARM64 builds and releases",
+                "GitHub build-provenance",
+                "not Authenticode-signed",
+                "notarized",
+                "Representative-hardware",
+            ),
             "docs/releases/v0.8.7.md": (
                 "Expanded camera RAW previews",
                 "GitHub build-provenance attestations",
@@ -461,6 +468,11 @@ class DocumentationTests(unittest.TestCase):
             "`0.8.7`, the published RAW previews, optical culling, straighten, clipboard paste, lossless JPEG strip, and burst culling update",
             publishing,
         )
+        self.assertIn(
+            "`0.8.8`, the Linux ARM64, witness SHA-256, scaled JPEG thumbnail/collage, parsing-hardening, and fuzzing candidate",
+            publishing,
+        )
+        self.assertNotIn("`0.8.8`, verified candidate and tag-ready", publishing)
         self.assertIn("Tag release run 50975954730", publishing)
         self.assertIn(
             "38dd0dc2cf4132d10577bf3a38ce19903e97d9d3eb5b75bdc6205b5092ff9280",
@@ -497,10 +509,6 @@ class DocumentationTests(unittest.TestCase):
             publishing,
         )
         self.assertNotIn("`0.8.5`, verified candidate and tag-ready", publishing)
-        self.assertIn(
-            "`0.8.6`, the published Print preview, composition guides, resize, and Save As update",
-            publishing,
-        )
         self.assertIn("Tag release run 50914208448", publishing)
         self.assertIn(
             "6ea4e533baae840132807365ae7cfd6e58109dae2babd4b5be5acc3fc2862def",

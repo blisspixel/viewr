@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 import re
 import unittest
-
+from pathlib import Path
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPOSITORY_ROOT / "scripts" / "ci-install-packages.sh"

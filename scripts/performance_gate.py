@@ -18,8 +18,6 @@ import math
 import os
 import platform
 import re
-from dataclasses import asdict, dataclass
-from pathlib import Path
 import shutil
 import stat
 import statistics
@@ -27,9 +25,11 @@ import struct
 import subprocess
 import sys
 import tempfile
-from typing import Any, Sequence
 import zlib
-
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
 
 REPORT_KEYS = frozenset(
     {
@@ -900,7 +900,9 @@ def _linux_graphics_evidence(*, require_opengl: bool = False) -> dict[str, objec
     renderer = renderer_match.group(1).strip()
     vendor = vendor_match.group(1).strip()
     software = (
-        re.search(r"\b(?:llvmpipe|softpipe|software rasterizer)\b", renderer, re.I)
+        re.search(
+            r"\b(?:llvmpipe|softpipe|software rasterizer)\b", renderer, re.IGNORECASE
+        )
         is not None
     )
     mesa = "mesa" in completed.stdout.casefold()
@@ -1101,11 +1103,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise PerformanceGateError(
                 "a tested executable changed during the performance run"
             )
-    if host_platform is not None and session_evidence is not None:
-        if _session_evidence(host_platform, args.session_label) != session_evidence:
-            raise PerformanceGateError(
-                "measured display, session, or renderer changed during the performance run"
-            )
+    if (
+        host_platform is not None
+        and session_evidence is not None
+        and _session_evidence(host_platform, args.session_label) != session_evidence
+    ):
+        raise PerformanceGateError(
+            "measured display, session, or renderer changed during the performance run"
+        )
 
     print(
         "performance: "

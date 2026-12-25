@@ -70,9 +70,11 @@ class SoftwareGlProbeTests(unittest.TestCase):
                     "image.png",
                 ],
             )
-        with mock.patch("scripts.software_gl_probe.shutil.which", return_value=None):
-            with self.assertRaisesRegex(SoftwareGlProbeError, "xvfb-run is required"):
-                probe_command(Path("viewr"), Path("image.png"))
+        with (
+            mock.patch("scripts.software_gl_probe.shutil.which", return_value=None),
+            self.assertRaisesRegex(SoftwareGlProbeError, "xvfb-run is required"),
+        ):
+            probe_command(Path("viewr"), Path("image.png"))
 
     def test_a_report_counts_only_when_a_frame_reached_the_display(self) -> None:
         self.assertTrue(presented(report_json()))
@@ -123,21 +125,25 @@ class SoftwareGlProbeTests(unittest.TestCase):
         with mock.patch(
             "scripts.software_gl_probe.shutil.which", return_value="/usr/bin/xvfb-run"
         ):
-            with mock.patch(
-                "scripts.software_gl_probe.subprocess.run", return_value=failed
+            with (
+                mock.patch(
+                    "scripts.software_gl_probe.subprocess.run", return_value=failed
+                ),
+                self.assertRaisesRegex(SoftwareGlProbeError, "did not present"),
             ):
-                with self.assertRaisesRegex(SoftwareGlProbeError, "did not present"):
-                    run(Path("viewr"))
+                run(Path("viewr"))
 
             # A clean exit that never presented is still a failure.
             silent = subprocess.CompletedProcess(
                 [], 0, report_json(first_pixel_us=0), ""
             )
-            with mock.patch(
-                "scripts.software_gl_probe.subprocess.run", return_value=silent
+            with (
+                mock.patch(
+                    "scripts.software_gl_probe.subprocess.run", return_value=silent
+                ),
+                self.assertRaisesRegex(SoftwareGlProbeError, "without presenting"),
             ):
-                with self.assertRaisesRegex(SoftwareGlProbeError, "without presenting"):
-                    run(Path("viewr"))
+                run(Path("viewr"))
 
             presented_run = subprocess.CompletedProcess(
                 [], 0, report_json(first_pixel_us=9000), ""
@@ -149,17 +155,21 @@ class SoftwareGlProbeTests(unittest.TestCase):
 
     def test_main_reports_the_outcome_on_the_expected_stream(self) -> None:
         output, errors = io.StringIO(), io.StringIO()
-        with mock.patch("scripts.software_gl_probe.run", return_value=0):
-            with redirect_stdout(output):
-                self.assertEqual(main(["--binary", "viewr"]), 0)
+        with (
+            mock.patch("scripts.software_gl_probe.run", return_value=0),
+            redirect_stdout(output),
+        ):
+            self.assertEqual(main(["--binary", "viewr"]), 0)
         self.assertIn("presented through the OpenGL backend", output.getvalue())
 
-        with mock.patch(
-            "scripts.software_gl_probe.run",
-            side_effect=SoftwareGlProbeError("no adapter"),
+        with (
+            mock.patch(
+                "scripts.software_gl_probe.run",
+                side_effect=SoftwareGlProbeError("no adapter"),
+            ),
+            redirect_stderr(errors),
         ):
-            with redirect_stderr(errors):
-                self.assertEqual(main(["--binary", "viewr"]), 1)
+            self.assertEqual(main(["--binary", "viewr"]), 1)
         self.assertIn("no adapter", errors.getvalue())
 
 

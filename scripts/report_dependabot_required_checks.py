@@ -11,15 +11,14 @@ or unsuccessful job is failure.
 
 from __future__ import annotations
 
-from pathlib import Path
 import argparse
 import json
 import re
 import subprocess
 import sys
 from datetime import UTC, datetime
+from pathlib import Path
 from urllib.parse import urlsplit
-
 
 REQUIRED_CHECKS = (
     "fmt / clippy / test (ubuntu-latest)",

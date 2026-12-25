@@ -10,10 +10,9 @@ pull request. This command rewrites only:
 
 from __future__ import annotations
 
-from pathlib import Path
 import subprocess
 import sys
-
+from pathlib import Path
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
 CARGO_SOURCES = REPOSITORY_ROOT / "packaging" / "flatpak" / "cargo-sources.json"

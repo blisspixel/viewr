@@ -1587,30 +1587,159 @@ impl DirectorySource {
         PathIdentitySource::from_opened_file(self.open_regular(name)?)
     }
 
-    /// Remove a regular entry directly within this retained directory object
-    /// without re-traversing the parent pathname.
     #[cfg(unix)]
-    #[allow(unsafe_code)] // one audited handle-relative unlinkat boundary
-    pub(crate) fn unlink_regular_entry(&self, name: &OsStr) -> io::Result<()> {
-        use std::ffi::CString;
+    fn validate_single_component_name(name: &OsStr) -> io::Result<std::ffi::CString> {
         use std::os::unix::ffi::OsStrExt;
-        use std::os::unix::io::AsRawFd;
 
         let raw = name.as_bytes();
         if raw.is_empty() || raw == b"." || raw == b".." || raw.contains(&b'/') || raw.contains(&0)
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "invalid single-component filename for handle-relative delete",
+                "invalid single-component filename for handle-relative operation",
             ));
         }
-        let c_name = CString::new(raw)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "filename contains NUL"))?;
+        std::ffi::CString::new(raw)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "filename contains NUL"))
+    }
+
+    /// Remove a regular entry directly within this retained directory object
+    /// without re-traversing the parent pathname.
+    #[cfg(unix)]
+    #[allow(unsafe_code)] // one audited handle-relative unlinkat boundary
+    pub(crate) fn unlink_regular_entry(&self, name: &OsStr) -> io::Result<()> {
+        use std::os::unix::io::AsRawFd;
+
+        let c_name = Self::validate_single_component_name(name)?;
         // SAFETY: `self.file` is an open directory fd owned by `self`, `c_name`
         // is a valid NUL-terminated single-component name, and `flags = 0`
         // unlinks only a non-directory entry inside `self.file`.
         if unsafe { libc::unlinkat(self.file.as_raw_fd(), c_name.as_ptr(), 0) } != 0 {
             return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// Rename one entry directly within this retained directory object without
+    /// re-traversing the parent pathname.
+    #[cfg(unix)]
+    #[allow(unsafe_code)] // one audited handle-relative renameat boundary
+    pub(crate) fn rename_entry_at(&self, old_name: &OsStr, new_name: &OsStr) -> io::Result<()> {
+        use std::os::unix::io::AsRawFd;
+
+        let c_old = Self::validate_single_component_name(old_name)?;
+        let c_new = Self::validate_single_component_name(new_name)?;
+        let fd = self.file.as_raw_fd();
+        // SAFETY: `fd` is an open directory fd owned by `self`, and both
+        // `c_old` and `c_new` are valid NUL-terminated single-component names.
+        if unsafe { libc::renameat(fd, c_old.as_ptr(), fd, c_new.as_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[allow(unsafe_code)] // one audited handle-relative renameat2 syscall boundary
+    fn try_rename_noreplace_at(
+        &self,
+        c_old: &std::ffi::CString,
+        c_new: &std::ffi::CString,
+    ) -> io::Result<bool> {
+        use std::os::unix::io::AsRawFd;
+
+        let fd = self.file.as_raw_fd();
+        // SAFETY: `fd` is an open directory fd owned by `self`, and both
+        // `c_old` and `c_new` are valid NUL-terminated single-component names.
+        // `RENAME_NOREPLACE` performs an atomic no-overwrite rename.
+        let status = unsafe {
+            libc::syscall(
+                libc::SYS_renameat2,
+                fd,
+                c_old.as_ptr(),
+                fd,
+                c_new.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        };
+        if status == 0 {
+            return Ok(true);
+        }
+        let err = io::Error::last_os_error();
+        if matches!(
+            err.raw_os_error(),
+            Some(libc::ENOSYS | libc::EINVAL | libc::ENOTSUP)
+        ) {
+            return Ok(false);
+        }
+        Err(err)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[allow(unsafe_code)] // one audited handle-relative renameatx_np boundary
+    fn try_rename_noreplace_at(
+        &self,
+        c_old: &std::ffi::CString,
+        c_new: &std::ffi::CString,
+    ) -> io::Result<bool> {
+        use std::os::unix::io::AsRawFd;
+
+        let fd = self.file.as_raw_fd();
+        // SAFETY: `fd` is an open directory fd owned by `self`, and both
+        // `c_old` and `c_new` are valid NUL-terminated single-component names.
+        // `RENAME_EXCL` performs an atomic no-overwrite rename.
+        let status = unsafe {
+            libc::renameatx_np(fd, c_old.as_ptr(), fd, c_new.as_ptr(), libc::RENAME_EXCL)
+        };
+        if status == 0 {
+            return Ok(true);
+        }
+        let err = io::Error::last_os_error();
+        if matches!(
+            err.raw_os_error(),
+            Some(libc::ENOSYS | libc::EINVAL | libc::ENOTSUP | libc::EOPNOTSUPP)
+        ) {
+            return Ok(false);
+        }
+        Err(err)
+    }
+
+    #[cfg(all(unix, not(target_os = "linux"), not(target_os = "macos")))]
+    fn try_rename_noreplace_at(
+        &self,
+        _c_old: &std::ffi::CString,
+        _c_new: &std::ffi::CString,
+    ) -> io::Result<bool> {
+        Ok(false)
+    }
+
+    /// Install `old_name` at `new_name` within this retained directory object
+    /// without overwriting an existing entry. Uses atomic no-replace rename
+    /// (`renameat2` / `renameatx_np`) when supported, falling back to `linkat`
+    /// plus handle-relative unlink only when the filesystem rejects it.
+    #[cfg(unix)]
+    #[allow(unsafe_code)] // one audited handle-relative linkat fallback boundary
+    pub(crate) fn install_noclobber_at(
+        &self,
+        old_name: &OsStr,
+        new_name: &OsStr,
+    ) -> io::Result<()> {
+        use std::os::unix::io::AsRawFd;
+
+        let c_old = Self::validate_single_component_name(old_name)?;
+        let c_new = Self::validate_single_component_name(new_name)?;
+        if self.try_rename_noreplace_at(&c_old, &c_new)? {
+            return Ok(());
+        }
+        let fd = self.file.as_raw_fd();
+        // SAFETY: `fd` is an open directory fd owned by `self`, both `c_old`
+        // and `c_new` are valid NUL-terminated single-component names, and
+        // `flags = 0` performs a non-symlink-following link within `fd` that
+        // fails with `EEXIST` if `new_name` already exists.
+        if unsafe { libc::linkat(fd, c_old.as_ptr(), fd, c_new.as_ptr(), 0) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if let Err(err) = self.unlink_regular_entry(old_name) {
+            log::warn!("could not remove temporary file after link install: {err}");
         }
         Ok(())
     }
@@ -5467,5 +5596,42 @@ mod tests {
         fs::write(&appended_path, &payload[..3000]).unwrap();
         fs::rename(&appended_path, &trunc_path).unwrap();
         assert!(source.reopen_renamed_same_content(&trunc_path).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_source_rename_and_link_noclobber_stay_handle_relative() {
+        let workspace = TempWorkspace::new("fs_dir_at_ops").unwrap();
+        let dir = super::DirectorySource::open(workspace.path()).unwrap();
+        let src = workspace.path().join("tmp.bin");
+        let dst = workspace.path().join("out.bin");
+        fs::write(&src, b"first").unwrap();
+
+        assert!(
+            dir.rename_entry_at("a/b".as_ref(), "out.bin".as_ref())
+                .is_err()
+        );
+        assert!(
+            dir.install_noclobber_at("..".as_ref(), "out.bin".as_ref())
+                .is_err()
+        );
+
+        dir.install_noclobber_at("tmp.bin".as_ref(), "out.bin".as_ref())
+            .unwrap();
+        assert!(!src.exists());
+        assert_eq!(fs::read(&dst).unwrap(), b"first");
+
+        fs::write(&src, b"second").unwrap();
+        let err = dir
+            .install_noclobber_at("tmp.bin".as_ref(), "out.bin".as_ref())
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&src).unwrap(), b"second");
+        assert_eq!(fs::read(&dst).unwrap(), b"first");
+
+        dir.rename_entry_at("tmp.bin".as_ref(), "out.bin".as_ref())
+            .unwrap();
+        assert!(!src.exists());
+        assert_eq!(fs::read(&dst).unwrap(), b"second");
     }
 }

@@ -596,6 +596,9 @@ pub(crate) struct UiFrameOwned {
     pub crop_uv: Option<[f32; 4]>,
     /// Horizon straighten angle in degrees (`-45..=+45`) during Crop mode.
     pub crop_straighten_degrees: f32,
+    /// Source-space straighten angle (sign-adjusted for odd flip parity) for
+    /// exact pixel-bound readouts matching export.
+    pub crop_straighten_effective_degrees: f32,
     /// Whether the visible/exported crop swaps source width and height.
     pub crop_swaps_axes: bool,
     /// Image-safe viewport in logical UI coordinates `[x0, y0, x1, y1]`.
@@ -9193,6 +9196,7 @@ fn render_crop_selection(ui: &mut egui::Ui, frame: &UiFrameOwned, actions: &mut 
                     crop_uv,
                     swap_axes: frame.crop_swaps_axes,
                     crop_ratio: frame.crop_ratio,
+                    straighten_degrees: frame.crop_straighten_effective_degrees,
                     pan_override: frame.space_held,
                 },
                 actions,
@@ -9269,6 +9273,7 @@ struct CropMoveOverlay {
     crop_uv: [f32; 4],
     swap_axes: bool,
     crop_ratio: crate::crop::CropRatio,
+    straighten_degrees: f32,
     pan_override: bool,
 }
 
@@ -9291,18 +9296,16 @@ fn render_crop_dimensions_and_move(
     actions: &mut Vec<UiAction>,
 ) {
     let colors = chrome_colors(ui);
-    let CropMoveOverlay {
-        rect,
-        image_viewport,
-        image_size,
-        crop_uv,
-        swap_axes,
-        crop_ratio,
-        pan_override,
-    } = overlay;
-    let Some((pixel_x, pixel_y, pixel_width, pixel_height)) =
-        crop_pixel_bounds(image_size, crop_uv, swap_axes, crop_ratio)
-    else {
+    let rect = overlay.rect;
+    let image_viewport = overlay.image_viewport;
+    let pan_override = overlay.pan_override;
+    let Some((pixel_x, pixel_y, pixel_width, pixel_height)) = crop_pixel_bounds(
+        overlay.image_size,
+        overlay.crop_uv,
+        overlay.swap_axes,
+        overlay.crop_ratio,
+        overlay.straighten_degrees,
+    ) else {
         return;
     };
     let label = crop_dimension_label(language, pixel_width, pixel_height);
@@ -9424,10 +9427,16 @@ fn crop_pixel_bounds(
     crop_uv: [f32; 4],
     swap_axes: bool,
     crop_ratio: crate::crop::CropRatio,
+    straighten_degrees: f32,
 ) -> Option<(u32, u32, u32, u32)> {
     let source_ratio = crate::crop::crop_ratio_for_source(crop_ratio, i32::from(swap_axes));
-    let pixel =
-        crate::crop::quantized_crop_pixel_rect(crop_uv, image_size.0, image_size.1, source_ratio)?;
+    let pixel = crate::crop::quantized_crop_pixel_rect_for_straighten(
+        crop_uv,
+        image_size.0,
+        image_size.1,
+        source_ratio,
+        straighten_degrees,
+    )?;
     let (output_width, output_height) = if swap_axes {
         (pixel.height, pixel.width)
     } else {
@@ -9770,6 +9779,7 @@ mod tests {
             crop_screen: None,
             crop_uv: None,
             crop_straighten_degrees: 0.0,
+            crop_straighten_effective_degrees: 0.0,
             crop_swaps_axes: false,
             image_viewport: Some([64.0, 40.0, 896.0, 688.0]),
             heal_stroke_screen: Vec::new(),
@@ -16843,6 +16853,7 @@ mod tests {
             frame.crop_uv.unwrap(),
             false,
             crate::crop::CropRatio::Free,
+            0.0,
         )
         .unwrap();
         let expected = format!(
@@ -16892,6 +16903,7 @@ mod tests {
                 [0.1, 0.2, 0.7, 0.8],
                 false,
                 crate::crop::CropRatio::Free,
+                0.0,
             ),
             Some((192, 216, 1_152, 649))
         );
@@ -16901,6 +16913,7 @@ mod tests {
                 [0.1, 0.2, 0.7, 0.8],
                 true,
                 crate::crop::CropRatio::Free,
+                0.0,
             ),
             Some((192, 216, 649, 1_152))
         );
@@ -16910,6 +16923,7 @@ mod tests {
                 [0.8, 0.8, 1.0, 1.0],
                 false,
                 crate::crop::CropRatio::Free,
+                0.0,
             ),
             Some((80, 80, 21, 21))
         );
@@ -16919,8 +16933,31 @@ mod tests {
                 [0.0, 0.0, 1.0, 1.0],
                 false,
                 crate::crop::CropRatio::SIXTEEN_NINE,
+                0.0,
             ),
             Some((3, 24, 96, 54))
+        );
+        let straightened_uv =
+            crate::crop::inscribed_crop_rect((400, 300), 15.0, crate::crop::CropRatio::Free);
+        let straight_bounds = crop_pixel_bounds(
+            (400, 300),
+            straightened_uv,
+            false,
+            crate::crop::CropRatio::Free,
+            15.0,
+        )
+        .unwrap();
+        let expected = crate::crop::crop_pixel_rect_for_straighten(
+            straightened_uv,
+            400,
+            300,
+            crate::crop::CropRatio::Free,
+            15.0,
+        )
+        .unwrap();
+        assert_eq!(
+            straight_bounds,
+            (expected.x, expected.y, expected.width, expected.height)
         );
     }
 

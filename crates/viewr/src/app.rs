@@ -883,7 +883,7 @@ struct SaveRequest {
 }
 
 struct PendingSave {
-    source_path: PathBuf,
+    source_path: Option<PathBuf>,
     source_image: Arc<DecodedImage>,
     source: Option<Arc<crate::fs::ImageSource>>,
     destination: crate::edit::SaveDestination,
@@ -1338,6 +1338,8 @@ struct PrintDialogState {
     printer_devmode_bytes: Option<Vec<u8>>,
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     printer_devnames_bytes: Option<Vec<u8>>,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    printer_devmode_plan_dirty: bool,
     notice: Option<crate::ui::PrintNotice>,
     soft_proof_profile: Option<crate::color::SoftProofProfile>,
     soft_proof_grayscale: bool,
@@ -1467,6 +1469,7 @@ impl PrintDialogState {
             printer_printable_rect_pt: None,
             printer_devmode_bytes: None,
             printer_devnames_bytes: None,
+            printer_devmode_plan_dirty: false,
             notice: None,
             soft_proof_profile: None,
             soft_proof_grayscale: false,
@@ -10969,12 +10972,13 @@ impl App {
         if typed {
             self.remember_save_path(request.source_path.clone(), save_path, None);
         }
-        let can_lossless_strip = !self.retain_exif
+        let retain_exif = self.retain_exif && !self.is_clipboard_image;
+        let can_lossless_strip = !retain_exif
             && request.pixel_transform.is_identity()
             && !self.unsaved_crop
             && !self.heal.history.has_applied_edits()
             && !self.is_clipboard_image;
-        let options = if self.retain_exif {
+        let options = if retain_exif {
             crate::edit::SaveOptions::retain_exif()
         } else if can_lossless_strip {
             crate::edit::SaveOptions::strip_lossless()
@@ -10982,7 +10986,7 @@ impl App {
             crate::edit::SaveOptions::strip()
         };
         let pending = PendingSave {
-            source_path: request.source_path,
+            source_path: (!self.is_clipboard_image).then_some(request.source_path),
             source_image: request.source_image,
             source: request.source,
             destination,
@@ -11227,9 +11231,14 @@ impl App {
         self.show_file_associations = false;
         self.context_menu_pos = None;
         let dialog_id = self.allocate_dialog_id();
+        let dialog_source_path = if self.is_clipboard_image {
+            None
+        } else {
+            source_path
+        };
         self.print_dialog = Some(PrintDialogState::new(
             dialog_id,
-            source_path,
+            dialog_source_path,
             name,
             oriented,
             texture,
@@ -11859,6 +11868,7 @@ impl App {
             let orientation = dialog.orientation;
             let saved_devmode = dialog.printer_devmode_bytes.clone();
             let saved_devnames = dialog.printer_devnames_bytes.clone();
+            let patch_saved_devmode = dialog.printer_devmode_plan_dirty;
             let outcome = windows_print::run_windows_print_dialog_and_submit(
                 parent,
                 &plan,
@@ -11868,6 +11878,7 @@ impl App {
                     orientation,
                     devmode: saved_devmode.as_deref(),
                     devnames: saved_devnames.as_deref(),
+                    patch_saved_devmode,
                 },
                 |snapshot| {
                     let mut preview_copy = PrintDialogState {
@@ -11903,6 +11914,7 @@ impl App {
                         printer_printable_rect_pt: Some(snapshot.printable_rect_pt),
                         printer_devmode_bytes: None,
                         printer_devnames_bytes: None,
+                        printer_devmode_plan_dirty: false,
                         notice: None,
                         soft_proof_profile: None,
                         soft_proof_grayscale: false,
@@ -11941,6 +11953,7 @@ impl App {
                     dialog.orientation = snap.orientation;
                     dialog.printer_devmode_bytes = handles.devmode;
                     dialog.printer_devnames_bytes = handles.devnames;
+                    dialog.printer_devmode_plan_dirty = false;
                     dialog.notice = Some(crate::ui::PrintNotice::Applied);
                 }
             }
@@ -11951,6 +11964,7 @@ impl App {
                     dialog.orientation = snap.orientation;
                     dialog.printer_devmode_bytes = handles.devmode;
                     dialog.printer_devnames_bytes = handles.devnames;
+                    dialog.printer_devmode_plan_dirty = false;
                     dialog.notice = Some(crate::ui::PrintNotice::NeedsReconfirmation {
                         width_pt: snap.page_size_pt.width_pt,
                         height_pt: snap.page_size_pt.height_pt,
@@ -11964,6 +11978,7 @@ impl App {
                     dialog.orientation = snap.orientation;
                     dialog.printer_devmode_bytes = handles.devmode;
                     dialog.printer_devnames_bytes = handles.devnames;
+                    dialog.printer_devmode_plan_dirty = false;
                     let (req_width_pt, req_height_pt, max_width_pt, max_height_pt) = match err {
                         crate::print_layout::PrintValidationError::ExceedsPrintableArea {
                             needed_width_pt,
@@ -11995,6 +12010,7 @@ impl App {
                 if let Some(dialog) = self.print_dialog.as_mut() {
                     dialog.printer_devmode_bytes = handles.devmode;
                     dialog.printer_devnames_bytes = handles.devnames;
+                    dialog.printer_devmode_plan_dirty = false;
                     dialog.notice =
                         Some(crate::ui::PrintNotice::BlockedIncompatibleScaling(scaling));
                 }
@@ -12036,7 +12052,7 @@ impl App {
                     crate::edit::save_with_accepted_source(
                         export_image,
                         &destination,
-                        &source_path,
+                        source_path.as_deref(),
                         source.as_deref(),
                         options,
                     )
@@ -12260,8 +12276,13 @@ impl App {
             straighten,
             ratio,
         );
-        let Some(pixel_rect) = crate::crop::crop_pixel_rect(rect, image.width, image.height, ratio)
-        else {
+        let Some(pixel_rect) = crate::crop::crop_pixel_rect_for_straighten(
+            rect,
+            image.width,
+            image.height,
+            ratio,
+            straighten,
+        ) else {
             self.show_toast(
                 self.language
                     .localize(tr!("The selected ratio is too large for this image")),
@@ -14998,7 +15019,8 @@ impl ApplicationHandler<UserEvent> for App {
                     inspect_params[0] = 0.0;
                     inspect_params[1] = 0.0;
                 }
-                inspect_params[3] = self.effective_straighten_degrees().to_radians();
+                let crop_straighten_effective_degrees = self.effective_straighten_degrees();
+                inspect_params[3] = crop_straighten_effective_degrees.to_radians();
                 self.ensure_presented_histogram();
 
                 let Some(renderer) = self.renderer.as_mut() else {
@@ -15156,6 +15178,7 @@ impl ApplicationHandler<UserEvent> for App {
                     image_screen_rect,
                     crop_uv: crop_rect,
                     crop_straighten_degrees: self.transform.crop_straighten_degrees,
+                    crop_straighten_effective_degrees,
                     crop_swaps_axes: rot_steps.rem_euclid(2) != 0,
                     crop_guide,
                     view_guide,
@@ -16051,7 +16074,7 @@ fn apply_print_dialog_mutation(dialog: &mut PrintDialogState, action: crate::ui:
             dialog.stock = stock;
             dialog.printer_page_size_pt = None;
             dialog.printer_printable_rect_pt = None;
-            dialog.printer_devmode_bytes = None;
+            dialog.printer_devmode_plan_dirty = true;
             dialog.notice = None;
         }
         crate::ui::UiAction::PrintSetCustomPaperText(w, h) => {
@@ -16065,17 +16088,17 @@ fn apply_print_dialog_mutation(dialog: &mut PrintDialogState, action: crate::ui:
                     width_pt: dialog.unit.to_points(wv),
                     height_pt: dialog.unit.to_points(hv),
                 };
+                dialog.printer_page_size_pt = None;
+                dialog.printer_printable_rect_pt = None;
+                dialog.printer_devmode_plan_dirty = true;
             }
-            dialog.printer_page_size_pt = None;
-            dialog.printer_printable_rect_pt = None;
-            dialog.printer_devmode_bytes = None;
             dialog.notice = None;
         }
         crate::ui::UiAction::PrintSetOrientation(orientation) => {
             dialog.orientation = orientation;
             dialog.printer_page_size_pt = None;
             dialog.printer_printable_rect_pt = None;
-            dialog.printer_devmode_bytes = None;
+            dialog.printer_devmode_plan_dirty = true;
             dialog.notice = None;
         }
         crate::ui::UiAction::PrintSetSizing(sizing) => {
@@ -16181,11 +16204,11 @@ mod windows_print {
     use windows_sys::Win32::Foundation::{GlobalFree, HGLOBAL, HWND};
     use windows_sys::Win32::Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateICW, CreatePen, DEVMODEW, DIB_RGB_COLORS,
-        DM_ORIENTATION, DM_PAPERLENGTH, DM_PAPERSIZE, DM_PAPERWIDTH, DM_SCALE, DMORIENT_LANDSCAPE,
-        DMORIENT_PORTRAIT, DMPAPER_USER, DeleteDC, DeleteObject, GetDeviceCaps, HALFTONE, HDC,
-        HORZRES, LOGPIXELSX, LOGPIXELSY, LineTo, MoveToEx, PHYSICALHEIGHT, PHYSICALOFFSETX,
-        PHYSICALOFFSETY, PHYSICALWIDTH, PS_SOLID, SRCCOPY, SelectObject, SetBrushOrgEx,
-        SetStretchBltMode, StretchDIBits, VERTRES,
+        DM_FORMNAME, DM_ORIENTATION, DM_PAPERLENGTH, DM_PAPERSIZE, DM_PAPERWIDTH, DM_SCALE,
+        DMORIENT_LANDSCAPE, DMORIENT_PORTRAIT, DMPAPER_USER, DeleteDC, DeleteObject, GetDeviceCaps,
+        HALFTONE, HDC, HORZRES, LOGPIXELSX, LOGPIXELSY, LineTo, MoveToEx, PHYSICALHEIGHT,
+        PHYSICALOFFSETX, PHYSICALOFFSETY, PHYSICALWIDTH, PS_SOLID, SRCCOPY, SelectObject,
+        SetBrushOrgEx, SetStretchBltMode, StretchDIBits, VERTRES,
     };
     use windows_sys::Win32::Storage::Xps::{
         AbortDoc, DOCINFOW, EndDoc, EndPage, StartDocW, StartPage,
@@ -16350,6 +16373,7 @@ mod windows_print {
         pub(super) orientation: PageOrientation,
         pub(super) devmode: Option<&'a [u8]>,
         pub(super) devnames: Option<&'a [u8]>,
+        pub(super) patch_saved_devmode: bool,
     }
 
     pub(super) fn patch_devmode_for_plan(
@@ -16363,7 +16387,8 @@ mod windows_print {
         };
         dm.Anonymous1.Anonymous1.dmOrientation = orient_code;
         dm.Anonymous1.Anonymous1.dmScale = 100;
-        dm.dmFields |= DM_ORIENTATION | DM_SCALE;
+        dm.dmFields = (dm.dmFields | DM_ORIENTATION | DM_SCALE) & !DM_FORMNAME;
+        dm.dmFormName = [0; 32];
         if let Some(paper_id) = stock.win32_paper_size_id() {
             dm.Anonymous1.Anonymous1.dmPaperSize = paper_id;
             dm.dmFields = (dm.dmFields | DM_PAPERSIZE) & !(DM_PAPERWIDTH | DM_PAPERLENGTH);
@@ -16374,6 +16399,39 @@ mod windows_print {
             dm.Anonymous1.Anonymous1.dmPaperLength = h_mm10;
             dm.dmFields |= DM_PAPERSIZE | DM_PAPERWIDTH | DM_PAPERLENGTH;
         }
+    }
+
+    fn minimal_devmode_for_devnames(
+        devnames_bytes: &[u8],
+        stock: PaperStock,
+        orientation: PageOrientation,
+    ) -> DEVMODEW {
+        // SAFETY: `DEVMODEW` is plain old data; all-zero initialization is valid.
+        let mut dm: DEVMODEW = unsafe { std::mem::zeroed() };
+        dm.dmSize = u16::try_from(std::mem::size_of::<DEVMODEW>()).unwrap_or(0);
+        dm.dmSpecVersion = 0x0401;
+        if devnames_bytes.len() >= std::mem::size_of::<DEVNAMES>() {
+            let mut dn_buf = [0_u8; std::mem::size_of::<DEVNAMES>()];
+            dn_buf.copy_from_slice(&devnames_bytes[..dn_buf.len()]);
+            // SAFETY: `DEVNAMES` is plain old data of `u16` fields copied into an aligned value.
+            let dn: DEVNAMES = unsafe { std::mem::transmute_copy(&dn_buf) };
+            let wchar_len = devnames_bytes.len() / 2;
+            let device_off = usize::from(dn.wDeviceOffset);
+            if device_off >= std::mem::size_of::<DEVNAMES>() / 2 && device_off < wchar_len {
+                let start = device_off * 2;
+                let mut dst = 0_usize;
+                for chunk in devnames_bytes[start..].chunks_exact(2) {
+                    let unit = u16::from_ne_bytes([chunk[0], chunk[1]]);
+                    if unit == 0 || dst >= 31 {
+                        break;
+                    }
+                    dm.dmDeviceName[dst] = unit;
+                    dst += 1;
+                }
+            }
+        }
+        patch_devmode_for_plan(&mut dm, stock, orientation);
+        dm
     }
 
     fn seed_default_printer_handles(
@@ -16453,7 +16511,56 @@ mod windows_print {
         pd.lStructSize = u32::try_from(std::mem::size_of::<PRINTDLGEXW>()).unwrap_or(0);
         pd.hwndOwner = parent;
         if let Some(bytes) = initial_devmode {
+            let mut valid_patched = !(seed.devmode.is_some() && seed.patch_saved_devmode);
             pd.hDevMode = alloc_hglobal_from_bytes(bytes);
+            if seed.devmode.is_some() && seed.patch_saved_devmode && !pd.hDevMode.is_null() {
+                // SAFETY: `GlobalSize` checks buffer length before locking `pd.hDevMode`.
+                let size = unsafe { GlobalSize(pd.hDevMode) };
+                if size >= std::mem::size_of::<DEVMODEW>() {
+                    // SAFETY: `pd.hDevMode` is non-null and large enough for `DEVMODEW`.
+                    let ptr = unsafe { GlobalLock(pd.hDevMode) };
+                    if !ptr.is_null() {
+                        let _unlock = GlobalLockGuard(pd.hDevMode);
+                        // SAFETY: `size >= size_of::<DEVMODEW>()` checked above and exclusively locked.
+                        let dm = unsafe { &mut *ptr.cast::<DEVMODEW>() };
+                        if validate_devmode_header(size, dm.dmSize, dm.dmDriverExtra) {
+                            patch_devmode_for_plan(dm, seed.stock, seed.orientation);
+                            valid_patched = true;
+                        }
+                    }
+                }
+            }
+            if !valid_patched {
+                if !pd.hDevMode.is_null() {
+                    // SAFETY: `pd.hDevMode` was allocated above and is owned by `pd`.
+                    unsafe {
+                        let _ = GlobalFree(pd.hDevMode);
+                    }
+                }
+                let dm = minimal_devmode_for_devnames(
+                    initial_devnames.unwrap_or(&[]),
+                    seed.stock,
+                    seed.orientation,
+                );
+                // SAFETY: `DEVMODEW` is plain old data initialized above; byte slice lives for this call.
+                let dm_bytes = unsafe {
+                    std::slice::from_raw_parts(
+                        (&raw const dm).cast::<u8>(),
+                        std::mem::size_of::<DEVMODEW>(),
+                    )
+                };
+                pd.hDevMode = alloc_hglobal_from_bytes(dm_bytes);
+            }
+        } else if let Some(names_bytes) = initial_devnames {
+            let dm = minimal_devmode_for_devnames(names_bytes, seed.stock, seed.orientation);
+            // SAFETY: `DEVMODEW` is plain old data initialized above; byte slice lives for this call.
+            let dm_bytes = unsafe {
+                std::slice::from_raw_parts(
+                    (&raw const dm).cast::<u8>(),
+                    std::mem::size_of::<DEVMODEW>(),
+                )
+            };
+            pd.hDevMode = alloc_hglobal_from_bytes(dm_bytes);
         }
         if let Some(bytes) = initial_devnames {
             pd.hDevNames = alloc_hglobal_from_bytes(bytes);
@@ -17065,7 +17172,7 @@ mod test {
         let original = b"existing destination";
         std::fs::write(&destination_path, original).unwrap();
         let mut pending_save = Some(PendingSave {
-            source_path: workspace.path().join("source.png"),
+            source_path: Some(workspace.path().join("source.png")),
             source_image: Arc::new(DecodedImage {
                 rgba: vec![10, 20, 30, 255],
                 width: 1,
@@ -17986,28 +18093,35 @@ mod test {
                 .is_err()
         );
 
-        // Stock/orientation UI edits invalidate cached DEVMODE paper/orientation
-        // while preserving DEVNAMES printer selection.
+        // Stock/orientation UI edits mark cached DEVMODE dirty so it is patched
+        // before opening PrintDlgExW while preserving printer selection and driver extras.
         dialog.printer_devmode_bytes = Some(vec![1, 2, 3, 4]);
         dialog.printer_devnames_bytes = Some(vec![5, 6, 7, 8]);
+        dialog.printer_devmode_plan_dirty = false;
         apply_print_dialog_mutation(
             &mut dialog,
             crate::ui::UiAction::PrintSetOrientation(
                 crate::print_layout::PageOrientation::Portrait,
             ),
         );
-        assert!(dialog.printer_devmode_bytes.is_none());
+        assert!(dialog.printer_devmode_plan_dirty);
+        assert_eq!(
+            dialog.printer_devmode_bytes.as_deref(),
+            Some(&[1, 2, 3, 4][..])
+        );
         assert_eq!(
             dialog.printer_devnames_bytes.as_deref(),
             Some(&[5, 6, 7, 8][..])
         );
 
         dialog.printer_devmode_bytes = Some(vec![9, 10]);
+        dialog.printer_devmode_plan_dirty = false;
         apply_print_dialog_mutation(
             &mut dialog,
             crate::ui::UiAction::PrintSetStock(crate::print_layout::PaperStock::Letter),
         );
-        assert!(dialog.printer_devmode_bytes.is_none());
+        assert!(dialog.printer_devmode_plan_dirty);
+        assert_eq!(dialog.printer_devmode_bytes.as_deref(), Some(&[9, 10][..]));
         assert_eq!(
             dialog.printer_devnames_bytes.as_deref(),
             Some(&[5, 6, 7, 8][..])
@@ -18043,6 +18157,8 @@ mod test {
 
         let mut dm: windows_sys::Win32::Graphics::Gdi::DEVMODEW = unsafe { std::mem::zeroed() };
         dm.dmSize = min_u16;
+        dm.dmFields = windows_sys::Win32::Graphics::Gdi::DM_FORMNAME;
+        dm.dmFormName[0] = u16::from(b'A');
         windows_print::patch_devmode_for_plan(
             &mut dm,
             crate::print_layout::PaperStock::A4,
@@ -18050,6 +18166,11 @@ mod test {
         );
         // SAFETY: printer DEVMODEW uses Anonymous1.Anonymous1 fields.
         let dev_a4 = unsafe { dm.Anonymous1.Anonymous1 };
+        assert_eq!(
+            dm.dmFields & windows_sys::Win32::Graphics::Gdi::DM_FORMNAME,
+            0
+        );
+        assert_eq!(dm.dmFormName, [0; 32]);
         assert_ne!(
             dm.dmFields & windows_sys::Win32::Graphics::Gdi::DM_PAPERSIZE,
             0

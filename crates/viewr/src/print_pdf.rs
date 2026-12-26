@@ -473,9 +473,30 @@ impl PdfDestination {
         }
         match &self.state {
             PdfDestinationState::Absent => {
-                temp.persist_noclobber(&self.path).map_err(|error| {
-                    Error::Encode(format!("failed to save PDF output: {error}"))
-                })?;
+                #[cfg(unix)]
+                {
+                    let temp_path = temp.into_temp_path();
+                    let Ok(kept) = temp_path.keep() else {
+                        return Err(Error::Encode("temporary PDF missing filename".into()));
+                    };
+                    let Some(temp_name) = kept.file_name() else {
+                        return Err(Error::Encode("temporary PDF missing filename".into()));
+                    };
+                    let Some(dest_name) = self.path.file_name() else {
+                        let _ = self.parent.unlink_regular_entry(temp_name);
+                        return Err(Error::Encode("PDF destination missing filename".into()));
+                    };
+                    if let Err(error) = self.parent.install_noclobber_at(temp_name, dest_name) {
+                        let _ = self.parent.unlink_regular_entry(temp_name);
+                        return Err(Error::Encode(format!("failed to save PDF output: {error}")));
+                    }
+                }
+                #[cfg(not(unix))]
+                {
+                    temp.persist_noclobber(&self.path).map_err(|error| {
+                        Error::Encode(format!("failed to save PDF output: {error}"))
+                    })?;
+                }
             }
             PdfDestinationState::Present(_) => {
                 #[cfg(target_os = "windows")]
@@ -485,7 +506,25 @@ impl PdfDestination {
                         Error::Encode(format!("failed to save PDF output: {error}"))
                     })?;
                 }
-                #[cfg(not(target_os = "windows"))]
+                #[cfg(unix)]
+                {
+                    let temp_path = temp.into_temp_path();
+                    let Ok(kept) = temp_path.keep() else {
+                        return Err(Error::Encode("temporary PDF missing filename".into()));
+                    };
+                    let Some(temp_name) = kept.file_name() else {
+                        return Err(Error::Encode("temporary PDF missing filename".into()));
+                    };
+                    let Some(dest_name) = self.path.file_name() else {
+                        let _ = self.parent.unlink_regular_entry(temp_name);
+                        return Err(Error::Encode("PDF destination missing filename".into()));
+                    };
+                    if let Err(error) = self.parent.rename_entry_at(temp_name, dest_name) {
+                        let _ = self.parent.unlink_regular_entry(temp_name);
+                        return Err(Error::Encode(format!("failed to save PDF output: {error}")));
+                    }
+                }
+                #[cfg(all(not(target_os = "windows"), not(unix)))]
                 {
                     temp.persist(&self.path).map_err(|error| {
                         Error::Encode(format!("failed to save PDF output: {error}"))

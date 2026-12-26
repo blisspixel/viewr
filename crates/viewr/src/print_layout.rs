@@ -214,11 +214,13 @@ impl PaperStock {
             | Self::A5
             | Self::Custom { .. } => DEFAULT_SHEET_MARGIN_PT,
         };
+        let margin_x = margin.min((page.width_pt - 1.0).max(0.0) * 0.5);
+        let margin_y = margin.min((page.height_pt - 1.0).max(0.0) * 0.5);
         PrintableRectPt {
-            left_pt: margin,
-            top_pt: margin,
-            width_pt: (page.width_pt - 2.0 * margin).max(1.0),
-            height_pt: (page.height_pt - 2.0 * margin).max(1.0),
+            left_pt: margin_x,
+            top_pt: margin_y,
+            width_pt: (page.width_pt - 2.0 * margin_x).max(page.width_pt.min(1.0)),
+            height_pt: (page.height_pt - 2.0 * margin_y).max(page.height_pt.min(1.0)),
         }
     }
 
@@ -2010,5 +2012,20 @@ mod tests {
             compute_aspect_crop((300, 200), 100.0, 100.0, f32::NAN, f32::INFINITY),
             centered
         );
+    }
+
+    #[test]
+    fn small_custom_paper_default_printable_rect_stays_valid_and_centered() {
+        for (w, h) in [(10.0, 10.0), (18.0, 18.0), (35.0, 35.0), (0.5, 0.5)] {
+            let stock = PaperStock::validate_custom_pt(w, h).unwrap();
+            let page = stock.page_size(PageOrientation::Portrait);
+            let printable = stock.default_printable_rect(PageOrientation::Portrait);
+            assert!(
+                validate_printable(page, printable).is_ok(),
+                "invalid printable rect {printable:?} for page {page:?}"
+            );
+            assert!(printable.left_pt + printable.width_pt <= page.width_pt + 1e-9);
+            assert!(printable.top_pt + printable.height_pt <= page.height_pt + 1e-9);
+        }
     }
 }

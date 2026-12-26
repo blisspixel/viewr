@@ -272,11 +272,14 @@ fn build_golden_triangles(
     // Diagonal from bottom-left (0, height) to top-right (width, 0).
     let diag_start = [0.0, height];
     let diag_end = [width, 0.0];
-    let len_sq = width * width + height * height;
-    if len_sq <= 0.0 {
+    let w = f64::from(width);
+    let h = f64::from(height);
+    let len_sq = w * w + h * h;
+    if !len_sq.is_finite() || len_sq <= 0.0 {
         return;
     }
-    let top_left_t = (height * height) / len_sq;
+    #[allow(clippy::cast_possible_truncation)]
+    let top_left_t = ((h * h) / len_sq) as f32;
     let bottom_right_t = 1.0 - top_left_t;
     let top_left_foot = [top_left_t * width, height * (1.0 - top_left_t)];
     let bottom_right_foot = [bottom_right_t * width, height * (1.0 - bottom_right_t)];
@@ -496,6 +499,21 @@ mod tests {
                 }
                 orientation = orientation.next();
             }
+        }
+    }
+
+    #[test]
+    fn golden_triangles_stay_finite_for_huge_dimensions() {
+        let geom = compute_guide_geometry(
+            CompositionGuide::GoldenTriangles,
+            GuideOrientation::default(),
+            1e20_f32,
+            1e20_f32,
+        );
+        assert_eq!(geom.primary_lines.len(), 3);
+        for (a, b) in geom.primary_lines {
+            assert!(a[0].is_finite() && a[1].is_finite());
+            assert!(b[0].is_finite() && b[1].is_finite());
         }
     }
 }

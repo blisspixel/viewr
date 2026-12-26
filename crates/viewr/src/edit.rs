@@ -1365,14 +1365,14 @@ pub fn save_with_options(
 pub(crate) fn save_with_accepted_source(
     image: &DecodedImage,
     destination: &SaveDestination,
-    source_path: &Path,
+    source_path: Option<&Path>,
     source: Option<&crate::fs::ImageSource>,
     opts: SaveOptions,
 ) -> Result<MetadataDisposition, Error> {
     save_to_destination(
         image,
         destination,
-        Some(source_path),
+        source_path,
         source,
         source.map(ExportMetadataSource::Accepted),
         opts,
@@ -1510,14 +1510,46 @@ fn commit_temporary_with_hook(
     }
     before_install();
     match &destination.state {
-        DestinationState::Absent => temporary
-            .persist_noclobber(&destination.path)
-            .map_err(|_| {
-                Error::Encode(
-                    "could not install the completed output without overwriting a new file".into(),
-                )
-            })
-            .map(|_| ()),
+        DestinationState::Absent => {
+            #[cfg(unix)]
+            {
+                let temp_path = temporary.into_temp_path();
+                let Ok(kept) = temp_path.keep() else {
+                    return Err(Error::Encode("temporary output missing filename".into()));
+                };
+                let Some(temp_name) = kept.file_name() else {
+                    return Err(Error::Encode("temporary output missing filename".into()));
+                };
+                let Some(dest_name) = destination.path.file_name() else {
+                    let _ = destination.parent.unlink_regular_entry(temp_name);
+                    return Err(Error::Encode("destination missing filename".into()));
+                };
+                if destination
+                    .parent
+                    .install_noclobber_at(temp_name, dest_name)
+                    .is_err()
+                {
+                    let _ = destination.parent.unlink_regular_entry(temp_name);
+                    return Err(Error::Encode(
+                        "could not install the completed output without overwriting a new file"
+                            .into(),
+                    ));
+                }
+                Ok(())
+            }
+            #[cfg(not(unix))]
+            {
+                temporary
+                    .persist_noclobber(&destination.path)
+                    .map_err(|_| {
+                        Error::Encode(
+                            "could not install the completed output without overwriting a new file"
+                                .into(),
+                        )
+                    })
+                    .map(|_| ())
+            }
+        }
         DestinationState::Present(_) => {
             #[cfg(target_os = "windows")]
             {
@@ -1529,7 +1561,32 @@ fn commit_temporary_with_hook(
                 })?;
                 Ok(())
             }
-            #[cfg(not(target_os = "windows"))]
+            #[cfg(unix)]
+            {
+                let temp_path = temporary.into_temp_path();
+                let Ok(kept) = temp_path.keep() else {
+                    return Err(Error::Encode("temporary output missing filename".into()));
+                };
+                let Some(temp_name) = kept.file_name() else {
+                    return Err(Error::Encode("temporary output missing filename".into()));
+                };
+                let Some(dest_name) = destination.path.file_name() else {
+                    let _ = destination.parent.unlink_regular_entry(temp_name);
+                    return Err(Error::Encode("destination missing filename".into()));
+                };
+                if destination
+                    .parent
+                    .rename_entry_at(temp_name, dest_name)
+                    .is_err()
+                {
+                    let _ = destination.parent.unlink_regular_entry(temp_name);
+                    return Err(Error::Encode(
+                        "could not replace the destination with the completed output".into(),
+                    ));
+                }
+                Ok(())
+            }
+            #[cfg(all(not(target_os = "windows"), not(unix)))]
             {
                 temporary.persist(&destination.path).map_err(|_| {
                     Error::Encode(
@@ -1793,10 +1850,11 @@ pub fn path_supports_exif(path: &Path) -> bool {
 /// IFD group so pre-crop thumbnails or misgrouped dimensions cannot survive
 /// export inside sub-IFDs.
 fn normalize_export_metadata(metadata: &mut Metadata, width: u32, height: u32) {
-    const STRIPPED_HEX_TAGS: [u16; 9] = [
+    const STRIPPED_HEX_TAGS: [u16; 10] = [
         0x0112, // Orientation
         0x0100, // ImageWidth
         0x0101, // ImageHeight
+        0xa001, // ColorSpace
         0xa002, // ExifImageWidth
         0xa003, // ExifImageHeight
         0x0201, // ThumbnailOffset
@@ -1814,8 +1872,11 @@ fn normalize_export_metadata(metadata: &mut Metadata, width: u32, height: u32) {
             metadata.remove_tag_by_hex_group(hex, group);
         }
     }
+    // Strip DCF 2.0 InteropIndex (R03 = Adobe RGB) without touching GPS 0x0001 (GPSLatitudeRef).
+    metadata.remove_tag_by_hex_group(0x0001, ExifTagGroup::INTEROP);
 
     metadata.set_tag(ExifTag::Orientation(vec![1]));
+    metadata.set_tag(ExifTag::ColorSpace(vec![1]));
     metadata.set_tag(ExifTag::ImageWidth(vec![width]));
     metadata.set_tag(ExifTag::ImageHeight(vec![height]));
     metadata.set_tag(ExifTag::ExifImageWidth(vec![width]));
@@ -2495,7 +2556,7 @@ mod tests {
         let result = save_with_accepted_source(
             &solid_rgba(3, 2),
             &destination,
-            Path::new("source.png"),
+            Some(Path::new("source.png")),
             None,
             SaveOptions::strip(),
         );
@@ -2648,7 +2709,7 @@ mod tests {
         let result = save_with_accepted_source(
             &solid_rgba(3, 2),
             &destination,
-            Path::new("source.png"),
+            Some(Path::new("source.png")),
             None,
             SaveOptions::strip(),
         );
@@ -2670,7 +2731,7 @@ mod tests {
         save_with_accepted_source(
             &solid_rgba(3, 2),
             &destination,
-            Path::new("source.png"),
+            Some(Path::new("source.png")),
             None,
             SaveOptions::strip(),
         )
@@ -2699,7 +2760,7 @@ mod tests {
         let error = save_with_accepted_source(
             &solid_rgba(3, 2),
             &destination,
-            Path::new("source.png"),
+            Some(Path::new("source.png")),
             None,
             SaveOptions::strip(),
         )
@@ -2729,7 +2790,7 @@ mod tests {
         let error = save_with_accepted_source(
             &image,
             &destination,
-            &source_path,
+            Some(&source_path),
             Some(&source),
             SaveOptions::strip(),
         )
@@ -2762,7 +2823,7 @@ mod tests {
         let error = save_with_accepted_source(
             &image,
             &destination,
-            &source_path,
+            Some(&source_path),
             Some(&source),
             SaveOptions::strip(),
         )
@@ -2791,7 +2852,7 @@ mod tests {
         let error = save_with_accepted_source(
             &image,
             &destination,
-            &source_path,
+            Some(&source_path),
             Some(&source),
             SaveOptions::retain_exif(),
         )
@@ -2820,7 +2881,7 @@ mod tests {
         let error = save_with_accepted_source(
             &image,
             &destination,
-            &source_path,
+            Some(&source_path),
             Some(&source),
             SaveOptions::retain_exif(),
         )
@@ -3315,5 +3376,59 @@ mod tests {
                 assert!(matches!(err, super::Error::Encode(_)));
             }
         }
+    }
+
+    #[test]
+    fn normalize_export_metadata_replaces_dcf_adobe_rgb_and_keeps_gps_ref() {
+        let mut metadata = Metadata::new();
+        metadata.set_tag(ExifTag::ColorSpace(vec![0xFFFF]));
+        metadata.set_tag(ExifTag::UnknownSTRING(
+            "R03".to_owned(),
+            0x0001,
+            super::ExifTagGroup::INTEROP,
+        ));
+        metadata.set_tag(ExifTag::GPSLatitudeRef("N".to_owned()));
+
+        super::normalize_export_metadata(&mut metadata, 16, 12);
+
+        let endian = metadata.get_endian();
+        assert_eq!(
+            metadata
+                .get_tag_by_hex(0xA001, Some(super::ExifTagGroup::EXIF))
+                .next()
+                .map(|tag| tag.value_as_u8_vec(&endian)),
+            Some(ExifTag::ColorSpace(vec![1]).value_as_u8_vec(&endian))
+        );
+        assert!(
+            metadata
+                .get_tag_by_hex(0x0001, Some(super::ExifTagGroup::INTEROP))
+                .next()
+                .is_none()
+        );
+        assert!(
+            metadata
+                .get_tag_by_hex(0x0001, Some(super::ExifTagGroup::GPS))
+                .next()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn save_with_no_source_path_allows_clipboard_filename_destination() {
+        let ws = TempWorkspace::new("edit_clipboard_name").unwrap();
+        let destination_path = ws.path().join("clipboard.png");
+        let destination = prepare_save_destination(&destination_path).unwrap();
+
+        let disposition = save_with_accepted_source(
+            &solid_rgba(4, 3),
+            &destination,
+            None,
+            None,
+            SaveOptions::strip(),
+        )
+        .unwrap();
+
+        assert_eq!(disposition, MetadataDisposition::Stripped);
+        assert!(destination_path.exists());
     }
 }

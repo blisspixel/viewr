@@ -835,6 +835,15 @@ try {
                 if ($rollbackFailures.Count -gt 0) {
                     Write-Warning "Rollback could not finish ($($rollbackFailures -join ', ')); inspect $backup and $InstallDir."
                 }
+                elseif ((Test-Path -LiteralPath $backup) -and
+                    @(Get-ChildItem -LiteralPath $backup -Force -ErrorAction SilentlyContinue).Count -eq 0) {
+                    try {
+                        Remove-DirectoryWithRetry $backup
+                    }
+                    catch {
+                        Write-Warning "The empty backup directory remains at $backup and can be removed after inspection."
+                    }
+                }
                 throw
             }
             try {

@@ -16,8 +16,8 @@ pub(crate) use crate::gpu_image::{
     prepare_image_preview,
 };
 use crate::gpu_image::{
-    PatchUploadBytes, encode_patch_for_texture, mip_level_count, prepare_texture_upload_with_hint,
-    preview_spec, select_image_upload,
+    PatchUploadBytes, encode_patch_for_texture_with_format, mip_level_count,
+    prepare_texture_upload_with_hint, preview_spec, select_image_upload,
 };
 use crate::gpu_policy::{
     CHECKER_PARAMS_BYTES, PLACEMENT_BYTES, pack_checker_params, pack_placement, palette_to_color,
@@ -44,6 +44,8 @@ pub struct Renderer {
     sampler: wgpu::Sampler,
     mipmap_blitter: wgpu::util::TextureBlitter,
     linear_mipmap_blitter: wgpu::util::TextureBlitter,
+    linear_f16_mipmap_blitter: Option<wgpu::util::TextureBlitter>,
+    premultiplied_format: wgpu::TextureFormat,
     pipeline: wgpu::RenderPipeline,
     premul_pipeline: wgpu::RenderPipeline,
     checker_pipeline: wgpu::RenderPipeline,
@@ -79,7 +81,8 @@ struct Image {
     texture_size: (u32, u32),
     mip_level_count: u32,
     working_color: WorkingColorEncoding,
-    /// Display texture is premultiplied linear RGBA8 rather than straight sRGB.
+    /// Display texture is premultiplied linear (`Rgba16Float` or `Rgba8Unorm`)
+    /// rather than straight sRGB.
     premultiplied: bool,
 }
 
@@ -173,28 +176,9 @@ impl Renderer {
         // device. PCI identity and extended driver details never enter reports.
         let adapter_report = GpuAdapterReport::from_wgpu(&adapter.get_info());
 
-        let width = size.width.clamp(1, max_dim);
-        let height = size.height.clamp(1, max_dim);
-
-        let caps = surface.get_capabilities(&adapter);
-        let (format, output_color_transform) = select_srgb_surface_format(&caps.formats)?;
-
-        let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format,
-            width,
-            height,
-            present_mode: wgpu::PresentMode::Fifo, // Standard VSync to guarantee no flickering
-            alpha_mode: wgpu::CompositeAlphaMode::Auto,
-            view_formats: vec![],
-            desired_maximum_frame_latency: 2,
-            // Auto keeps the historical sRGB framebuffer. It does not select
-            // wide-gamut or HDR output.
-            color_space: wgpu::SurfaceColorSpace::Auto,
-        };
-        surface.configure(&device, &config);
-
-        let draw = build_draw_resources(&device, format);
+        let (format, output_color_transform, config) =
+            configure_srgb_surface(&device, &surface, &adapter, size, max_dim)?;
+        let draw = build_draw_resources(&device, &adapter, format);
         let egui_ctx = egui::Context::default();
         egui_ctx.set_fonts(crate::typography::font_definitions());
         let viewport_id = egui_ctx.viewport_id();
@@ -228,6 +212,8 @@ impl Renderer {
             sampler: draw.sampler,
             mipmap_blitter: draw.mipmap_blitter,
             linear_mipmap_blitter: draw.linear_mipmap_blitter,
+            linear_f16_mipmap_blitter: draw.linear_f16_mipmap_blitter,
+            premultiplied_format: draw.premultiplied_format,
             pipeline: draw.pipeline,
             premul_pipeline: draw.premul_pipeline,
             checker_pipeline: draw.checker_pipeline,
@@ -525,17 +511,16 @@ impl Renderer {
             self.output_color_transform,
         )?;
         let display_pixels = self.display_output.apply(upload.rgba)?;
-        let prepared =
-            prepare_texture_upload_with_hint(display_pixels.as_ref(), known_has_transparency)?;
         let (width, height) = upload.size;
+        let use_f16 = self.premultiplied_uses_f16(width, height);
+        let prepared = prepare_texture_upload_with_hint(
+            display_pixels.as_ref(),
+            known_has_transparency,
+            use_f16,
+        )?;
         let mip_level_count = mip_level_count((width, height));
-        // Opaque bytes stay on the sRGB replace path. Any alpha below 255 is a
-        // display-only premultiplied linear upload and does not change stored pixels.
-        let format = if prepared.premultiplied {
-            wgpu::TextureFormat::Rgba8Unorm
-        } else {
-            wgpu::TextureFormat::Rgba8UnormSrgb
-        };
+        let (format, bytes_per_row) =
+            texture_format_and_stride(width, prepared.premultiplied, use_f16)?;
 
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
@@ -558,7 +543,7 @@ impl Renderer {
             prepared.rgba.as_ref(),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(width * 4),
+                bytes_per_row: Some(bytes_per_row),
                 rows_per_image: Some(height),
             },
             wgpu::Extent3d {
@@ -634,9 +619,21 @@ impl Renderer {
         };
         // A new transparent pixel cannot be written into an opaque sRGB texture.
         // The caller uploads the whole image, which selects the linear path.
-        let encoded = match encode_patch_for_texture(display_pixels.as_ref(), premultiplied) {
+        let use_f16 = premultiplied && image.texture.format() == wgpu::TextureFormat::Rgba16Float;
+        let encoded = match encode_patch_for_texture_with_format(
+            display_pixels.as_ref(),
+            premultiplied,
+            use_f16,
+        ) {
             Ok(PatchUploadBytes::Inline(bytes)) => bytes,
             Ok(PatchUploadBytes::NeedsFullUpload) | Err(_) => return false,
+        };
+        let Some(bytes_per_row) = (if use_f16 {
+            upload.extent.width.checked_mul(8)
+        } else {
+            Some(upload.bytes_per_row)
+        }) else {
+            return false;
         };
 
         let mut destination = image.texture.as_image_copy();
@@ -646,7 +643,7 @@ impl Renderer {
             encoded.as_ref(),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(upload.bytes_per_row),
+                bytes_per_row: Some(bytes_per_row),
                 rows_per_image: Some(upload.extent.height),
             },
             upload.extent,
@@ -665,7 +662,11 @@ impl Renderer {
         if mip_level_count <= 1 {
             return;
         }
-        let blitter = if texture.format() == wgpu::TextureFormat::Rgba8Unorm {
+        let blitter = if texture.format() == wgpu::TextureFormat::Rgba16Float {
+            self.linear_f16_mipmap_blitter
+                .as_ref()
+                .unwrap_or(&self.linear_mipmap_blitter)
+        } else if texture.format() == wgpu::TextureFormat::Rgba8Unorm {
             &self.linear_mipmap_blitter
         } else {
             &self.mipmap_blitter
@@ -1039,6 +1040,8 @@ struct DrawResources {
     sampler: wgpu::Sampler,
     mipmap_blitter: wgpu::util::TextureBlitter,
     linear_mipmap_blitter: wgpu::util::TextureBlitter,
+    linear_f16_mipmap_blitter: Option<wgpu::util::TextureBlitter>,
+    premultiplied_format: wgpu::TextureFormat,
     pipeline: wgpu::RenderPipeline,
     premul_pipeline: wgpu::RenderPipeline,
     checker_pipeline: wgpu::RenderPipeline,
@@ -1046,13 +1049,107 @@ struct DrawResources {
     checker_bind_group: wgpu::BindGroup,
 }
 
-fn build_draw_resources(device: &wgpu::Device, format: wgpu::TextureFormat) -> DrawResources {
+fn configure_srgb_surface(
+    device: &wgpu::Device,
+    surface: &wgpu::Surface<'_>,
+    adapter: &wgpu::Adapter,
+    size: winit::dpi::PhysicalSize<u32>,
+    max_dim: u32,
+) -> Result<
+    (
+        wgpu::TextureFormat,
+        OutputColorTransform,
+        wgpu::SurfaceConfiguration,
+    ),
+    Error,
+> {
+    let caps = surface.get_capabilities(adapter);
+    let (format, output_color_transform) = select_srgb_surface_format(&caps.formats)?;
+    let config = wgpu::SurfaceConfiguration {
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        format,
+        width: size.width.clamp(1, max_dim),
+        height: size.height.clamp(1, max_dim),
+        present_mode: wgpu::PresentMode::Fifo, // Standard VSync to guarantee no flickering
+        alpha_mode: wgpu::CompositeAlphaMode::Auto,
+        view_formats: vec![],
+        desired_maximum_frame_latency: 2,
+        // Auto keeps the historical sRGB framebuffer. It does not select
+        // wide-gamut or HDR output.
+        color_space: wgpu::SurfaceColorSpace::Auto,
+    };
+    surface.configure(device, &config);
+    Ok((format, output_color_transform, config))
+}
+
+impl Renderer {
+    fn premultiplied_uses_f16(&self, width: u32, height: u32) -> bool {
+        self.premultiplied_format == wgpu::TextureFormat::Rgba16Float
+            && u64::from(width)
+                .saturating_mul(u64::from(height))
+                .saturating_mul(8)
+                <= self.max_base_pixels.saturating_mul(4)
+    }
+}
+
+fn texture_format_and_stride(
+    width: u32,
+    premultiplied: bool,
+    use_f16: bool,
+) -> Result<(wgpu::TextureFormat, u32), Error> {
+    // Opaque bytes stay on the sRGB replace path. Any alpha below 255 is a
+    // display-only premultiplied linear upload and does not change stored pixels.
+    let format = if premultiplied {
+        if use_f16 {
+            wgpu::TextureFormat::Rgba16Float
+        } else {
+            wgpu::TextureFormat::Rgba8Unorm
+        }
+    } else {
+        wgpu::TextureFormat::Rgba8UnormSrgb
+    };
+    let bytes_per_pixel = if format == wgpu::TextureFormat::Rgba16Float {
+        8_u32
+    } else {
+        4_u32
+    };
+    let bytes_per_row = width
+        .checked_mul(bytes_per_pixel)
+        .ok_or_else(|| Error::Gpu("texture row stride overflow".to_owned()))?;
+    Ok((format, bytes_per_row))
+}
+
+fn select_premultiplied_format(adapter: &wgpu::Adapter) -> wgpu::TextureFormat {
+    let f16_features = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba16Float);
+    if f16_features.allowed_usages.contains(
+        wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::RENDER_ATTACHMENT,
+    ) && f16_features
+        .flags
+        .contains(wgpu::TextureFormatFeatureFlags::FILTERABLE)
+    {
+        wgpu::TextureFormat::Rgba16Float
+    } else {
+        wgpu::TextureFormat::Rgba8Unorm
+    }
+}
+
+fn build_draw_resources(
+    device: &wgpu::Device,
+    adapter: &wgpu::Adapter,
+    format: wgpu::TextureFormat,
+) -> DrawResources {
+    let premultiplied_format = select_premultiplied_format(adapter);
     let pipelines = build_render_targets(device, format);
     DrawResources {
         bind_layout: pipelines.bind_layout,
         sampler: build_image_sampler(device),
         mipmap_blitter: build_mipmap_blitter(device, wgpu::TextureFormat::Rgba8UnormSrgb),
         linear_mipmap_blitter: build_mipmap_blitter(device, wgpu::TextureFormat::Rgba8Unorm),
+        linear_f16_mipmap_blitter: (premultiplied_format == wgpu::TextureFormat::Rgba16Float)
+            .then(|| build_mipmap_blitter(device, wgpu::TextureFormat::Rgba16Float)),
+        premultiplied_format,
         pipeline: pipelines.pipeline,
         premul_pipeline: pipelines.premul_pipeline,
         checker_pipeline: pipelines.checker_pipeline,

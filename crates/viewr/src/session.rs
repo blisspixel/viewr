@@ -155,6 +155,12 @@ impl Session {
         self.selected_missing = false;
     }
 
+    /// Record an upgraded full-resolution presentation for a non-selected
+    /// compare pane without disturbing the active selection's load or error.
+    pub fn set_presented_background(&mut self, path: PathBuf) {
+        self.presented_path = Some(path);
+    }
+
     /// Drop the card error, its decoder line, and restore Retry for the next failure.
     pub fn clear_load_error(&mut self) {
         self.load_error = None;

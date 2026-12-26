@@ -272,7 +272,7 @@ pub(crate) fn select_image_upload<'a>(
 
 /// Bytes ready for one image texture, without mutating the stored image.
 pub(crate) struct TextureUpload<'a> {
-    /// `true` when `rgba` is premultiplied linear RGBA8 for an `Rgba8Unorm` texture.
+    /// `true` when `rgba` is premultiplied linear (`Rgba16Float` or `Rgba8Unorm`).
     pub(crate) premultiplied: bool,
     /// Straight sRGB when `premultiplied` is false. The borrow is the caller's buffer.
     pub(crate) rgba: Cow<'a, [u8]>,
@@ -293,7 +293,7 @@ pub(crate) enum PatchUploadBytes<'a> {
 /// new premultiplied linear buffer. The input is not modified.
 #[cfg(test)]
 pub(crate) fn prepare_texture_upload(straight_srgb: &[u8]) -> Result<TextureUpload<'_>, Error> {
-    prepare_texture_upload_with_hint(straight_srgb, None)
+    prepare_texture_upload_with_hint(straight_srgb, None, false)
 }
 
 /// Choose the display texture for straight sRGB working pixels, optionally
@@ -302,6 +302,7 @@ pub(crate) fn prepare_texture_upload(straight_srgb: &[u8]) -> Result<TextureUplo
 pub(crate) fn prepare_texture_upload_with_hint(
     straight_srgb: &[u8],
     known_has_transparency: Option<bool>,
+    premultiplied_rgba16f: bool,
 ) -> Result<TextureUpload<'_>, Error> {
     if !straight_srgb.len().is_multiple_of(4) {
         return Err(Error::Gpu("display pixels are not packed RGBA".to_owned()));
@@ -314,29 +315,133 @@ pub(crate) fn prepare_texture_upload_with_hint(
             rgba: Cow::Borrowed(straight_srgb),
         });
     }
+    let rgba = if premultiplied_rgba16f {
+        premultiply_linear_rgba16f(straight_srgb)?
+    } else {
+        premultiply_linear_rgba8(straight_srgb)?
+    };
     Ok(TextureUpload {
         premultiplied: true,
-        rgba: Cow::Owned(premultiply_linear_rgba8(straight_srgb)?),
+        rgba: Cow::Owned(rgba),
     })
 }
 
 /// Encode one Spot Heal patch for the texture representation already in use.
+#[cfg(test)]
 pub(crate) fn encode_patch_for_texture(
     straight_srgb: &[u8],
     premultiplied_texture: bool,
+) -> Result<PatchUploadBytes<'_>, Error> {
+    encode_patch_for_texture_with_format(straight_srgb, premultiplied_texture, false)
+}
+
+/// Encode one Spot Heal patch for either an `Rgba8UnormSrgb`, `Rgba8Unorm`, or
+/// `Rgba16Float` display texture.
+pub(crate) fn encode_patch_for_texture_with_format(
+    straight_srgb: &[u8],
+    premultiplied_texture: bool,
+    premultiplied_rgba16f: bool,
 ) -> Result<PatchUploadBytes<'_>, Error> {
     if !straight_srgb.len().is_multiple_of(4) {
         return Err(Error::Gpu("patch pixels are not packed RGBA".to_owned()));
     }
     if premultiplied_texture {
-        return Ok(PatchUploadBytes::Inline(Cow::Owned(
-            premultiply_linear_rgba8(straight_srgb)?,
-        )));
+        let encoded = if premultiplied_rgba16f {
+            premultiply_linear_rgba16f(straight_srgb)?
+        } else {
+            premultiply_linear_rgba8(straight_srgb)?
+        };
+        return Ok(PatchUploadBytes::Inline(Cow::Owned(encoded)));
     }
     if crate::image_info::rgba_has_transparency(straight_srgb) {
         return Ok(PatchUploadBytes::NeedsFullUpload);
     }
     Ok(PatchUploadBytes::Inline(Cow::Borrowed(straight_srgb)))
+}
+
+/// Convert an IEEE-754 `f32` to binary16 bits using round-to-nearest-even.
+#[must_use]
+pub(crate) fn f32_to_f16_bits(value: f32) -> u16 {
+    let bits = value.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let exp = ((bits >> 23) & 0xFF).cast_signed();
+    let mant = bits & 0x007F_FFFF;
+
+    if exp == 0xFF {
+        if mant != 0 {
+            return sign | 0x7E00;
+        }
+        return sign | 0x7C00;
+    }
+
+    let half_exp = exp - 127 + 15;
+    if half_exp >= 0x1F {
+        return sign | 0x7C00;
+    }
+    if half_exp <= 0 {
+        if half_exp < -10 {
+            return sign;
+        }
+        let shifted = mant | 0x0080_0000;
+        let shift = (14 - half_exp).cast_unsigned();
+        let round_bit = 1_u32 << (shift - 1);
+        let sticky_mask = round_bit - 1;
+        let mut half_mant = shifted >> shift;
+        let remainder = shifted & (round_bit | sticky_mask);
+        if remainder > round_bit || (remainder == round_bit && (half_mant & 1) != 0) {
+            half_mant += 1;
+        }
+        return sign | (half_mant as u16);
+    }
+
+    let mut half = sign | (u16::try_from(half_exp).unwrap_or(0) << 10) | ((mant >> 13) as u16);
+    let round_bit = 0x0000_1000_u32;
+    let remainder = mant & 0x0000_1FFF_u32;
+    if remainder > round_bit || (remainder == round_bit && (half & 1) != 0) {
+        half = half.wrapping_add(1);
+    }
+    half
+}
+
+/// Premultiply straight sRGB RGBA8 into linear light stored as little-endian
+/// `Rgba16Float` (8 bytes per pixel), preserving deep shadow values `1..=6`
+/// without 8-bit linear quantization crush.
+pub(crate) fn premultiply_linear_rgba16f(straight_srgb: &[u8]) -> Result<Vec<u8>, Error> {
+    if !straight_srgb.len().is_multiple_of(4) {
+        return Err(Error::Gpu("display pixels are not packed RGBA".to_owned()));
+    }
+    let out_len = straight_srgb
+        .len()
+        .checked_mul(2)
+        .ok_or_else(|| Error::Gpu("premultiplied RGBA16F buffer size overflow".to_owned()))?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(out_len).map_err(|error| {
+        Error::Gpu(format!(
+            "could not allocate premultiplied RGBA16F display: {error}"
+        ))
+    })?;
+    out.resize(out_len, 0);
+    let linear = crate::color::srgb_decode_table();
+    for (src, dst) in straight_srgb
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(out.as_chunks_mut::<8>().0)
+    {
+        if src[3] == 0 {
+            continue;
+        }
+        let alpha = f32::from(src[3]) / 255.0;
+        let r = f32_to_f16_bits(linear[usize::from(src[0])] * alpha).to_le_bytes();
+        let g = f32_to_f16_bits(linear[usize::from(src[1])] * alpha).to_le_bytes();
+        let b = f32_to_f16_bits(linear[usize::from(src[2])] * alpha).to_le_bytes();
+        let a = f32_to_f16_bits(alpha).to_le_bytes();
+        dst[0..2].copy_from_slice(&r);
+        dst[2..4].copy_from_slice(&g);
+        dst[4..6].copy_from_slice(&b);
+        dst[6..8].copy_from_slice(&a);
+    }
+    Ok(out)
 }
 
 /// Premultiply straight sRGB RGBA8 into linear light.
@@ -713,6 +818,31 @@ mod tests {
             encode_patch_for_texture(&transparent_red, false).unwrap(),
             PatchUploadBytes::NeedsFullUpload
         ));
+
+        assert_eq!(super::f32_to_f16_bits(0.0), 0x0000);
+        assert_eq!(super::f32_to_f16_bits(1.0), 0x3C00);
+        assert_eq!(super::f32_to_f16_bits(0.5), 0x3800);
+        assert_eq!(super::f32_to_f16_bits(f32::INFINITY), 0x7C00);
+        assert_eq!(super::f32_to_f16_bits(f32::NAN) & 0x7C00, 0x7C00);
+        assert!(super::premultiply_linear_rgba16f(&[1, 2, 3]).is_err());
+
+        let transparent_f16 = super::premultiply_linear_rgba16f(&[255, 128, 64, 0]).unwrap();
+        assert_eq!(transparent_f16, [0_u8; 8]);
+
+        let mut prev_r = 0_u16;
+        for level in 1_u8..=6 {
+            let enc = super::premultiply_linear_rgba16f(&[level, 0, 0, 255]).unwrap();
+            let r_bits = u16::from_le_bytes([enc[0], enc[1]]);
+            assert!(
+                r_bits > prev_r,
+                "sRGB {level} lost monotonicity in RGBA16F: {r_bits} <= {prev_r}"
+            );
+            prev_r = r_bits;
+        }
+        // Semi-transparent shadow pixel stays strictly non-zero in binary16 subnormals.
+        let faint = super::premultiply_linear_rgba16f(&[1, 1, 1, 1]).unwrap();
+        let faint_r = u16::from_le_bytes([faint[0], faint[1]]);
+        assert!(faint_r > 0);
         match encode_patch_for_texture(&transparent_red, true).unwrap() {
             PatchUploadBytes::Inline(bytes) => assert_eq!(&*bytes, &[0, 0, 0, 0]),
             PatchUploadBytes::NeedsFullUpload => panic!("premultiplied texture accepts the patch"),
@@ -806,13 +936,15 @@ mod tests {
     #[test]
     fn prepare_texture_upload_with_hint_avoids_scanning_known_opaque_frames() {
         let opaque = vec![20, 40, 60, 255, 80, 100, 120, 255];
-        let borrowed = super::prepare_texture_upload_with_hint(&opaque, Some(false)).unwrap();
+        let borrowed =
+            super::prepare_texture_upload_with_hint(&opaque, Some(false), false).unwrap();
         assert!(!borrowed.premultiplied);
         assert!(matches!(borrowed.rgba, std::borrow::Cow::Borrowed(_)));
         assert_eq!(borrowed.rgba.as_ref(), opaque.as_slice());
 
         let translucent = vec![255, 0, 0, 128, 0, 255, 0, 255];
-        let hinted = super::prepare_texture_upload_with_hint(&translucent, Some(true)).unwrap();
+        let hinted =
+            super::prepare_texture_upload_with_hint(&translucent, Some(true), false).unwrap();
         let scanned = prepare_texture_upload(&translucent).unwrap();
         assert!(hinted.premultiplied);
         assert!(matches!(hinted.rgba, std::borrow::Cow::Owned(_)));

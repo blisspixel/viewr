@@ -18,8 +18,8 @@ Two rules hold across every phase:
 
 | Item | State |
 | --- | --- |
-| Published install target | Immutable [v0.8.10](https://github.com/blisspixel/viewr/releases/tag/v0.8.10), hardening ranged RAW preview IPC, witnesses, DCF 2.0 Adobe RGB parsing, opacity detection, directory watch stamps, reduced-IDCT preview upgrades, Print preview ICC soft-proofing, and RAW+JPEG pair redirects |
-| Workspace version | `0.8.11`, verified candidate and tag-ready over published `v0.8.10` |
+| Published install target | Immutable [v0.8.11](https://github.com/blisspixel/viewr/releases/tag/v0.8.11), hardening XMP rating parsing, installers, updater, ZIP verification, crop/edit/heal/print, Windows DEVMODE/DEVNAMES, Unix handle-relative commits, GPU RGBA16F transparency, loupe unwind, X11 ICC probing, and Compare reduced-IDCT upgrades |
+| Workspace version | `0.8.11`, published hardening patch |
 | Source after that tag | The publication record adds verification results. The binaries match the tag. |
 | Active milestone | **v0.9.0** publisher authentication (Windows Authenticode, macOS Developer ID signing and notarization, verified Linux package) plus remaining representative-hardware and assistive-technology acceptance rows |
 | Next version update | Advance to v0.9.0 only in a reviewed release-preparation change after signing credentials and acceptance gates are ready |
@@ -33,7 +33,7 @@ sensor data is explicitly deferred from 1.0. A DNG or Sony ARW embedded
 baseline JPEG is a labelled preview.
 Phase 8 has local install paths, accessibility automation, native AccessKit,
 performance budgets, hosted multi-OS CI, and the current checksummed and attested
-but publisher-unsigned v0.8.10 archives. The v0.8.9, v0.8.8, v0.8.7, v0.8.6, v0.8.5, v0.8.4, v0.8.3, v0.8.2, v0.8.1, v0.8.0, v0.7.11, v0.7.10, v0.7.9, v0.7.8, v0.7.7, v0.7.6, v0.7.5, v0.7.4, v0.7.3, v0.7.2, v0.7.1, v0.7.0, v0.6.5, v0.6.4, v0.6.3, v0.6.2, v0.6.1, v0.6.0, v0.5.0, v0.4.0, v0.3.0,
+but publisher-unsigned v0.8.11 archives. The v0.8.10, v0.8.9, v0.8.8, v0.8.7, v0.8.6, v0.8.5, v0.8.4, v0.8.3, v0.8.2, v0.8.1, v0.8.0, v0.7.11, v0.7.10, v0.7.9, v0.7.8, v0.7.7, v0.7.6, v0.7.5, v0.7.4, v0.7.3, v0.7.2, v0.7.1, v0.7.0, v0.6.5, v0.6.4, v0.6.3, v0.6.2, v0.6.1, v0.6.0, v0.5.0, v0.4.0, v0.3.0,
 v0.2.0, and v0.1.x archives remain published history. Human assistive-technology evidence,
 platform signing and notarization, representative-hardware acceptance, and
 display fidelity remain open.
@@ -181,6 +181,7 @@ v0.8.8  Linux ARM64, speed, hardening, fuzz [released, acceptance rows open]
    v
 v0.8.9  RAW pairs/IPC, color, soft-proof, Linux Trash [released, acceptance rows open]
 v0.8.10 RAW IPC, soft-proof, preview/pair hardening [released, acceptance rows open]
+v0.8.11 Ratings, edit/print, commits, GPU hardening [released, acceptance rows open]
    |
    v
 v0.9.0  Publisher-authenticated RC        [next minor]
@@ -210,10 +211,26 @@ v1.0.0  Broadly recommended release
 Developer ID signing and notarization, verified Linux package) while closing the
 uncollected representative-hardware and assistive-technology rows.**
 
-The product scope for v0.6.0 through v0.8.10 is public, but its artifact-bound
+The product scope for v0.6.0 through v0.8.11 is public, but its artifact-bound
 Windows, macOS, and Linux acceptance rows and eight performance reports were not
 collected. That missing evidence is carried forward as open acceptance work. It
 is not a claim attached retroactively to the immutable published releases.
+
+#### What is next and why
+
+| Next work | Issue | Gate / Timing | Why this order |
+| --- | --- | --- | --- |
+| Publisher authentication (Authenticode, Developer ID notarization, verified Linux package) and macOS bundle/association acceptance | [PUBLISHING.md](PUBLISHING.md) | v0.9.0 gate | Core viewer, culling, editing, printing, and hardening are already shipped and fuzzed; native signing removes OS trust warnings before recommending `v1.0.0`. |
+| Original M1 runtime receipt and macOS minimum OS floor qualification | [#202](https://github.com/blisspixel/viewr/issues/202) | v0.9.0 gate | Declared floors (`11.0` portable / `12.0` bundle) are link/manifest values, not runtime receipts; keep separate from newer Apple Silicon performance runs. |
+| Screen-reader qualification of keyboard two-up culling with Unrated filter | [#364](https://github.com/blisspixel/viewr/issues/364) | v0.9.0 gate | Automated AccessKit checks do not catch real Narrator, VoiceOver, or Orca speech, focus, or translated-catalog issues. |
+| Physical print output, desktop print/PDF receipts, and sandbox confinement checks | [#397](https://github.com/blisspixel/viewr/issues/397) | v0.9.0 gate | Print preview, PDF export, and Windows DEVMODE handling are implemented; real driver and sandbox receipts remain open before claiming full print qualification. |
+| Whole-culling-loop qualification beyond first-pixel speed | [#447](https://github.com/blisspixel/viewr/issues/447) | Isolated pre-1.0 or post-0.9 track | First-pixel navigation budgets pass in CI; end-to-end culling loops (rate, advance, Trash, Undo, filter transitions) need separate measurement without destabilizing a frozen candidate. |
+| Algorithm-agile long-horizon update trust | [#446](https://github.com/blisspixel/viewr/issues/446) | Isolated pre-1.0 or post-0.9 track | Current immutable releases are SHA-256 and GitHub-attested; independently authenticated updates and future hash agility are designed carefully before changing updater trust. |
+| True 10-bit and Display P3 wide-gamut GPU presentation and soft-proofing | [#406](https://github.com/blisspixel/viewr/issues/406) | Isolated pre-1.0 or post-0.9 track | Current RGBA16F premul improves linear transparency, while legacy wide-gamut clipping/display-output normalization needs a dedicated high-precision surface design. |
+| Display-size JPEG decode (thumbnails, collage, neighbor prefetch) | [#416](https://github.com/blisspixel/viewr/issues/416) | Isolated pre-1.0 or post-0.9 track | Builds on scaled JPEG thumbs/collage and reduced-IDCT upgrades already shipped; further scope requires measured culling benefit inside fixed memory limits. |
+| System-decoder HEIC evaluation inside the isolated decode worker | [#419](https://github.com/blisspixel/viewr/issues/419) | Isolated pre-1.0 or post-0.9 track | Evaluates OS decoders on macOS and Windows without bundling C codecs in default pure-Rust archives or weakening worker confinement. |
+| Upstream GPU, UI, and rendering crate alignment (`wgpu 31`, `skrifa`, `moxcms`) | [#235](https://github.com/blisspixel/viewr/issues/235) | Isolated dependency gate | Held on upstream compatibility (`egui-wgpu`, `epaint`, `image`); move as one compatible graph with refreshed licenses and passing GPU/color tests. |
+| Camera RAW sensor decoding beyond embedded baseline JPEG previews | [#185](https://github.com/blisspixel/viewr/issues/185) | Post-1.0 | Blocked on a decoder licensing decision and bounded isolated-worker qualification; embedded previews stay clearly labelled in the meantime. |
 
 ### Next steps to v0.9.0
 
@@ -224,7 +241,7 @@ is not a claim attached retroactively to the immutable published releases.
    idle redraws, and zero late wakes; CI verifies clean install, reinstall,
    update from published v0.7.4, explicit rollback, uninstall, Linux identity
    migration and opt-in `xdg-mime` registration, isolated Windows PATH and Start
-   menu lifecycle, and the repeatable 12-asset `scripts/release_artifact.py
+   menu lifecycle, and the repeatable 14-asset `scripts/release_artifact.py
    verify-published` provenance check.
 2. Add publisher authentication for v0.9.0 (Windows Authenticode signing, macOS
    Developer ID signing and notarization, and a verified normal Linux package),
@@ -344,15 +361,14 @@ the open hardware or accessibility evidence gates.
 | Failed-open filename slice | Shipped v0.8.0 | A failed open in the default 1000 by 720 window keeps the 120px filename slice in German, French, Spanish, and English. The rating notice uses the shorter move-to-a-photo sentence when the full sentence does not fit in two lines beside that slice. When the shorter sentence also does not fit, it truncates and the open status yields until the notice clears. The full sentence stays the tooltip and the accessible value. A wider window keeps the full sentence. |
 | Two-up compare at linked zoom | Shipped v0.8.1 | `Shift+C` or View > Two-Up Compare compares two photos side by side inside the existing 640 MiB transient budget with linked zoom and pan, pixel-aligned or relative alignment status, `Tab` pane focus, rating/Trash/Undo support on the focused pane, and `Enter`/`Escape` exit to single photo or collage. |
 
-Clipboard image open, touch gestures, and slideshow remain separately tracked
-candidates. The viewing-control changes add no preference, catalog, or activity
-history.
+Touch gestures and slideshow remain separately tracked candidates. The
+viewing-control changes add no preference, catalog, or activity history.
 
 ### Version state and update points
 
 | State | Version shown by builds | Durable identity | What changes next |
 | --- | --- | --- | --- |
-| Public release | `0.8.10` | Immutable tag and release assets | Never rewritten; a shipped correction uses a new patch tag |
+| Public release | `0.8.11` | Immutable tag and release assets | Never rewritten; a shipped correction uses a new patch tag |
 | Focused patch released | `0.7.3` | Candidate commit `4ecac81ba39a01ea905a2c2d30f21363df009cfe`, [candidate run 37109729410](https://github.com/blisspixel/viewr/actions/runs/37109729410), and tag commit `10002a0f8e13de160b41bf95978ab96df2e404a9` | [Release run 37112869774](https://github.com/blisspixel/viewr/actions/runs/37112869774) passed and published twelve immutable assets. Public archives, checksums, manifests, and provenance verified; v0.8 remains open |
 | Linux entry patch released | `0.7.4` | Candidate commit `884f2d60f241455ca2c7d28d68bee0928b122a8a`, [candidate run 37149506754](https://github.com/blisspixel/viewr/actions/runs/37149506754), and tag commit `e9c12c336da0a8a6cb4284ae94c2739ddcf7cafc` | [Release run 37152808216](https://github.com/blisspixel/viewr/actions/runs/37152808216) passed and published twelve immutable assets. Public archives, checksums, manifests, and provenance verified; installed Windows binaries match. v0.8 remains open |
 | Copy and recovery patch released | `0.7.5` | Candidate commit `933e6aa44d961e961b53292306f54c54518d3530`, [candidate run 39552315440](https://github.com/blisspixel/viewr/actions/runs/39552315440), and tag commit `653b0a7f5606b1cafb02cf37ad93f1939a946688` | [Release run 39557759631](https://github.com/blisspixel/viewr/actions/runs/39557759631) passed and published twelve immutable assets. Public archives, checksums, manifests, and provenance verified; installed Windows binaries match. v0.8 remains open |
@@ -374,7 +390,7 @@ history.
 | Linux ARM64, witness SHA-256, scaled JPEG thumbs/collage, hardening, and fuzzing | `0.8.8` | Candidate commit `4cddf1a8b1e3288d83e1055ae5d9e2cc9ea5db09`, [candidate run 51739159438](https://github.com/blisspixel/viewr/actions/runs/51739159438) | All five archives (including `aarch64-unknown-linux-gnu`) and synthetic fixtures verified; Linux x86-64 and ARM64 GLIBC floor is 2.39. [Release run 51749346263](https://github.com/blisspixel/viewr/actions/runs/51749346263) published 14 verified assets from the annotated tag on commit `471dc78ebcd213400e2a90ba620a79f4950f6164`; extracted published Linux x86-64 `viewr doctor` passed (`0.07 ms`). Print/PDF, hardware, and screen-reader acceptance remain open. |
 | RAW pair culling, ranged RAW IPC, DCF Adobe RGB, prefetch/polling, Print soft-proofing, Linux Trash/portal, and hardening | `0.8.9` | Candidate commit `5378450246acc72daf90b98ab49b905ccffbaef3`, [candidate run 51843074841](https://github.com/blisspixel/viewr/actions/runs/51843074841) | All five archives (including `aarch64-unknown-linux-gnu`) and 44 synthetic fixtures verified; Linux x86-64 and ARM64 GLIBC floor is 2.39. [Release run 51864202509](https://github.com/blisspixel/viewr/actions/runs/51864202509) published 14 verified assets from the annotated tag on commit `537ade50921c35f0e4276252409ff8c4763aeedc`; extracted published Linux x86-64 `viewr doctor` passed (`0.11 ms`). Print/PDF, hardware, and screen-reader acceptance remain open. |
 | Ranged RAW IPC, witness, DCF Adobe RGB, opacity, directory watch, reduced preview upgrades, Print soft-proofing, and RAW+JPEG pair redirects | `0.8.10` | Candidate commit `f83fa8e7f8e55cf4f97046913c4a7d2b6880c766`, [candidate run 51910657944](https://github.com/blisspixel/viewr/actions/runs/51910657944) | All five archives (including `aarch64-unknown-linux-gnu`) and 44 synthetic fixtures verified; Linux x86-64 and ARM64 GLIBC floor is 2.39. [Release run 51919888693](https://github.com/blisspixel/viewr/actions/runs/51919888693) published 14 verified assets from the annotated tag on commit `c4f4a95d203d329e428a32814d9634753acdc7ea`; extracted published Linux x86-64 `viewr doctor` passed (`0.08 ms`). Print/PDF, hardware, and screen-reader acceptance remain open. |
-| XMP ratings, installers, updater, ZIP verification, crop/edit/heal/print, handle-relative commits, GPU RGBA16F, loupe, X11 ICC, and Compare upgrades | `0.8.11` | Candidate commit `6c4d78435da9f81c8048259ac81aa9599b55a128`, [candidate run 51976303760](https://github.com/blisspixel/viewr/actions/runs/51976303760) | All five archives (including `aarch64-unknown-linux-gnu`) and 44 synthetic fixtures verified; Linux x86-64 and ARM64 GLIBC floor is 2.39; extracted Linux x86-64 `viewr doctor` passed (`0.10 ms`). Tag-ready; public install links advance to `v0.8.11`. Print/PDF, hardware, and screen-reader acceptance remain open. |
+| XMP ratings, installers, updater, ZIP verification, crop/edit/heal/print, handle-relative commits, GPU RGBA16F, loupe, X11 ICC, and Compare upgrades | `0.8.11` | Candidate commit `6c4d78435da9f81c8048259ac81aa9599b55a128`, [candidate run 51976303760](https://github.com/blisspixel/viewr/actions/runs/51976303760) | All five archives (including `aarch64-unknown-linux-gnu`) and 44 synthetic fixtures verified; Linux x86-64 and ARM64 GLIBC floor is 2.39. [Release run 51999063566](https://github.com/blisspixel/viewr/actions/runs/51999063566) (attempt 2) published 14 verified assets from the annotated tag on commit `ee7caa46fb3be409576cab0ed98ae985455a15a6`; extracted published Linux x86-64 `viewr doctor` passed (`0.08 ms`). Print/PDF, hardware, and screen-reader acceptance remain open. |
 
 The semantic version is not changed on every development commit. Before a
 milestone evidence cycle starts, it is advanced once to the intended tag so the
@@ -453,7 +469,7 @@ hard links stay read-only.
 Why later: accessible implementation remains a baseline throughout development,
 but artifact-bound human evidence and publisher authentication should be gathered
 against a stable product candidate. The current unsigned attested preview is
-v0.8.10; v0.1.0 remains the first immutable preview. Reliability, fidelity,
+v0.8.11; v0.1.0 remains the first immutable preview. Reliability, fidelity,
 coherence, and formats are complete. Integrated product quality is released as
 code but still owes its representative-hardware evidence.
 
@@ -785,7 +801,7 @@ broad feature category. They prove and refine the accumulated viewer.
   identifiers and `scripts/product_quality_evidence.py` reject incomplete,
   placeholder, mixed-provenance, or failing gate records. The hardware rows and
   eight performance reports remain unrecorded and must use one fresh exact-head
-  candidate set from the current release line. v0.6.0 through v0.8.10 were
+  candidate set from the current release line. v0.6.0 through v0.8.11 were
   tagged and published before this box could be checked, so the
   shipped archives carry no representative-hardware evidence and the release
   notes say so.

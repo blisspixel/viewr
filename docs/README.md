@@ -41,7 +41,7 @@ Start with the document that matches the task.
 - [v0.8.11 release notes](releases/v0.8.11.md) cover the XMP ratings,
   installer, updater, ZIP verification, crop/edit/heal/print, handle-relative
   commit, GPU RGBA16F, loupe, X11 ICC, and Compare-upgrade hardening patch
-  prepared for publication.
+  now available in the published archives.
 - [v0.8.10 release notes](releases/v0.8.10.md) cover the ranged RAW IPC,
   witness, DCF Adobe RGB, opacity, directory watch, reduced preview upgrade,
   Print soft-proofing, and RAW+JPEG pair redirect hardening patch now available

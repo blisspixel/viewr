@@ -4,7 +4,7 @@ Start with the document that matches the task.
 
 ## Using viewr
 
-- [Install and update](INSTALL.md): source builds, immutable v0.8.7
+- [Install and update](INSTALL.md): source builds, immutable v0.8.9
   installer scripts, manual downloads, default-app setup, platform
   integration, and uninstall.
 - [Controls](CONTROLS.md): the full keyboard, mouse, and menu shortcut table.
@@ -20,7 +20,7 @@ Start with the document that matches the task.
 - [Product quality](PRODUCT-QUALITY.md): first-time, power-user, admin,
   failure-recovery, and visual-polish matrix plus the candidate-artifact and
   evidence-validation contract for v0.6. Representative hardware evidence is
-  still open; the v0.8.7 preview discloses this evidence gap.
+  still open; the v0.8.9 preview discloses this evidence gap.
 - [Performance](PERFORMANCE.md): measured budgets and current evidence.
 
 ## Understanding and contributing
@@ -40,8 +40,8 @@ Start with the document that matches the task.
   ordered next steps, completed phases, and explicit non-goals.
 - [v0.8.9 release notes](releases/v0.8.9.md) cover the RAW+JPEG pair culling,
   ranged RAW preview IPC, DCF Adobe RGB, prefetch/polling, Print soft-proofing,
-  mount-scoped Linux Trash and OpenFile portal, and hardening patch prepared for
-  publication.
+  mount-scoped Linux Trash and OpenFile portal, and hardening patch now available
+  in the published archives.
 - [v0.8.8 release notes](releases/v0.8.8.md) cover the Linux ARM64 archive,
   witness SHA-256, scaled JPEG thumbnail and collage, parsing-hardening, and
   fuzzing patch now available in the published archives.

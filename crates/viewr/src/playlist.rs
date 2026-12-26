@@ -180,6 +180,8 @@ pub(crate) struct PlaylistReconcile {
     pub selected_path: Option<PathBuf>,
     /// True when the selected object is still present under a new pathname.
     pub followed_rename: bool,
+    /// True when RAW+JPEG pair collapse redirected selection to a paired JPEG.
+    pub paired_redirect: bool,
 }
 
 impl Playlist {
@@ -256,8 +258,46 @@ impl Playlist {
     }
 
     #[must_use]
-    fn is_hidden_raw_twin(&self, index: usize) -> bool {
+    pub(crate) fn is_hidden_raw_twin(&self, index: usize) -> bool {
         self.pair_raw_jpeg && self.pairing.is_hidden_raw(index)
+    }
+
+    /// Return the paired JPEG catalog index when `index` is a hidden RAW twin.
+    #[must_use]
+    pub(crate) fn resolve_visible_pair_index(&self, index: usize) -> usize {
+        if self.pair_raw_jpeg {
+            self.pairing.paired_jpeg_index(index).unwrap_or(index)
+        } else {
+            index
+        }
+    }
+
+    /// Redirect a hidden RAW twin to its paired JPEG, staying within the
+    /// active rating filter projection when visible matches exist.
+    #[must_use]
+    pub(crate) fn resolve_active_pair_index(&self, index: usize) -> usize {
+        if !self.is_hidden_raw_twin(index) {
+            return index;
+        }
+        let paired_index = self.resolve_visible_pair_index(index);
+        if matches!(self.filter, RatingFilter::All)
+            || self.visible_indices.is_empty()
+            || self.visible_indices.contains(&paired_index)
+        {
+            return paired_index;
+        }
+        self.visible_indices
+            .iter()
+            .copied()
+            .find(|candidate| *candidate > paired_index)
+            .or_else(|| {
+                self.visible_indices
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|candidate| *candidate < paired_index)
+            })
+            .unwrap_or(paired_index)
     }
 
     /// Toggle session-only RAW+JPEG pair collapse without losing ratings or selection.
@@ -488,7 +528,9 @@ impl Playlist {
     }
 
     pub(crate) fn show_all(&mut self) -> FilterSelection {
-        let anchor = self.empty_anchor.min(self.files.len().saturating_sub(1));
+        let anchor = self
+            .resolve_visible_pair_index(self.empty_anchor.min(self.files.len().saturating_sub(1)));
+        self.empty_anchor = anchor;
         self.filter = RatingFilter::All;
         self.rebuild_visible();
         self.outside_filter = false;
@@ -703,6 +745,7 @@ impl Playlist {
                 added: 0,
                 selected_path: None,
                 followed_rename: false,
+                paired_redirect: false,
             };
         }
 
@@ -717,15 +760,7 @@ impl Playlist {
             .zip(self.ratings.iter().copied())
             .collect();
 
-        let mut by_identity: HashMap<crate::fs::FileIdentity, (&Path, RatingState)> =
-            HashMap::new();
-        for ((old_path, old_provenance), rating) in
-            self.files.iter().zip(&self.provenance).zip(&self.ratings)
-        {
-            if let Some(prov) = old_provenance {
-                by_identity.insert(prov.identity(), (old_path.as_path(), *rating));
-            }
-        }
+        let by_identity = self.identity_rating_map();
 
         let inherited_catalog =
             inherit_reconciled_rows(&files, &provenance, &self.files, &by_path, &by_identity);
@@ -756,12 +791,13 @@ impl Playlist {
         self.provenance = provenance;
         self.ratings = ratings;
         self.pairing = compute_raw_jpeg_pairs(&self.files);
-        self.index = self.select_reconciled_index(
+        let (reconciled_index, paired_redirect) = self.select_reconciled_index(
             preferred,
             previous_selected.as_deref(),
             previous_selected_provenance,
             fallback_index,
         );
+        self.index = reconciled_index;
         self.empty_anchor = self.index;
         self.rebuild_visible();
         let selected_path = self.files.get(self.index).cloned();
@@ -790,7 +826,21 @@ impl Playlist {
             added,
             selected_path,
             followed_rename,
+            paired_redirect,
         }
+    }
+
+    fn identity_rating_map(&self) -> HashMap<crate::fs::FileIdentity, (&Path, RatingState)> {
+        self.files
+            .iter()
+            .zip(&self.provenance)
+            .zip(&self.ratings)
+            .filter_map(|((old_path, old_prov), rating)| {
+                old_prov
+                    .as_ref()
+                    .map(|prov| (prov.identity(), (old_path.as_path(), *rating)))
+            })
+            .collect()
     }
 
     fn select_reconciled_index(
@@ -799,7 +849,7 @@ impl Playlist {
         previous_selected: Option<&Path>,
         previous_selected_provenance: Option<ScanProvenance>,
         fallback_index: usize,
-    ) -> usize {
+    ) -> (usize, bool) {
         let resolved = preferred
             .and_then(|path| self.catalog_index_of(path))
             .or_else(|| {
@@ -818,9 +868,10 @@ impl Playlist {
             })
             .unwrap_or_else(|| self.index.min(self.files.len().saturating_sub(1)));
         if self.pair_raw_jpeg {
-            self.pairing.paired_jpeg_index(resolved).unwrap_or(resolved)
+            let paired = self.pairing.paired_jpeg_index(resolved).unwrap_or(resolved);
+            (paired, paired != resolved)
         } else {
-            resolved
+            (resolved, false)
         }
     }
 
@@ -1981,5 +2032,115 @@ mod tests {
         assert_eq!(playlist.set_pair_raw_jpeg(false), FilterSelection::Stay);
         assert_eq!(playlist.visible_len(), 4);
         assert_eq!(playlist.hidden_raw_twin_count(), 0);
+    }
+
+    #[test]
+    fn show_all_redirects_empty_anchor_away_from_hidden_raw_twin() {
+        let files = vec![
+            PathBuf::from("/shoot/a.jpg"),
+            PathBuf::from("/shoot/a.arw"),
+            PathBuf::from("/shoot/b.jpg"),
+        ];
+        // Start on a.arw (index 1) with pairing off.
+        let mut playlist = Playlist::new(files, 1);
+        assert_eq!(
+            playlist.set_filter(RatingFilter::AtLeast(Rating::new(5).unwrap())),
+            FilterSelection::Empty
+        );
+        // Turn pairing on while filtered with empty projection; empty_anchor is still 1 (a.arw).
+        assert_eq!(playlist.set_pair_raw_jpeg(true), FilterSelection::Empty);
+        assert!(playlist.is_hidden_raw_twin(1));
+        assert_eq!(playlist.resolve_visible_pair_index(1), 0);
+        // Even if selection moved away (to b.jpg) while filtered, returning to All must
+        // redirect empty_anchor to a.jpg (0), never the hidden RAW twin a.arw (1).
+        assert!(playlist.select(2));
+        assert_eq!(playlist.show_all(), FilterSelection::Select(0));
+        assert_eq!(playlist.empty_anchor, 0);
+    }
+
+    #[test]
+    fn reconcile_and_insert_redirect_hidden_raw_twins_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let arw = root.join("shot.arw");
+        let jpg = root.join("shot.jpg");
+        std::fs::write(&arw, b"raw-bytes").unwrap();
+        let entries_before = crate::fs::scan_image_entries_while(&root, || true).unwrap();
+
+        // Start with only the RAW file and pairing enabled.
+        let mut playlist = Playlist::from_scan(entries_before, 0);
+        assert_eq!(playlist.set_pair_raw_jpeg(true), FilterSelection::Stay);
+        assert_eq!(playlist.resolve_visible_pair_index(0), 0);
+
+        // When the matching JPEG appears on scan refresh, reconcile redirects to it.
+        std::fs::write(&jpg, b"jpg-bytes").unwrap();
+        let entries_after = crate::fs::scan_image_entries_while(&root, || true).unwrap();
+        let reconcile = playlist.reconcile_from_scan(entries_after, Some(&arw), 0);
+        assert_eq!(reconcile.selected_path, Some(jpg.clone()));
+        assert!(!reconcile.followed_rename);
+        assert!(reconcile.paired_redirect);
+        assert_eq!(playlist.index, 1);
+        assert!(playlist.is_hidden_raw_twin(0));
+
+        // Removing the JPEG surfaces the RAW twin at index 0.
+        playlist.remove_paths(std::slice::from_ref(&jpg), 1);
+        assert_eq!(playlist.files[playlist.index], arw);
+        assert!(!playlist.is_hidden_raw_twin(0));
+
+        // Re-inserting the JPEG (e.g. reverted Trash) re-hides the RAW twin at index 0.
+        playlist.insert_path(1, jpg.clone(), RatingState::Unrated, None);
+        assert!(playlist.is_hidden_raw_twin(0));
+        assert_eq!(playlist.resolve_visible_pair_index(0), 1);
+        assert_eq!(playlist.files[playlist.resolve_visible_pair_index(0)], jpg);
+    }
+
+    #[test]
+    fn reconcile_rename_onto_paired_twin_reports_paired_redirect() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let old_raw = root.join("old_name.arw");
+        let new_raw = root.join("shot.arw");
+        let jpg = root.join("shot.jpg");
+        std::fs::write(&old_raw, b"raw-bytes").unwrap();
+        std::fs::write(&jpg, b"jpg-bytes").unwrap();
+        let before = crate::fs::scan_image_entries_while(&root, || true).unwrap();
+
+        let mut playlist = Playlist::from_scan(before, 0);
+        assert_eq!(playlist.files[playlist.index], old_raw);
+        assert_eq!(playlist.set_pair_raw_jpeg(true), FilterSelection::Stay);
+
+        // Renaming old_name.arw onto shot.arw pairs it with existing shot.jpg.
+        std::fs::rename(&old_raw, &new_raw).unwrap();
+        let after = crate::fs::scan_image_entries_while(&root, || true).unwrap();
+        let reconcile = playlist.reconcile_from_scan(after, Some(&old_raw), 0);
+        assert_eq!(reconcile.selected_path, Some(jpg.clone()));
+        assert!(!reconcile.followed_rename);
+        assert!(reconcile.paired_redirect);
+        assert_eq!(playlist.files[playlist.index], jpg);
+    }
+
+    #[test]
+    fn resolve_active_pair_index_stays_in_active_filter_when_matches_exist() {
+        let files = vec![
+            PathBuf::from("/shoot/a.jpg"),
+            PathBuf::from("/shoot/a.arw"),
+            PathBuf::from("/shoot/b.jpg"),
+        ];
+        let mut playlist = Playlist::new(files.clone(), 1);
+        playlist.set_rating(&files[0], RatingState::Unrated);
+        playlist.set_rating(&files[1], RatingState::Rated(Rating::new(5).unwrap()));
+        playlist.set_rating(&files[2], RatingState::Rated(Rating::new(5).unwrap()));
+        assert_eq!(
+            playlist.set_filter(RatingFilter::AtLeast(Rating::new(5).unwrap())),
+            FilterSelection::Stay
+        );
+        // Turning pairing on hides a.arw (1); its JPEG a.jpg (0) is unrated so
+        // resolve_active_pair_index picks visible match b.jpg (2).
+        playlist.pair_raw_jpeg = true;
+        playlist.rebuild_visible();
+        assert!(playlist.is_hidden_raw_twin(1));
+        assert_eq!(playlist.resolve_active_pair_index(1), 2);
+        // Non-hidden entries stay pinned even if outside the filter.
+        assert_eq!(playlist.resolve_active_pair_index(0), 0);
     }
 }

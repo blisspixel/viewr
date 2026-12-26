@@ -16420,14 +16420,17 @@ mod windows_print {
             let device_off = usize::from(dn.wDeviceOffset);
             if device_off >= dn_size / 2 && device_off < wchar_len {
                 let start = device_off * 2;
-                let mut dst = 0_usize;
-                for chunk in devnames_bytes[start..].chunks_exact(2) {
-                    let unit = u16::from_ne_bytes([chunk[0], chunk[1]]);
+                for (dst, chunk) in devnames_bytes[start..]
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .enumerate()
+                {
+                    let unit = u16::from_ne_bytes(*chunk);
                     if unit == 0 || dst >= 31 {
                         break;
                     }
                     dm.dmDeviceName[dst] = unit;
-                    dst += 1;
                 }
             }
         }
@@ -16476,6 +16479,70 @@ mod windows_print {
         })
     }
 
+    fn alloc_minimal_devmode_handle(
+        devnames_bytes: &[u8],
+        stock: PaperStock,
+        orientation: PageOrientation,
+    ) -> HGLOBAL {
+        let dm = minimal_devmode_for_devnames(devnames_bytes, stock, orientation);
+        // SAFETY: `DEVMODEW` is plain old data initialized above; byte slice lives for this call.
+        let dm_bytes = unsafe {
+            std::slice::from_raw_parts(
+                (&raw const dm).cast::<u8>(),
+                std::mem::size_of::<DEVMODEW>(),
+            )
+        };
+        alloc_hglobal_from_bytes(dm_bytes)
+    }
+
+    fn build_initial_devmode_handle(
+        initial_devmode: Option<&[u8]>,
+        initial_devnames: Option<&[u8]>,
+        seed: Win32PrintSeed<'_>,
+    ) -> HGLOBAL {
+        let Some(bytes) = initial_devmode else {
+            return initial_devnames.map_or(std::ptr::null_mut(), |names_bytes| {
+                alloc_minimal_devmode_handle(names_bytes, seed.stock, seed.orientation)
+            });
+        };
+        let handle = alloc_hglobal_from_bytes(bytes);
+        if !(seed.devmode.is_some() && seed.patch_saved_devmode) {
+            return handle;
+        }
+        let mut valid_patched = false;
+        if !handle.is_null() {
+            // SAFETY: `GlobalSize` checks buffer length before locking `handle`.
+            let size = unsafe { GlobalSize(handle) };
+            if size >= std::mem::size_of::<DEVMODEW>() {
+                // SAFETY: `handle` is non-null and large enough for `DEVMODEW`.
+                let ptr = unsafe { GlobalLock(handle) };
+                if !ptr.is_null() {
+                    let _unlock = GlobalLockGuard(handle);
+                    // SAFETY: `size >= size_of::<DEVMODEW>()` checked above and exclusively locked.
+                    let dm = unsafe { &mut *ptr.cast::<DEVMODEW>() };
+                    if validate_devmode_header(size, dm.dmSize, dm.dmDriverExtra) {
+                        patch_devmode_for_plan(dm, seed.stock, seed.orientation);
+                        valid_patched = true;
+                    }
+                }
+            }
+        }
+        if valid_patched {
+            return handle;
+        }
+        if !handle.is_null() {
+            // SAFETY: `handle` was allocated above and is still owned by this function.
+            unsafe {
+                let _ = GlobalFree(handle);
+            }
+        }
+        alloc_minimal_devmode_handle(
+            initial_devnames.unwrap_or(&[]),
+            seed.stock,
+            seed.orientation,
+        )
+    }
+
     pub(super) fn run_windows_print_dialog_and_submit<F>(
         parent: HWND,
         plan: &ResolvedPrintPlan,
@@ -16511,58 +16578,7 @@ mod windows_print {
         let mut pd: PRINTDLGEXW = unsafe { std::mem::zeroed() };
         pd.lStructSize = u32::try_from(std::mem::size_of::<PRINTDLGEXW>()).unwrap_or(0);
         pd.hwndOwner = parent;
-        if let Some(bytes) = initial_devmode {
-            let mut valid_patched = !(seed.devmode.is_some() && seed.patch_saved_devmode);
-            pd.hDevMode = alloc_hglobal_from_bytes(bytes);
-            if seed.devmode.is_some() && seed.patch_saved_devmode && !pd.hDevMode.is_null() {
-                // SAFETY: `GlobalSize` checks buffer length before locking `pd.hDevMode`.
-                let size = unsafe { GlobalSize(pd.hDevMode) };
-                if size >= std::mem::size_of::<DEVMODEW>() {
-                    // SAFETY: `pd.hDevMode` is non-null and large enough for `DEVMODEW`.
-                    let ptr = unsafe { GlobalLock(pd.hDevMode) };
-                    if !ptr.is_null() {
-                        let _unlock = GlobalLockGuard(pd.hDevMode);
-                        // SAFETY: `size >= size_of::<DEVMODEW>()` checked above and exclusively locked.
-                        let dm = unsafe { &mut *ptr.cast::<DEVMODEW>() };
-                        if validate_devmode_header(size, dm.dmSize, dm.dmDriverExtra) {
-                            patch_devmode_for_plan(dm, seed.stock, seed.orientation);
-                            valid_patched = true;
-                        }
-                    }
-                }
-            }
-            if !valid_patched {
-                if !pd.hDevMode.is_null() {
-                    // SAFETY: `pd.hDevMode` was allocated above and is owned by `pd`.
-                    unsafe {
-                        let _ = GlobalFree(pd.hDevMode);
-                    }
-                }
-                let dm = minimal_devmode_for_devnames(
-                    initial_devnames.unwrap_or(&[]),
-                    seed.stock,
-                    seed.orientation,
-                );
-                // SAFETY: `DEVMODEW` is plain old data initialized above; byte slice lives for this call.
-                let dm_bytes = unsafe {
-                    std::slice::from_raw_parts(
-                        (&raw const dm).cast::<u8>(),
-                        std::mem::size_of::<DEVMODEW>(),
-                    )
-                };
-                pd.hDevMode = alloc_hglobal_from_bytes(dm_bytes);
-            }
-        } else if let Some(names_bytes) = initial_devnames {
-            let dm = minimal_devmode_for_devnames(names_bytes, seed.stock, seed.orientation);
-            // SAFETY: `DEVMODEW` is plain old data initialized above; byte slice lives for this call.
-            let dm_bytes = unsafe {
-                std::slice::from_raw_parts(
-                    (&raw const dm).cast::<u8>(),
-                    std::mem::size_of::<DEVMODEW>(),
-                )
-            };
-            pd.hDevMode = alloc_hglobal_from_bytes(dm_bytes);
-        }
+        pd.hDevMode = build_initial_devmode_handle(initial_devmode, initial_devnames, seed);
         if let Some(bytes) = initial_devnames {
             pd.hDevNames = alloc_hglobal_from_bytes(bytes);
         }

@@ -40,8 +40,8 @@ Start with the document that matches the task.
   ordered next steps, completed phases, and explicit non-goals.
 - [v0.8.10 release notes](releases/v0.8.10.md) cover the ranged RAW IPC,
   witness, DCF Adobe RGB, opacity, directory watch, reduced preview upgrade,
-  Print soft-proofing, and RAW+JPEG pair redirect hardening patch prepared for
-  publication.
+  Print soft-proofing, and RAW+JPEG pair redirect hardening patch now available
+  in the published archives.
 - [v0.8.9 release notes](releases/v0.8.9.md) cover the RAW+JPEG pair culling,
   ranged RAW preview IPC, DCF Adobe RGB, prefetch/polling, Print soft-proofing,
   mount-scoped Linux Trash and OpenFile portal, and hardening patch now available

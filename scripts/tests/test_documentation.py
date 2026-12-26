@@ -83,14 +83,14 @@ class DocumentationTests(unittest.TestCase):
                 "ID-signed or notarized",
             ),
             "docs/ROADMAP.md": (
-                "Published install target | Immutable [v0.8.9]",
+                "Published install target | Immutable [v0.8.10]",
                 "Public foundation, released",
                 "immutable checksummed archives",
                 "attestations",
                 "explicit unsigned-preview limits",
             ),
             "docs/PUBLISHING.md": (
-                "v0.8.9 is public, immutable, checksummed, and attested",
+                "v0.8.10 is public, immutable, checksummed, and attested",
                 "explicitly unsigned pre-1.0 preview",
             ),
             "docs/releases/v0.1.0.md": (
@@ -429,7 +429,7 @@ class DocumentationTests(unittest.TestCase):
         sandbox = (REPOSITORY_ROOT / "docs/SANDBOX_PLAN.md").read_text(encoding="utf-8")
         index = (REPOSITORY_ROOT / "docs/README.md").read_text(encoding="utf-8")
         self.assertIn("v0.8.10 is the preview described here", readme)
-        self.assertIn("v0.8.10 is the tag-ready preview", readme)
+        self.assertIn("v0.8.10 is the current preview", readme)
         self.assertNotIn("/releases/download/v0.8.9/", readme)
         self.assertNotIn("/releases/download/v0.8.8/", readme)
         self.assertNotIn("/releases/download/v0.8.7/", readme)
@@ -489,7 +489,32 @@ class DocumentationTests(unittest.TestCase):
             "`0.8.9`, the published RAW+JPEG pair culling, ranged RAW preview IPC, DCF Adobe RGB, prefetch/polling, Print soft-proofing, Linux Trash/portal, and hardening update",
             publishing,
         )
-        self.assertIn("`0.8.10`, verified candidate and tag-ready", publishing)
+        self.assertNotIn("`0.8.10`, verified candidate and tag-ready", publishing)
+        self.assertIn(
+            "`0.8.10`, the published ranged RAW IPC, witness, DCF Adobe RGB, opacity, directory watch, reduced preview upgrade, Print soft-proofing, and RAW+JPEG pair redirect hardening update",
+            publishing,
+        )
+        self.assertIn("Tag release run 51919888693", publishing)
+        self.assertIn(
+            "1e8f33c62cc9d3452304ac59c6747fc557b27e9de62ae3ab30fab308735025ed",
+            publishing,
+        )
+        self.assertIn(
+            "1221cab05b429a32d58bd5a1440b2c7712aa731850b8e12a2a55458f89502f59",
+            publishing,
+        )
+        self.assertIn(
+            "b39bec79298fee78cc9a3e9227a9908a0dd15fb6a590044d8ccc24c815312a25",
+            publishing,
+        )
+        self.assertIn(
+            "fb118de30b7897228a8de1744244cc73c5cd3e0d33bb66209537cc18232979cd",
+            publishing,
+        )
+        self.assertIn(
+            "328d3184e5c8a773e34282e1363c4d4dcd5b4df12633ff90a0a3c1db61d6fbf5",
+            publishing,
+        )
         self.assertIn("candidate run 51910657944", publishing)
         self.assertIn(
             "41806b2a1ab67a0496b57e8d9f82841de0e46e172c4380077f1e0fc4979ab252",
@@ -783,7 +808,7 @@ class DocumentationTests(unittest.TestCase):
         self.assertIn("or a published preview", index)
         install = (REPOSITORY_ROOT / "docs/INSTALL.md").read_text(encoding="utf-8")
         self.assertIn(
-            "The v0.8.10 tag is prepared for publication.",
+            "The v0.8.10 tag is the published preview.",
             install,
         )
         self.assertIn("still needs glibc 2.43", install)

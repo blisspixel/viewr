@@ -1270,18 +1270,26 @@ fn boundary_tone_adjustment(
     dy: i32,
 ) -> [i16; 3] {
     let mut histograms = [[0_u16; 511]; 3];
+    let mut valid_pairs = 0_usize;
     for &(x, y) in boundary {
         let source_x = x.checked_add_signed(dx).unwrap_or(x);
         let source_y = y.checked_add_signed(dy).unwrap_or(y);
         let destination_byte = (y * width + x) as usize * CHANNELS;
         let source_byte = (source_y * width + source_x) as usize * CHANNELS;
+        if rgba[destination_byte + 3] == 0 || rgba[source_byte + 3] == 0 {
+            continue;
+        }
+        valid_pairs += 1;
         for channel in 0..3 {
             let difference = i16::from(rgba[destination_byte + channel])
                 - i16::from(rgba[source_byte + channel]);
             histograms[channel][usize::try_from(difference + 255).unwrap_or(0)] += 1;
         }
     }
-    let middle = boundary.len() / 2;
+    if valid_pairs == 0 {
+        return [0, 0, 0];
+    }
+    let middle = valid_pairs / 2;
     histograms.map(|histogram| {
         let mut cumulative = 0_usize;
         let median = histogram
@@ -1312,6 +1320,14 @@ fn patch_match_score(
         let source_y = y.checked_add_signed(dy).unwrap_or(y);
         let destination_byte = (y * width + x) as usize * CHANNELS;
         let source_byte = (source_y * width + source_x) as usize * CHANNELS;
+        let dst_a = rgba[destination_byte + 3];
+        let src_a = rgba[source_byte + 3];
+        score = score.saturating_add(
+            robust_squared(i32::from(dst_a) - i32::from(src_a), 255).saturating_mul(4),
+        );
+        if dst_a == 0 || src_a == 0 {
+            continue;
+        }
         for channel in 0..3 {
             let adapted =
                 (i16::from(rgba[source_byte + channel]) + adjustment[channel]).clamp(0, 255);
@@ -2094,6 +2110,40 @@ mod tests {
         assert_eq!(
             boundary_tone_adjustment(&rgba, &boundary, width as u32, -4, 0),
             [50, 60, 64]
+        );
+    }
+
+    #[test]
+    fn tone_adjustment_and_patch_score_respect_alpha() {
+        let width = 4_u32;
+        let height = 1_u32;
+        // x=0: transparent red; x=1: transparent blue; x=2: opaque gray; x=3: opaque gray
+        let rgba = [
+            255, 0, 0, 0, // 0
+            0, 0, 255, 0, // 1
+            100, 100, 100, 255, // 2
+            120, 120, 120, 255, // 3
+        ];
+        let mask = [0_u8; 4];
+        // Transparent-to-transparent boundary yields zero tone shift and zero score.
+        assert_eq!(
+            boundary_tone_adjustment(&rgba, &[(1, 0)], width, -1, 0),
+            [0, 0, 0]
+        );
+        assert_eq!(
+            patch_match_score(&rgba, &mask, &[(1, 0)], width, height, -1, 0, [0, 0, 0]),
+            0
+        );
+        // Opaque destination prefers opaque source over transparent source despite identical RGB.
+        let opaque_score =
+            patch_match_score(&rgba, &mask, &[(2, 0)], width, height, 1, 0, [0, 0, 0]);
+        let transparent_score =
+            patch_match_score(&rgba, &mask, &[(2, 0)], width, height, -1, 0, [0, 0, 0]);
+        assert!(opaque_score < transparent_score);
+        // Mixed boundary ignores transparent pair when computing tone adjustment.
+        assert_eq!(
+            boundary_tone_adjustment(&rgba, &[(1, 0), (3, 0)], width, -1, 0),
+            [20, 20, 20]
         );
     }
 

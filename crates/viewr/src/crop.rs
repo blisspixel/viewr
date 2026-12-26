@@ -229,29 +229,27 @@ pub(crate) fn crop_ratio_for_source(ratio: CropRatio, rotation_steps: i32) -> Cr
     }
 }
 
-/// Quantize a normalized crop selection through the exact exporter path.
-/// Chrome and accessibility consumers use this seam so announced pixel bounds
-/// cannot drift from the full-resolution crop that will be written.
-pub(crate) fn quantized_crop_pixel_rect(
+/// Quantize a normalized crop selection for a straighten angle through the
+/// exact exporter path. Chrome and accessibility consumers use this seam so
+/// announced pixel bounds cannot drift from the full-resolution crop that
+/// will be written.
+pub(crate) fn quantized_crop_pixel_rect_for_straighten(
     rect: [f32; 4],
     width: u32,
     height: u32,
     ratio: CropRatio,
+    angle_degrees: f32,
 ) -> Option<crate::edit::Rect> {
-    crop_pixel_rect(rect, width, height, ratio)
+    crop_pixel_rect_for_straighten(rect, width, height, ratio, angle_degrees)
 }
 
-fn crop_integer_ratio(image_size: (u32, u32), ratio: CropRatio) -> Option<(u32, u32)> {
+fn crop_integer_ratio(ratio: CropRatio) -> Option<(u32, u32)> {
     let (width, height) = match ratio {
-        CropRatio::Original => image_size,
         CropRatio::Fixed { width, height } if width != 0 && height != 0 => {
             (u32::from(width), u32::from(height))
         }
-        CropRatio::Free | CropRatio::Fixed { .. } => return None,
+        CropRatio::Free | CropRatio::Original | CropRatio::Fixed { .. } => return None,
     };
-    if width == 0 || height == 0 {
-        return None;
-    }
     let divisor = greatest_common_divisor(width, height);
     Some((width / divisor, height / divisor))
 }
@@ -820,9 +818,241 @@ fn centered_crop_origin(center: f64, extent: u32, bound: u32) -> u32 {
     nonnegative_floor_u32(origin)
 }
 
-/// Convert a UV crop rect into one bounded pixel rectangle. Locked ratios
-/// are quantized as whole multiples of their reduced integer components,
-/// so the exported pixel dimensions keep the ratio exactly.
+fn pixel_rect_fits_straightened(
+    rect: crate::edit::Rect,
+    width: u32,
+    height: u32,
+    cos_t: f64,
+    sin_t: f64,
+) -> bool {
+    if rect.width == 0 || rect.height == 0 {
+        return false;
+    }
+    let Some(right_px) = rect.x.checked_add(rect.width).map(|v| v.saturating_sub(1)) else {
+        return false;
+    };
+    let Some(bottom_px) = rect.y.checked_add(rect.height).map(|v| v.saturating_sub(1)) else {
+        return false;
+    };
+    if right_px >= width || bottom_px >= height {
+        return false;
+    }
+    let center_x = f64::from(width) * 0.5;
+    let center_y = f64::from(height) * 0.5;
+    let max_x = f64::from(width) - 0.5;
+    let max_y = f64::from(height) - 0.5;
+    for px in [rect.x, right_px] {
+        for py in [rect.y, bottom_px] {
+            let dx = (f64::from(px) + 0.5) - center_x;
+            let dy = (f64::from(py) + 0.5) - center_y;
+            let sx = dx * cos_t + dy * sin_t + center_x - 0.5;
+            let sy = -dx * sin_t + dy * cos_t + center_y - 0.5;
+            if sx < -0.5 || sx > max_x || sy < -0.5 || sy > max_y {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn shrink_straightened_rect_inward(
+    rect: crate::edit::Rect,
+    width: u32,
+    height: u32,
+    cos_t: f64,
+    sin_t: f64,
+) -> Option<crate::edit::Rect> {
+    if pixel_rect_fits_straightened(rect, width, height, cos_t, sin_t) {
+        return Some(rect);
+    }
+    let max_inset = rect.width.min(rect.height).saturating_sub(1) / 2;
+    if max_inset > 0 {
+        let mut lo = 1_u32;
+        let mut hi = max_inset;
+        let mut best = None;
+        while lo <= hi {
+            let mid = lo + (hi - lo) / 2;
+            let candidate = crate::edit::Rect {
+                x: rect.x.saturating_add(mid),
+                y: rect.y.saturating_add(mid),
+                width: rect.width.saturating_sub(mid.saturating_mul(2)),
+                height: rect.height.saturating_sub(mid.saturating_mul(2)),
+            };
+            if pixel_rect_fits_straightened(candidate, width, height, cos_t, sin_t) {
+                best = Some(candidate);
+                hi = mid - 1;
+            } else if mid == max_inset {
+                break;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        if best.is_some() {
+            return best;
+        }
+    }
+    // Thin strip fallback: binary-search trimming along the longer axis.
+    let mut trimmed = rect;
+    let trim_x = trimmed.width >= trimmed.height;
+    let max_trim = if trim_x {
+        trimmed.width.saturating_sub(1) / 2
+    } else {
+        trimmed.height.saturating_sub(1) / 2
+    };
+    let mut lo = 1_u32;
+    let mut hi = max_trim;
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        let candidate = if trim_x {
+            crate::edit::Rect {
+                x: rect.x.saturating_add(mid),
+                y: rect.y,
+                width: rect.width.saturating_sub(mid.saturating_mul(2)),
+                height: rect.height,
+            }
+        } else {
+            crate::edit::Rect {
+                x: rect.x,
+                y: rect.y.saturating_add(mid),
+                width: rect.width,
+                height: rect.height.saturating_sub(mid.saturating_mul(2)),
+            }
+        };
+        if pixel_rect_fits_straightened(candidate, width, height, cos_t, sin_t) {
+            trimmed = candidate;
+            hi = mid - 1;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    pixel_rect_fits_straightened(trimmed, width, height, cos_t, sin_t).then_some(trimmed)
+}
+
+fn largest_fitting_straightened_rect(
+    hi_start: u32,
+    width: u32,
+    height: u32,
+    cos_t: f64,
+    sin_t: f64,
+    rect_for_step: impl Fn(u32) -> Option<crate::edit::Rect>,
+) -> Option<crate::edit::Rect> {
+    let mut lo = 1_u32;
+    let mut hi = hi_start;
+    let mut best = None;
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        let Some(candidate) = rect_for_step(mid) else {
+            hi = mid.saturating_sub(1);
+            continue;
+        };
+        if pixel_rect_fits_straightened(candidate, width, height, cos_t, sin_t) {
+            best = Some(candidate);
+            lo = mid.saturating_add(1);
+        } else if mid == 1 {
+            break;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    best
+}
+
+/// Convert a UV crop rect into one bounded pixel rectangle for a straighten
+/// angle. Unstraightened angles delegate to [`crop_pixel_rect`]. When rotated,
+/// rounding stays inward and all four outer pixel centers must inverse-rotate
+/// within the source pixel bounds.
+#[must_use]
+pub fn crop_pixel_rect_for_straighten(
+    rect: [f32; 4],
+    width: u32,
+    height: u32,
+    ratio: CropRatio,
+    angle_degrees: f32,
+) -> Option<crate::edit::Rect> {
+    let clamped = clamp_straighten_degrees(angle_degrees);
+    if clamped == 0.0 {
+        return crop_pixel_rect(rect, width, height, ratio);
+    }
+    if width == 0 || height == 0 || rect.iter().any(|coordinate| !coordinate.is_finite()) {
+        return None;
+    }
+    let theta = clamped.to_radians();
+    let cos_t = f64::from(theta.cos());
+    let sin_t = f64::from(theta.sin());
+    let left = f64::from(rect[0].min(rect[2]).clamp(0.0, 1.0));
+    let top = f64::from(rect[1].min(rect[3]).clamp(0.0, 1.0));
+    let right = f64::from(rect[0].max(rect[2]).clamp(0.0, 1.0));
+    let bottom = f64::from(rect[1].max(rect[3]).clamp(0.0, 1.0));
+    let selected_width = (right - left) * f64::from(width);
+    let selected_height = (bottom - top) * f64::from(height);
+    let center_x = f64::midpoint(left, right) * f64::from(width);
+    let center_y = f64::midpoint(top, bottom) * f64::from(height);
+
+    if let Some((ratio_width, ratio_height)) = crop_integer_ratio(ratio) {
+        let maximum_scale = (width / ratio_width).min(height / ratio_height);
+        let desired_scale = (selected_width / f64::from(ratio_width))
+            .min(selected_height / f64::from(ratio_height))
+            .floor();
+        let hi_start = nonnegative_floor_u32(desired_scale).min(maximum_scale);
+        if hi_start == 0 {
+            return None;
+        }
+        return largest_fitting_straightened_rect(hi_start, width, height, cos_t, sin_t, |scale| {
+            let crop_width = ratio_width.checked_mul(scale)?;
+            let crop_height = ratio_height.checked_mul(scale)?;
+            Some(crate::edit::Rect {
+                x: centered_crop_origin(center_x, crop_width, width),
+                y: centered_crop_origin(center_y, crop_height, height),
+                width: crop_width,
+                height: crop_height,
+            })
+        });
+    }
+
+    if matches!(ratio, CropRatio::Original) {
+        let scale = (selected_width / f64::from(width))
+            .min(selected_height / f64::from(height))
+            .clamp(0.0, 1.0);
+        let denom = f64::from(width.max(height));
+        let max_long = nonnegative_floor_u32(scale * denom).min(width.max(height));
+        if max_long == 0 {
+            return None;
+        }
+        return largest_fitting_straightened_rect(max_long, width, height, cos_t, sin_t, |step| {
+            let s = f64::from(step) / denom;
+            let crop_width = nonnegative_floor_u32(s * f64::from(width)).min(width);
+            let crop_height = nonnegative_floor_u32(s * f64::from(height)).min(height);
+            (crop_width != 0 && crop_height != 0).then(|| crate::edit::Rect {
+                x: centered_crop_origin(center_x, crop_width, width),
+                y: centered_crop_origin(center_y, crop_height, height),
+                width: crop_width,
+                height: crop_height,
+            })
+        });
+    }
+
+    let x = nonnegative_ceil_u32(left * f64::from(width)).min(width);
+    let y = nonnegative_ceil_u32(top * f64::from(height)).min(height);
+    let r = nonnegative_floor_u32(right * f64::from(width)).min(width);
+    let b = nonnegative_floor_u32(bottom * f64::from(height)).min(height);
+    let crop_width = r.saturating_sub(x);
+    let crop_height = b.saturating_sub(y);
+    if crop_width == 0 || crop_height == 0 {
+        return None;
+    }
+    let candidate = crate::edit::Rect {
+        x,
+        y,
+        width: crop_width,
+        height: crop_height,
+    };
+    shrink_straightened_rect_inward(candidate, width, height, cos_t, sin_t)
+}
+
+/// Convert a UV crop rect into one bounded pixel rectangle. Fixed ratios are
+/// quantized as whole multiples of their reduced integer components;
+/// `CropRatio::Original` quantizes directly against `width / height` around
+/// the selection center so coprime dimensions do not snap back to full frame.
 #[must_use]
 pub fn crop_pixel_rect(
     rect: [f32; 4],
@@ -838,7 +1068,29 @@ pub fn crop_pixel_rect(
     let right = f64::from(rect[0].max(rect[2]).clamp(0.0, 1.0));
     let bottom = f64::from(rect[1].max(rect[3]).clamp(0.0, 1.0));
 
-    let Some((ratio_width, ratio_height)) = crop_integer_ratio((width, height), ratio) else {
+    if matches!(ratio, CropRatio::Original) {
+        let selected_width = (right - left) * f64::from(width);
+        let selected_height = (bottom - top) * f64::from(height);
+        if selected_width <= 0.0 || selected_height <= 0.0 {
+            return None;
+        }
+        let scale = (selected_width / f64::from(width))
+            .min(selected_height / f64::from(height))
+            .clamp(0.0, 1.0);
+        let crop_width = nonnegative_floor_u32((scale * f64::from(width)).round()).clamp(1, width);
+        let crop_height =
+            nonnegative_floor_u32((scale * f64::from(height)).round()).clamp(1, height);
+        let center_x = f64::midpoint(left, right) * f64::from(width);
+        let center_y = f64::midpoint(top, bottom) * f64::from(height);
+        return Some(crate::edit::Rect {
+            x: centered_crop_origin(center_x, crop_width, width),
+            y: centered_crop_origin(center_y, crop_height, height),
+            width: crop_width,
+            height: crop_height,
+        });
+    }
+
+    let Some((ratio_width, ratio_height)) = crop_integer_ratio(ratio) else {
         let x = nonnegative_floor_u32(left * f64::from(width)).min(width);
         let y = nonnegative_floor_u32(top * f64::from(height)).min(height);
         let right = nonnegative_ceil_u32(right * f64::from(width)).min(width);
@@ -963,7 +1215,7 @@ mod tests {
                 let uv = default_crop_rect(image_size, ratio);
                 let pixel = crop_pixel_rect(uv, image_size.0, image_size.1, ratio)
                     .unwrap_or_else(|| panic!("{} did not fit {image_size:?}", ratio.label()));
-                let (ratio_width, ratio_height) = crop_integer_ratio(image_size, ratio).unwrap();
+                let (ratio_width, ratio_height) = crop_integer_ratio(ratio).unwrap();
                 assert_eq!(
                     u64::from(pixel.width) * u64::from(ratio_height),
                     u64::from(pixel.height) * u64::from(ratio_width),
@@ -1029,6 +1281,85 @@ mod tests {
             crop_ratio_for_source(CropRatio::FOUR_FIVE, 2),
             CropRatio::FOUR_FIVE
         );
+    }
+
+    #[test]
+    fn original_crop_ratio_does_not_snap_back_on_coprime_dimensions() {
+        let pixel =
+            crop_pixel_rect([0.25, 0.25, 0.75, 0.75], 4_001, 3_000, CropRatio::Original).unwrap();
+        assert!((i64::from(pixel.width) - 2_000).abs() <= 1);
+        assert!((i64::from(pixel.height) - 1_500).abs() <= 1);
+        assert!(pixel.x + pixel.width <= 4_001);
+        assert!(pixel.y + pixel.height <= 3_000);
+        assert!(crop_pixel_rect([0.5, 0.5, 0.5, 0.5], 4_001, 3_000, CropRatio::Original).is_none());
+    }
+
+    #[test]
+    fn straightened_crop_pixel_rect_rounds_inward_and_stays_in_bounds() {
+        let (width, height) = (400_u32, 300_u32);
+        let angle = 15.0_f32;
+        let theta = clamp_straighten_degrees(angle).to_radians();
+        let cos_t = f64::from(theta.cos());
+        let sin_t = f64::from(theta.sin());
+        for ratio in [CropRatio::Free, CropRatio::Original, CropRatio::THREE_TWO] {
+            let uv = inscribed_crop_rect((width, height), angle, ratio);
+            let rect = crop_pixel_rect_for_straighten(uv, width, height, ratio, angle).unwrap();
+            assert!(
+                pixel_rect_fits_straightened(rect, width, height, cos_t, sin_t),
+                "straightened {ratio:?} rect {rect:?} escaped rotated source bounds"
+            );
+        }
+        // Zero straighten delegates directly to crop_pixel_rect.
+        assert_eq!(
+            crop_pixel_rect_for_straighten([0.8, 0.8, 1.0, 1.0], 101, 101, CropRatio::Free, 0.02),
+            crop_pixel_rect([0.8, 0.8, 1.0, 1.0], 101, 101, CropRatio::Free)
+        );
+        // Tiny fixed straightened selection does not force scale=1 outside bounds.
+        assert!(
+            crop_pixel_rect_for_straighten(
+                [0.0, 0.0, 0.02, 0.02],
+                100,
+                100,
+                CropRatio::SIXTEEN_NINE,
+                25.0
+            )
+            .is_none()
+        );
+        // Huge u32::MAX inputs converge in logarithmic time.
+        let max_theta = clamp_straighten_degrees(45.0).to_radians();
+        let max_cos = f64::from(max_theta.cos());
+        let max_sin = f64::from(max_theta.sin());
+        for ratio in [CropRatio::Free, CropRatio::Original, CropRatio::SQUARE] {
+            let huge = crop_pixel_rect_for_straighten(
+                [0.0, 0.0, 1.0, 1.0],
+                u32::MAX,
+                u32::MAX,
+                ratio,
+                45.0,
+            )
+            .unwrap();
+            assert!(pixel_rect_fits_straightened(
+                huge,
+                u32::MAX,
+                u32::MAX,
+                max_cos,
+                max_sin
+            ));
+        }
+        // Thin strips stay valid when trimmed along the longer axis.
+        for bottom_uv in [513.0 / 1024.0, 514.0 / 1024.0] {
+            let strip = crop_pixel_rect_for_straighten(
+                [0.0, 0.5, 1.0, bottom_uv],
+                1024,
+                1024,
+                CropRatio::Free,
+                45.0,
+            )
+            .unwrap();
+            assert!(pixel_rect_fits_straightened(
+                strip, 1024, 1024, max_cos, max_sin
+            ));
+        }
     }
 
     #[test]

@@ -105,6 +105,15 @@ viewr performs no background checks.
 EOF
 }
 
+reject_newline() {
+    nl=$(printf '\nx')
+    nl=${nl%x}
+    case "$1" in
+        *"$nl"*) fail "$2" ;;
+    esac
+}
+
+main() {
 action=install
 if [ $# -gt 0 ]; then
     case "$1" in
@@ -337,6 +346,7 @@ elif [ "$REQUESTED_VERSION" = "latest" ]; then
         *) fail "latest release redirect left the official repository: $latest_url" ;;
     esac
     tag=${latest_url#"$RELEASES_URL/tag/"}
+    reject_newline "$tag" "latest release tag is not a stable semantic version"
     printf '%s\n' "$tag" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' ||
         fail "latest release tag is not a stable semantic version: $tag"
 else
@@ -347,6 +357,7 @@ else
     esac
 fi
 
+reject_newline "$tag" "release tag is not a supported semantic version"
 printf '%s\n' "$tag" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)([-+][0-9A-Za-z.-]+)?$' ||
     fail "release tag is not a supported semantic version: $tag"
 version=${tag#v}
@@ -410,6 +421,7 @@ set -- $checksum_line
 [ "$#" -eq 2 ] || fail "release checksum has an invalid format"
 expected_hash=$1
 [ "$2" = "$archive" ] || fail "release checksum names a different archive"
+reject_newline "$expected_hash" "release checksum is not a lowercase SHA-256 digest"
 printf '%s\n' "$expected_hash" | grep -Eq '^[0-9a-f]{64}$' ||
     fail "release checksum is not a lowercase SHA-256 digest"
 
@@ -753,3 +765,6 @@ else
     printf '%s\n' "Run: viewr"
 fi
 printf '%s\n' "Updates are explicit: run viewr update (or rerun this installer). viewr performs no background checks."
+}
+
+main "$@"

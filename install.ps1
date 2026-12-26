@@ -451,8 +451,8 @@ if ($usingLocalRelease) {
     if ($localItem.Attributes -band [IO.FileAttributes]::ReparsePoint) {
         Stop-Install "LocalRelease must be a regular directory"
     }
-    $tag = if ($Version.StartsWith("v")) { $Version } else { "v$Version" }
-    if ($tag -notmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)([-+][0-9A-Za-z.-]+)?$') {
+    $tag = if ($Version.StartsWith("v", [StringComparison]::Ordinal)) { $Version } else { "v$Version" }
+    if ($tag -cnotmatch '\Av(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)([-+][0-9A-Za-z.-]+)?\z') {
         Stop-Install "local release tag is not a supported semantic version"
     }
     $releaseVersion = $tag.Substring(1)
@@ -462,8 +462,8 @@ if ($usingLocalRelease) {
 else {
     $requestedTag = $null
     if ($Version -ne "latest") {
-        $requestedTag = if ($Version.StartsWith("v")) { $Version } else { "v$Version" }
-        if ($requestedTag -notmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)([-+][0-9A-Za-z.-]+)?$') {
+        $requestedTag = if ($Version.StartsWith("v", [StringComparison]::Ordinal)) { $Version } else { "v$Version" }
+        if ($requestedTag -cnotmatch '\Av(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)([-+][0-9A-Za-z.-]+)?\z') {
             Stop-Install "requested release tag is not a supported semantic version"
         }
     }
@@ -481,7 +481,13 @@ else {
     }
 
     $tag = [string]$release.tag_name
-    if ($tag -notmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)([-+][0-9A-Za-z.-]+)?$') {
+    $tagPattern = if ($Version -eq "latest") {
+        '\Av(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z'
+    }
+    else {
+        '\Av(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)([-+][0-9A-Za-z.-]+)?\z'
+    }
+    if ($tag -cnotmatch $tagPattern) {
         Stop-Install "GitHub returned an invalid release tag"
     }
     if ([bool]$release.draft -or [bool]$release.prerelease) {
@@ -665,7 +671,7 @@ try {
             $recordProperties.Count -ne 4 -or
             @($recordProperties | Where-Object { $_ -notin @("mode", "path", "sha256", "size") }).Count -ne 0 -or
             [string]$record.mode -cne $expectedMode -or
-            [string]$record.sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+            [string]$record.sha256 -cnotmatch '\A[0-9a-f]{64}\z' -or
             ($record.size -isnot [int] -and $record.size -isnot [long]) -or
             [int64]$record.size -lt 0 -or
             -not $manifestPaths.Add($relative)) {
@@ -783,20 +789,80 @@ try {
 
         $hadPrevious = Test-Path -LiteralPath $InstallDir
         if ($hadPrevious) {
-            Move-Item -LiteralPath $InstallDir -Destination $backup
-        }
-        try {
-            Move-Item -LiteralPath $stage -Destination $InstallDir
-        }
-        catch {
-            if ($hadPrevious -and (Test-Path -LiteralPath $backup) -and -not (Test-Path -LiteralPath $InstallDir)) {
-                Move-Item -LiteralPath $backup -Destination $InstallDir
+            # NTFS forbids renaming a directory that holds a running executable
+            # (such as during `viewr update`), while allowing individual files
+            # to be moved to a sibling backup directory on the same volume.
+            [void][IO.Directory]::CreateDirectory($backup)
+            $movedBack = [Collections.Generic.List[string]]::new()
+            $installedNew = [Collections.Generic.List[string]]::new()
+            try {
+                foreach ($existing in Get-ChildItem -LiteralPath $InstallDir -Force) {
+                    $dest = Join-Path $backup $existing.Name
+                    Move-Item -LiteralPath $existing.FullName -Destination $dest -Force
+                    $movedBack.Add($existing.Name)
+                }
+                foreach ($entry in Get-ChildItem -LiteralPath $stage -Force) {
+                    $dest = Join-Path $InstallDir $entry.Name
+                    Move-Item -LiteralPath $entry.FullName -Destination $dest -Force
+                    $installedNew.Add($entry.Name)
+                }
             }
-            throw
+            catch {
+                $rollbackFailures = [Collections.Generic.List[string]]::new()
+                foreach ($name in $installedNew) {
+                    $placed = Join-Path $InstallDir $name
+                    if (Test-Path -LiteralPath $placed) {
+                        try {
+                            Remove-Item -LiteralPath $placed -Force -Recurse -ErrorAction Stop
+                        }
+                        catch {
+                            $rollbackFailures.Add("remove $name")
+                        }
+                    }
+                }
+                foreach ($name in $movedBack) {
+                    $saved = Join-Path $backup $name
+                    $restored = Join-Path $InstallDir $name
+                    if ((Test-Path -LiteralPath $saved) -and -not (Test-Path -LiteralPath $restored)) {
+                        try {
+                            Move-Item -LiteralPath $saved -Destination $restored -Force -ErrorAction Stop
+                        }
+                        catch {
+                            $rollbackFailures.Add("restore $name")
+                        }
+                    }
+                }
+                if ($rollbackFailures.Count -gt 0) {
+                    Write-Warning "Rollback could not finish ($($rollbackFailures -join ', ')); inspect $backup and $InstallDir."
+                }
+                throw
+            }
+            try {
+                Remove-DirectoryWithRetry $stage
+            }
+            catch {
+                Write-Warning "The empty staging directory remains at $stage and can be removed after inspection."
+            }
+        }
+        else {
+            Move-Item -LiteralPath $stage -Destination $InstallDir
         }
         if ($hadPrevious -and (Test-Path -LiteralPath $backup)) {
             try {
-                Remove-DirectoryWithRetry $backup
+                foreach ($oldItem in Get-ChildItem -LiteralPath $backup -Force -ErrorAction SilentlyContinue) {
+                    try {
+                        Remove-Item -LiteralPath $oldItem.FullName -Recurse -Force -ErrorAction Stop
+                    }
+                    catch {
+                        # A running viewr.exe stays locked until exit; remove unlocked siblings first.
+                    }
+                }
+                if (@(Get-ChildItem -LiteralPath $backup -Force -ErrorAction SilentlyContinue).Count -eq 0) {
+                    Remove-DirectoryWithRetry $backup
+                }
+                else {
+                    Write-Warning "The previous installer-owned directory remains at $backup and can be removed after closing viewr."
+                }
             }
             catch {
                 Write-Warning "The previous installer-owned directory remains at $backup and can be removed after inspection."

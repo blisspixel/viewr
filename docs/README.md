@@ -4,7 +4,7 @@ Start with the document that matches the task.
 
 ## Using viewr
 
-- [Install and update](INSTALL.md): source builds, immutable v0.8.10
+- [Install and update](INSTALL.md): source builds, immutable v0.8.11
   installer scripts, manual downloads, default-app setup, platform
   integration, and uninstall.
 - [Controls](CONTROLS.md): the full keyboard, mouse, and menu shortcut table.
@@ -20,7 +20,7 @@ Start with the document that matches the task.
 - [Product quality](PRODUCT-QUALITY.md): first-time, power-user, admin,
   failure-recovery, and visual-polish matrix plus the candidate-artifact and
   evidence-validation contract for v0.6. Representative hardware evidence is
-  still open; the v0.8.10 preview discloses this evidence gap.
+  still open; the v0.8.11 preview discloses this evidence gap.
 - [Performance](PERFORMANCE.md): measured budgets and current evidence.
 
 ## Understanding and contributing
@@ -38,10 +38,10 @@ Start with the document that matches the task.
 
 - [Roadmap](ROADMAP.md): the current release dashboard, version update points,
   ordered next steps, completed phases, and explicit non-goals.
-- [v0.8.11 candidate release notes](releases/v0.8.11.md) cover the XMP
-  ratings, installer, updater, ZIP verification, crop/edit/heal/print,
-  handle-relative commit, GPU RGBA16F, loupe, X11 ICC, and Compare-upgrade
-  hardening candidate (public links stay on v0.8.10 until tag-ready).
+- [v0.8.11 release notes](releases/v0.8.11.md) cover the XMP ratings,
+  installer, updater, ZIP verification, crop/edit/heal/print, handle-relative
+  commit, GPU RGBA16F, loupe, X11 ICC, and Compare-upgrade hardening patch
+  prepared for publication.
 - [v0.8.10 release notes](releases/v0.8.10.md) cover the ranged RAW IPC,
   witness, DCF Adobe RGB, opacity, directory watch, reduced preview upgrade,
   Print soft-proofing, and RAW+JPEG pair redirect hardening patch now available

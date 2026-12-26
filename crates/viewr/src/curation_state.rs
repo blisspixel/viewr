@@ -4,6 +4,8 @@
 //! This module owns only deterministic recovery priority, close decisions, and
 //! user-facing status derived from immutable facts.
 
+use std::time::{Duration, Instant};
+
 use crate::curate::{GuardedActionError, TrashRestoreError};
 use crate::locale::Language;
 
@@ -225,6 +227,69 @@ impl CurationRecovery {
 pub(crate) enum CurationTerminalState {
     Succeeded,
     NeedsAttention,
+}
+
+/// One contiguous run of accepted Trash moves. No file or receipt identity.
+pub(crate) struct TrashTiming {
+    first: Instant,
+    accepted: usize,
+    peak_pending: usize,
+    moved: usize,
+    max_wait: Duration,
+}
+
+/// The last move can fail before submission, return an error, or lose its
+/// result. Only the second case is a confirmed negative worker result.
+#[derive(Clone, Copy)]
+pub(crate) enum TrashDrain {
+    Complete,
+    SpawnFailed,
+    MoveFailed,
+    Unknown,
+}
+
+impl TrashTiming {
+    pub(crate) fn start(now: Instant) -> Self {
+        Self {
+            first: now,
+            accepted: 1,
+            peak_pending: 0,
+            moved: 0,
+            max_wait: Duration::ZERO,
+        }
+    }
+
+    pub(crate) fn queued(&mut self, pending: usize) {
+        self.accepted = self.accepted.saturating_add(1);
+        self.peak_pending = self.peak_pending.max(pending);
+    }
+
+    pub(crate) fn waited(&mut self, since: Instant, now: Instant) {
+        self.max_wait = self.max_wait.max(now.saturating_duration_since(since));
+    }
+
+    pub(crate) fn moved(&mut self) {
+        self.moved = self.moved.saturating_add(1);
+    }
+
+    pub(crate) fn report(self, end: TrashDrain, now: Instant) -> String {
+        let failed = usize::from(matches!(end, TrashDrain::MoveFailed));
+        let unknown = usize::from(matches!(end, TrashDrain::Unknown));
+        let spawn_failed = usize::from(matches!(end, TrashDrain::SpawnFailed));
+        let abandoned = self
+            .accepted
+            .saturating_sub(self.moved)
+            .saturating_sub(failed + unknown + spawn_failed);
+        format!(
+            "trash drain: accepted={}, queued={}, peak_pending={}, moved={}, failed={failed}, spawn_failed={spawn_failed}, unknown={unknown}, abandoned={abandoned}, max_wait_ms={}, total_ms={}",
+            self.accepted,
+            self.accepted.saturating_sub(1),
+            self.peak_pending,
+            self.moved,
+            self.max_wait.as_millis(),
+            now.saturating_duration_since(self.first).as_millis()
+        )
+    }
 }
 
 /// A queued submission can fail to start after the preceding move succeeded.
@@ -608,6 +673,60 @@ pub(crate) fn restore_result_message(language: Language, counts: RestoreOutcomeC
 mod tests {
     use super::*;
     use crate::locale::is_cataloged;
+
+    #[test]
+    fn trash_timing_counts_only_reconciled_moves_and_tracks_longest_wait() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut timing = TrashTiming::start(start);
+        timing.queued(1);
+        timing.queued(2);
+        timing.moved();
+        timing.waited(at(5), at(30));
+        timing.queued(2);
+        timing.moved();
+        timing.waited(at(6), at(80));
+        timing.moved();
+        timing.waited(at(70), at(90));
+        timing.moved();
+        assert_eq!(
+            timing.report(TrashDrain::Complete, at(120)),
+            "trash drain: accepted=4, queued=3, peak_pending=2, moved=4, failed=0, spawn_failed=0, unknown=0, abandoned=0, max_wait_ms=74, total_ms=120"
+        );
+    }
+
+    #[test]
+    fn trash_drain_keeps_unknown_outcomes_distinct_from_rejected_work() {
+        let start = Instant::now();
+        for (end, expected) in [
+            (
+                TrashDrain::MoveFailed,
+                "failed=1, spawn_failed=0, unknown=0",
+            ),
+            (
+                TrashDrain::SpawnFailed,
+                "failed=0, spawn_failed=1, unknown=0",
+            ),
+            (TrashDrain::Unknown, "failed=0, spawn_failed=0, unknown=1"),
+        ] {
+            let mut timing = TrashTiming::start(start);
+            timing.queued(1);
+            timing.queued(2);
+            timing.moved();
+            timing.waited(start, start + Duration::from_millis(30));
+            let report = timing.report(end, start + Duration::from_millis(40));
+            assert_eq!(
+                report,
+                format!(
+                    "trash drain: accepted=3, queued=2, peak_pending=2, moved=1, {expected}, abandoned=1, max_wait_ms=30, total_ms=40"
+                )
+            );
+        }
+        assert_eq!(
+            TrashTiming::start(start).report(TrashDrain::SpawnFailed, start),
+            "trash drain: accepted=1, queued=0, peak_pending=0, moved=0, failed=0, spawn_failed=1, unknown=0, abandoned=0, max_wait_ms=0, total_ms=0"
+        );
+    }
 
     #[test]
     fn queued_spawn_failure_overrides_success_and_prevents_a_clean_close() {

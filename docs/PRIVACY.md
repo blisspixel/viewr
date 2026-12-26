@@ -106,7 +106,10 @@ Batch curation records use fixed counts and monotonic elapsed milliseconds only.
 Receipt-capture evidence distinguishes fixed listing, candidate, ambiguity, and
 identity categories without logging original paths, filenames, Trash identifiers,
 native identities, or raw platform errors. The records are not retained after
-stderr is consumed. The serialized batch worker adds only fixed start,
+stderr is consumed. With info logging enabled, each drained Trash queue
+reports aggregate admission and outcome counts, peak pending count, maximum
+queue wait and elapsed time. The summary contains no per-photo identifiers.
+The serialized batch worker adds only fixed start,
 deferred-close, reconciliation, or disconnect categories with operation type and
 submitted count. Exact source handles, paths, receipts, and playlist scope stay in
 process memory and never enter those records.

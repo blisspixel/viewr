@@ -18,8 +18,8 @@ Two rules hold across every phase:
 
 | Item | State |
 | --- | --- |
-| Published install target | Immutable [v0.8.9](https://github.com/blisspixel/viewr/releases/tag/v0.8.9), adding session-only RAW+JPEG pair culling, bounded ranged RAW preview IPC, DCF 2.0 Adobe RGB, off-UI opacity, version-first polling, display-size JPEG neighbor prefetch, Print preview ICC soft-proofing and wide-gamut color foundations, mount-scoped Linux Trash and OpenFile portal, and hardening |
-| Workspace version | `0.8.10`, verified candidate and tag-ready over published `v0.8.9` |
+| Published install target | Immutable [v0.8.10](https://github.com/blisspixel/viewr/releases/tag/v0.8.10), hardening ranged RAW preview IPC, witnesses, DCF 2.0 Adobe RGB parsing, opacity detection, directory watch stamps, reduced-IDCT preview upgrades, Print preview ICC soft-proofing, and RAW+JPEG pair redirects |
+| Workspace version | `0.8.10`, the published preview |
 | Source after that tag | The publication record adds verification results. The binaries match the tag. |
 | Active milestone | **v0.9.0** publisher authentication (Windows Authenticode, macOS Developer ID signing and notarization, verified Linux package) plus remaining representative-hardware and assistive-technology acceptance rows |
 | Next version update | Advance to v0.9.0 only in a reviewed release-preparation change after signing credentials and acceptance gates are ready |
@@ -33,7 +33,7 @@ sensor data is explicitly deferred from 1.0. A DNG or Sony ARW embedded
 baseline JPEG is a labelled preview.
 Phase 8 has local install paths, accessibility automation, native AccessKit,
 performance budgets, hosted multi-OS CI, and the current checksummed and attested
-but publisher-unsigned v0.8.9 archives. The v0.8.8, v0.8.7, v0.8.6, v0.8.5, v0.8.4, v0.8.3, v0.8.2, v0.8.1, v0.8.0, v0.7.11, v0.7.10, v0.7.9, v0.7.8, v0.7.7, v0.7.6, v0.7.5, v0.7.4, v0.7.3, v0.7.2, v0.7.1, v0.7.0, v0.6.5, v0.6.4, v0.6.3, v0.6.2, v0.6.1, v0.6.0, v0.5.0, v0.4.0, v0.3.0,
+but publisher-unsigned v0.8.10 archives. The v0.8.9, v0.8.8, v0.8.7, v0.8.6, v0.8.5, v0.8.4, v0.8.3, v0.8.2, v0.8.1, v0.8.0, v0.7.11, v0.7.10, v0.7.9, v0.7.8, v0.7.7, v0.7.6, v0.7.5, v0.7.4, v0.7.3, v0.7.2, v0.7.1, v0.7.0, v0.6.5, v0.6.4, v0.6.3, v0.6.2, v0.6.1, v0.6.0, v0.5.0, v0.4.0, v0.3.0,
 v0.2.0, and v0.1.x archives remain published history. Human assistive-technology evidence,
 platform signing and notarization, representative-hardware acceptance, and
 display fidelity remain open.
@@ -180,6 +180,7 @@ v0.8.8  Linux ARM64, speed, hardening, fuzz [released, acceptance rows open]
    |
    v
 v0.8.9  RAW pairs/IPC, color, soft-proof, Linux Trash [released, acceptance rows open]
+v0.8.10 RAW IPC, soft-proof, preview/pair hardening [released, acceptance rows open]
    |
    v
 v0.9.0  Publisher-authenticated RC        [next minor]
@@ -209,7 +210,7 @@ v1.0.0  Broadly recommended release
 Developer ID signing and notarization, verified Linux package) while closing the
 uncollected representative-hardware and assistive-technology rows.**
 
-The product scope for v0.6.0 through v0.8.9 is public, but its artifact-bound
+The product scope for v0.6.0 through v0.8.10 is public, but its artifact-bound
 Windows, macOS, and Linux acceptance rows and eight performance reports were not
 collected. That missing evidence is carried forward as open acceptance work. It
 is not a claim attached retroactively to the immutable published releases.
@@ -351,7 +352,7 @@ history.
 
 | State | Version shown by builds | Durable identity | What changes next |
 | --- | --- | --- | --- |
-| Public release | `0.8.9` | Immutable tag and release assets | Never rewritten; a shipped correction uses a new patch tag |
+| Public release | `0.8.10` | Immutable tag and release assets | Never rewritten; a shipped correction uses a new patch tag |
 | Focused patch released | `0.7.3` | Candidate commit `4ecac81ba39a01ea905a2c2d30f21363df009cfe`, [candidate run 37109729410](https://github.com/blisspixel/viewr/actions/runs/37109729410), and tag commit `10002a0f8e13de160b41bf95978ab96df2e404a9` | [Release run 37112869774](https://github.com/blisspixel/viewr/actions/runs/37112869774) passed and published twelve immutable assets. Public archives, checksums, manifests, and provenance verified; v0.8 remains open |
 | Linux entry patch released | `0.7.4` | Candidate commit `884f2d60f241455ca2c7d28d68bee0928b122a8a`, [candidate run 37149506754](https://github.com/blisspixel/viewr/actions/runs/37149506754), and tag commit `e9c12c336da0a8a6cb4284ae94c2739ddcf7cafc` | [Release run 37152808216](https://github.com/blisspixel/viewr/actions/runs/37152808216) passed and published twelve immutable assets. Public archives, checksums, manifests, and provenance verified; installed Windows binaries match. v0.8 remains open |
 | Copy and recovery patch released | `0.7.5` | Candidate commit `933e6aa44d961e961b53292306f54c54518d3530`, [candidate run 39552315440](https://github.com/blisspixel/viewr/actions/runs/39552315440), and tag commit `653b0a7f5606b1cafb02cf37ad93f1939a946688` | [Release run 39557759631](https://github.com/blisspixel/viewr/actions/runs/39557759631) passed and published twelve immutable assets. Public archives, checksums, manifests, and provenance verified; installed Windows binaries match. v0.8 remains open |
@@ -372,7 +373,7 @@ history.
 | RAW previews, optical culling, straighten, paste, and culling speed | `0.8.7` | Candidate commit `4de6d3180b9350f54e2c330fa7fd4dcba2c68872`, [candidate run 50967141310](https://github.com/blisspixel/viewr/actions/runs/50967141310) | All four archives and synthetic fixtures verified. [Release run 50975954730](https://github.com/blisspixel/viewr/actions/runs/50975954730) published 12 verified assets from the annotated tag on commit `da0bf456c942ade74caf343c7f77522034fae0f3`; extracted published Windows `viewr doctor` passed. Print/PDF, hardware, and screen-reader acceptance remain open. |
 | Linux ARM64, witness SHA-256, scaled JPEG thumbs/collage, hardening, and fuzzing | `0.8.8` | Candidate commit `4cddf1a8b1e3288d83e1055ae5d9e2cc9ea5db09`, [candidate run 51739159438](https://github.com/blisspixel/viewr/actions/runs/51739159438) | All five archives (including `aarch64-unknown-linux-gnu`) and synthetic fixtures verified; Linux x86-64 and ARM64 GLIBC floor is 2.39. [Release run 51749346263](https://github.com/blisspixel/viewr/actions/runs/51749346263) published 14 verified assets from the annotated tag on commit `471dc78ebcd213400e2a90ba620a79f4950f6164`; extracted published Linux x86-64 `viewr doctor` passed (`0.07 ms`). Print/PDF, hardware, and screen-reader acceptance remain open. |
 | RAW pair culling, ranged RAW IPC, DCF Adobe RGB, prefetch/polling, Print soft-proofing, Linux Trash/portal, and hardening | `0.8.9` | Candidate commit `5378450246acc72daf90b98ab49b905ccffbaef3`, [candidate run 51843074841](https://github.com/blisspixel/viewr/actions/runs/51843074841) | All five archives (including `aarch64-unknown-linux-gnu`) and 44 synthetic fixtures verified; Linux x86-64 and ARM64 GLIBC floor is 2.39. [Release run 51864202509](https://github.com/blisspixel/viewr/actions/runs/51864202509) published 14 verified assets from the annotated tag on commit `537ade50921c35f0e4276252409ff8c4763aeedc`; extracted published Linux x86-64 `viewr doctor` passed (`0.11 ms`). Print/PDF, hardware, and screen-reader acceptance remain open. |
-| Ranged RAW IPC, witness, DCF Adobe RGB, opacity, directory watch, reduced preview upgrades, Print soft-proofing, and RAW+JPEG pair redirects | `0.8.10` | Candidate commit `f83fa8e7f8e55cf4f97046913c4a7d2b6880c766`, [candidate run 51910657944](https://github.com/blisspixel/viewr/actions/runs/51910657944) | All five archives (including `aarch64-unknown-linux-gnu`) and 44 synthetic fixtures verified; Linux x86-64 and ARM64 GLIBC floor is 2.39; extracted Linux x86-64 `viewr doctor` passed (`0.10 ms`). Tag-ready; public install links advance to `v0.8.10`. Print/PDF, hardware, and screen-reader acceptance remain open. |
+| Ranged RAW IPC, witness, DCF Adobe RGB, opacity, directory watch, reduced preview upgrades, Print soft-proofing, and RAW+JPEG pair redirects | `0.8.10` | Candidate commit `f83fa8e7f8e55cf4f97046913c4a7d2b6880c766`, [candidate run 51910657944](https://github.com/blisspixel/viewr/actions/runs/51910657944) | All five archives (including `aarch64-unknown-linux-gnu`) and 44 synthetic fixtures verified; Linux x86-64 and ARM64 GLIBC floor is 2.39. [Release run 51919888693](https://github.com/blisspixel/viewr/actions/runs/51919888693) published 14 verified assets from the annotated tag on commit `c4f4a95d203d329e428a32814d9634753acdc7ea`; extracted published Linux x86-64 `viewr doctor` passed (`0.08 ms`). Print/PDF, hardware, and screen-reader acceptance remain open. |
 
 The semantic version is not changed on every development commit. Before a
 milestone evidence cycle starts, it is advanced once to the intended tag so the
@@ -451,7 +452,7 @@ hard links stay read-only.
 Why later: accessible implementation remains a baseline throughout development,
 but artifact-bound human evidence and publisher authentication should be gathered
 against a stable product candidate. The current unsigned attested preview is
-v0.8.9; v0.1.0 remains the first immutable preview. Reliability, fidelity,
+v0.8.10; v0.1.0 remains the first immutable preview. Reliability, fidelity,
 coherence, and formats are complete. Integrated product quality is released as
 code but still owes its representative-hardware evidence.
 
@@ -783,7 +784,7 @@ broad feature category. They prove and refine the accumulated viewer.
   identifiers and `scripts/product_quality_evidence.py` reject incomplete,
   placeholder, mixed-provenance, or failing gate records. The hardware rows and
   eight performance reports remain unrecorded and must use one fresh exact-head
-  candidate set from the current release line. v0.6.0 through v0.8.9 were
+  candidate set from the current release line. v0.6.0 through v0.8.10 were
   tagged and published before this box could be checked, so the
   shipped archives carry no representative-hardware evidence and the release
   notes say so.

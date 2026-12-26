@@ -167,16 +167,20 @@ workflow results, and release assets remain the source of truth:
   `aarch64-unknown-linux-gnu`). The
   [release](https://github.com/blisspixel/viewr/releases/tag/v0.8.9) retains
   the same platform signing, print, and acceptance limits.
+- [x] Publish and verify annotated tag `v0.8.10` and all 14 assets (including
+  `aarch64-unknown-linux-gnu`). The
+  [release](https://github.com/blisspixel/viewr/releases/tag/v0.8.10) retains
+  the same platform signing, print, and acceptance limits.
 
 ## Version state policy
 
 Four version states must not be conflated:
 
 1. **Public version:** the newest immutable published tag and its assets. It is
-   currently v0.8.9.
+   currently v0.8.10.
 2. **Workspace version:** the semantic version compiled into `viewr`, used in
    archive names, and recorded in `Cargo.toml` and `Cargo.lock`. It is currently
-   `0.8.10`, verified candidate and tag-ready over published `v0.8.9`.
+   `0.8.10`, the published ranged RAW IPC, witness, DCF Adobe RGB, opacity, directory watch, reduced preview upgrade, Print soft-proofing, and RAW+JPEG pair redirect hardening update.
    The previous workspace version was `0.8.9`, the published RAW+JPEG pair culling, ranged RAW preview IPC, DCF Adobe RGB, prefetch/polling, Print soft-proofing, Linux Trash/portal, and hardening update.
 3. **Candidate identity:** the full commit SHA plus one non-publishing
    `Release artifacts` workflow run. A candidate is not a public release, even
@@ -1871,11 +1875,40 @@ in-memory `64x48` PNG decode self-test (`0.10 ms`). Physical printer output,
 macOS and Linux desktop print/PDF receipts, sandbox print confinement checks,
 representative-hardware rows, screen readers, and original M1 remain open.
 
+### v0.8.10 publication
+
+[Main CI](https://github.com/blisspixel/viewr/actions/runs/51918258887),
+[fuzz](https://github.com/blisspixel/viewr/actions/runs/51918274867) and
+[CodeQL](https://github.com/blisspixel/viewr/actions/runs/51918258477)
+passed on `c4f4a95d203d329e428a32814d9634753acdc7ea`. The annotated Git tag
+`v0.8.10` points to that commit. [Tag release run 51919888693](https://github.com/blisspixel/viewr/actions/runs/51919888693)
+rebuilt, published, and verified the [immutable release](https://github.com/blisspixel/viewr/releases/tag/v0.8.10).
+Local verification via `python -B scripts/release_artifact.py verify-published --tag v0.8.10`
+checked all 14 public assets (including `aarch64-unknown-linux-gnu`), SHA-256
+sidecars, archive manifests, and attestations against the tag and release
+workflow, excluding self-hosted runners.
+
+| Published archive | SHA-256 |
+| --- | --- |
+| aarch64-apple-darwin | `1e8f33c62cc9d3452304ac59c6747fc557b27e9de62ae3ab30fab308735025ed` |
+| aarch64-unknown-linux-gnu | `1221cab05b429a32d58bd5a1440b2c7712aa731850b8e12a2a55458f89502f59` |
+| x86_64-apple-darwin | `b39bec79298fee78cc9a3e9227a9908a0dd15fb6a590044d8ccc24c815312a25` |
+| x86_64-pc-windows-msvc | `fb118de30b7897228a8de1744244cc73c5cd3e0d33bb66209537cc18232979cd` |
+| x86_64-unknown-linux-gnu | `328d3184e5c8a773e34282e1363c4d4dcd5b4df12633ff90a0a3c1db61d6fbf5` |
+
+The published Linux x86-64 binary reported `viewr 0.8.10` and passed
+`viewr doctor`, including `worker IPC: bounded in-memory probe passed` and the
+`64x48` PNG decode self-test (`0.08 ms`). Physical printer output, macOS and
+Linux desktop print/PDF receipts, sandbox print confinement,
+representative-hardware rows, screen readers, and original M1 remain open. Git
+tag annotations and artifact attestations do not provide Authenticode or Apple
+notarization.
+
 ## Current limits
 
-- v0.8.9 is public, immutable, checksummed, and attested, and v0.8.8, v0.8.7, v0.8.6, v0.8.5, v0.8.4, v0.8.3, v0.8.2, v0.8.1, v0.8.0, v0.7.11, v0.7.10, v0.7.9, v0.7.8, v0.7.7, v0.7.6, v0.7.5, v0.7.4, v0.7.3, v0.7.2, v0.7.1, v0.7.0, v0.6.5, v0.6.4, v0.6.3, v0.6.2, v0.6.1, v0.6.0, v0.5.0, v0.4.0, v0.3.0, v0.2.0, v0.1.5, v0.1.4,
+- v0.8.10 is public, immutable, checksummed, and attested, and v0.8.9, v0.8.8, v0.8.7, v0.8.6, v0.8.5, v0.8.4, v0.8.3, v0.8.2, v0.8.1, v0.8.0, v0.7.11, v0.7.10, v0.7.9, v0.7.8, v0.7.7, v0.7.6, v0.7.5, v0.7.4, v0.7.3, v0.7.2, v0.7.1, v0.7.0, v0.6.5, v0.6.4, v0.6.3, v0.6.2, v0.6.1, v0.6.0, v0.5.0, v0.4.0, v0.3.0, v0.2.0, v0.1.5, v0.1.4,
   v0.1.3, v0.1.2, v0.1.1, and v0.1.0 remain published, the first preview with a
-  known-issues note. v0.8.9, v0.8.8, v0.8.7, v0.8.6, v0.8.5, v0.8.4, v0.8.3, v0.8.2, v0.8.1, v0.8.0, v0.7.11, v0.7.10, v0.7.9, v0.7.8, v0.7.7, v0.7.6, v0.7.5, v0.7.4, v0.7.3, v0.7.2, v0.7.1, v0.7.0, and v0.6.5 through v0.6.0 carry no representative-hardware
+  known-issues note. v0.8.10, v0.8.9, v0.8.8, v0.8.7, v0.8.6, v0.8.5, v0.8.4, v0.8.3, v0.8.2, v0.8.1, v0.8.0, v0.7.11, v0.7.10, v0.7.9, v0.7.8, v0.7.7, v0.7.6, v0.7.5, v0.7.4, v0.7.3, v0.7.2, v0.7.1, v0.7.0, and v0.6.5 through v0.6.0 carry no representative-hardware
   acceptance evidence, which their release notes state. Their executable archives
   are not Authenticode-signed or Apple-notarized, so each release remains an
   explicitly unsigned pre-1.0 preview.

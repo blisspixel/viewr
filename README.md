@@ -148,7 +148,7 @@ sockets and network activity on Linux, macOS, and Windows are in
 
 ## Project status
 
-v0.8.10 is the tag-ready preview. It hardens ranged embedded RAW preview IPC,
+v0.8.10 is the current preview. It hardens ranged embedded RAW preview IPC,
 content witnesses, directory change stamps, DCF 2.0 Adobe RGB parsing, opacity
 detection, and error propagation (#450), and fixes reduced-IDCT preview
 upgrades, Print preview ICC soft-proofing fallback/rollback, and RAW+JPEG pair

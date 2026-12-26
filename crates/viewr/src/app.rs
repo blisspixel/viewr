@@ -16410,14 +16410,15 @@ mod windows_print {
         let mut dm: DEVMODEW = unsafe { std::mem::zeroed() };
         dm.dmSize = u16::try_from(std::mem::size_of::<DEVMODEW>()).unwrap_or(0);
         dm.dmSpecVersion = 0x0401;
-        if devnames_bytes.len() >= std::mem::size_of::<DEVNAMES>() {
+        let dn_size = std::mem::size_of::<DEVNAMES>();
+        if devnames_bytes.len() >= dn_size {
             let mut dn_buf = [0_u8; std::mem::size_of::<DEVNAMES>()];
-            dn_buf.copy_from_slice(&devnames_bytes[..dn_buf.len()]);
+            dn_buf.copy_from_slice(&devnames_bytes[..dn_size]);
             // SAFETY: `DEVNAMES` is plain old data of `u16` fields copied into an aligned value.
             let dn: DEVNAMES = unsafe { std::mem::transmute_copy(&dn_buf) };
             let wchar_len = devnames_bytes.len() / 2;
             let device_off = usize::from(dn.wDeviceOffset);
-            if device_off >= std::mem::size_of::<DEVNAMES>() / 2 && device_off < wchar_len {
+            if device_off >= dn_size / 2 && device_off < wchar_len {
                 let start = device_off * 2;
                 let mut dst = 0_usize;
                 for chunk in devnames_bytes[start..].chunks_exact(2) {

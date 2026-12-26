@@ -180,8 +180,8 @@ Four version states must not be conflated:
    currently v0.8.10.
 2. **Workspace version:** the semantic version compiled into `viewr`, used in
    archive names, and recorded in `Cargo.toml` and `Cargo.lock`. It is currently
-   `0.8.10`, the published ranged RAW IPC, witness, DCF Adobe RGB, opacity, directory watch, reduced preview upgrade, Print soft-proofing, and RAW+JPEG pair redirect hardening update.
-   The previous workspace version was `0.8.9`, the published RAW+JPEG pair culling, ranged RAW preview IPC, DCF Adobe RGB, prefetch/polling, Print soft-proofing, Linux Trash/portal, and hardening update.
+   `0.8.11`, the XMP ratings, installers, updater, ZIP verification, crop/edit/heal/print, handle-relative commits, GPU RGBA16F, loupe, X11 ICC, and Compare-upgrade hardening candidate.
+   The previous workspace version was `0.8.10`, the published ranged RAW IPC, witness, DCF Adobe RGB, opacity, directory watch, reduced preview upgrade, Print soft-proofing, and RAW+JPEG pair redirect hardening update.
 3. **Candidate identity:** the full commit SHA plus one non-publishing
    `Release artifacts` workflow run. A candidate is not a public release, even
    when its workspace version matches the public version. Never identify it by
@@ -418,6 +418,18 @@ soft-proofing fallback/rollback, and RAW+JPEG pair culling redirects (#451).
 receipts. Public links advance to the immutable v0.8.10 targets in the tag-ready
 change.
 
+The v0.8.11 update hardens XMP rating parsing, installers, updater checks, and
+canonical ZIP archive verification (#455), fixes crop/straighten geometry, DCF
+2.0 Adobe RGB Retain EXIF export, Spot Heal alpha matching, custom paper
+margins, clipboard Save As/Print handling, Windows DEVMODE preservation,
+handle-relative atomic Unix commits, and golden-triangle math (#456), and
+hardens GPU viewport math, `Rgba16Float` linear premultiplication precision,
+straighten `discard;`, loupe unwind, secondary X11 screen ICC lookup, wheel
+clamping, off-pane Compare zoom, and reduced-IDCT Compare upgrades (#457).
+[Release notes](releases/v0.8.11.md) describe the changes and open verification
+receipts. Public links advance to the immutable v0.8.11 targets in the tag-ready
+change.
+
 ## Pre-1.0 release procedure
 
 This is the procedure used for `v0.1.0` and repeated for each later tag. The
@@ -435,7 +447,7 @@ production environment.
    validator when the required platform records are available:
 
    ```text
-   python -B scripts/product_quality_evidence.py gate docs/release-evidence/product-quality/v0.8.10
+   python -B scripts/product_quality_evidence.py gate docs/release-evidence/product-quality/v0.8.11
    ```
 
 2. On a feature branch, make the single version transition described in

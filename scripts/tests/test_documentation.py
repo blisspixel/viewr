@@ -309,6 +309,13 @@ class DocumentationTests(unittest.TestCase):
                 "notarized",
                 "Representative-hardware",
             ),
+            "docs/releases/v0.8.11.md": (
+                "XMP rating parsing",
+                "GitHub build-provenance",
+                "not Authenticode-signed",
+                "notarized",
+                "Representative-hardware",
+            ),
             "docs/releases/v0.8.10.md": (
                 "Ranged embedded RAW preview IPC",
                 "GitHub build-provenance",
@@ -485,15 +492,16 @@ class DocumentationTests(unittest.TestCase):
         self.assertNotIn("`0.8.7`, verified candidate and tag-ready", publishing)
         self.assertNotIn("`0.8.8`, verified candidate and tag-ready", publishing)
         self.assertNotIn("`0.8.9`, verified candidate and tag-ready", publishing)
-        self.assertIn(
-            "`0.8.9`, the published RAW+JPEG pair culling, ranged RAW preview IPC, DCF Adobe RGB, prefetch/polling, Print soft-proofing, Linux Trash/portal, and hardening update",
-            publishing,
-        )
         self.assertNotIn("`0.8.10`, verified candidate and tag-ready", publishing)
         self.assertIn(
             "`0.8.10`, the published ranged RAW IPC, witness, DCF Adobe RGB, opacity, directory watch, reduced preview upgrade, Print soft-proofing, and RAW+JPEG pair redirect hardening update",
             publishing,
         )
+        self.assertIn(
+            "`0.8.11`, the XMP ratings, installers, updater, ZIP verification, crop/edit/heal/print, handle-relative commits, GPU RGBA16F, loupe, X11 ICC, and Compare-upgrade hardening candidate",
+            publishing,
+        )
+        self.assertNotIn("`0.8.11`, verified candidate and tag-ready", publishing)
         self.assertIn("Tag release run 51919888693", publishing)
         self.assertIn(
             "1e8f33c62cc9d3452304ac59c6747fc557b27e9de62ae3ab30fab308735025ed",

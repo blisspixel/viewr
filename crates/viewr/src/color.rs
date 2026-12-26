@@ -963,15 +963,24 @@ mod tests {
         assert_eq!(loaded.display_label(), "printer.icc (RGB)");
 
         // Control/bidi characters and long filenames are sanitized.
-        let unsafe_name = format!("bad\u{202E}\n{}.icc", "a".repeat(200));
+        let unsafe_name = format!("bad\u{202E}{}.icc", "a".repeat(110));
         let unsafe_path = dir.path().join(&unsafe_name);
         std::fs::write(&unsafe_path, &srgb_bytes).unwrap();
         let loaded_unsafe = super::SoftProofProfile::load_from_path(&unsafe_path).unwrap();
         let label = loaded_unsafe.display_label();
         assert!(!label.contains('\u{202E}'));
-        assert!(!label.contains('\n'));
-        assert!(label.starts_with("bad??"));
-        assert!(label.chars().count() < 160);
+        assert!(label.starts_with("bad?a"));
+        assert!(label.chars().count() < 120);
+
+        #[cfg(unix)]
+        {
+            let newline_path = dir.path().join("bad\ncontrol.icc");
+            std::fs::write(&newline_path, &srgb_bytes).unwrap();
+            let loaded_newline = super::SoftProofProfile::load_from_path(&newline_path).unwrap();
+            let newline_label = loaded_newline.display_label();
+            assert!(!newline_label.contains('\n'));
+            assert_eq!(newline_label, "bad?control.icc (RGB)");
+        }
     }
 
     #[test]

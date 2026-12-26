@@ -161,7 +161,7 @@ cd viewr
 cargo build --release --workspace --locked
 ```
 
-The v0.8.9 tag is prepared for publication. See the [changelog](../CHANGELOG.md)
+The v0.8.9 tag is the published preview. See the [changelog](../CHANGELOG.md)
 for any subsequent changes on main.
 
 The binaries are written to `target/release`. Keep the main executable and worker

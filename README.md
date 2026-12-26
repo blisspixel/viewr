@@ -148,8 +148,7 @@ sockets and network activity on Linux, macOS, and Windows are in
 
 ## Project status
 
-v0.8.9 is the tag-ready preview. Its installer links become available when
-publication finishes. It adds session-only RAW+JPEG pair culling (#438),
+v0.8.9 is the current preview. It adds session-only RAW+JPEG pair culling (#438),
 bounded ranged embedded RAW preview IPC across all eight listed camera RAW
 formats, DCF 2.0 Adobe RGB color normalization, off-UI opacity and version-first
 folder polling, display-size JPEG neighbor prefetch with seamless full-res

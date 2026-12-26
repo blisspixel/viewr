@@ -176,7 +176,7 @@ Four version states must not be conflated:
    currently v0.8.9.
 2. **Workspace version:** the semantic version compiled into `viewr`, used in
    archive names, and recorded in `Cargo.toml` and `Cargo.lock`. It is currently
-   `0.8.10`, the ranged RAW IPC, witness, DCF Adobe RGB, opacity, directory watch, reduced preview upgrade, Print soft-proofing, and RAW+JPEG pair redirect hardening candidate.
+   `0.8.10`, verified candidate and tag-ready over published `v0.8.9`.
    The previous workspace version was `0.8.9`, the published RAW+JPEG pair culling, ranged RAW preview IPC, DCF Adobe RGB, prefetch/polling, Print soft-proofing, Linux Trash/portal, and hardening update.
 3. **Candidate identity:** the full commit SHA plus one non-publishing
    `Release artifacts` workflow run. A candidate is not a public release, even
@@ -1839,6 +1839,37 @@ Linux desktop print/PDF receipts, sandbox print confinement,
 representative-hardware rows, screen readers, and original M1 remain open. Git
 tag annotations and artifact attestations do not provide Authenticode or Apple
 notarization.
+
+### v0.8.10 candidate
+
+[Main CI](https://github.com/blisspixel/viewr/actions/runs/51910651220),
+[fuzz](https://github.com/blisspixel/viewr/actions/runs/51910651270) and
+[CodeQL](https://github.com/blisspixel/viewr/actions/runs/51910651038)
+passed on `f83fa8e7f8e55cf4f97046913c4a7d2b6880c766` (manual fuzz dispatch
+[51910660849](https://github.com/blisspixel/viewr/actions/runs/51910660849)
+also passed). The non-publishing
+[candidate run 51910657944](https://github.com/blisspixel/viewr/actions/runs/51910657944)
+built five archives (including `aarch64-unknown-linux-gnu`) and a synthetic
+fixture set. Local verification checked all five sidecars, internal manifests,
+controls guides, release notes, the release set, and the complete 44-file
+fixture set (`fixture-sha256.txt`). Both Linux x86-64 and ARM64 binaries have
+a measured GLIBC floor of `2.39`. These digests identify the candidate archives
+and the fixture checksum manifest. The tag build includes final public docs.
+
+| Candidate | SHA-256 |
+| --- | --- |
+| aarch64-apple-darwin | `41806b2a1ab67a0496b57e8d9f82841de0e46e172c4380077f1e0fc4979ab252` |
+| aarch64-unknown-linux-gnu | `76e0a607cdecf4792070fd89e71dd269ebfa6247084b28e5193f99fbd7bd2d16` |
+| x86_64-apple-darwin | `117be58e1570427fbdf714fce6f8044e78e68bc517209d54ced3959634642cd7` |
+| x86_64-pc-windows-msvc | `5f69a33057b5e5279835b0949619433e0713def45a3ee4ecd819dca1209229c2` |
+| x86_64-unknown-linux-gnu | `20e61839f4ba9a68c6c9cb080b0265c17fef04443dd968f0b4df38961f447ba7` |
+| fixtures | `da30ff646d030092c4f1e31ce28933ee1a25925e330b51ffd4fb1d9ddb83e2a6` |
+
+The extracted Linux x86-64 candidate viewer reported `viewr 0.8.10` and passed
+`viewr doctor`, including `worker IPC: bounded in-memory probe passed` and the
+in-memory `64x48` PNG decode self-test (`0.10 ms`). Physical printer output,
+macOS and Linux desktop print/PDF receipts, sandbox print confinement checks,
+representative-hardware rows, screen readers, and original M1 remain open.
 
 ## Current limits
 

@@ -309,6 +309,13 @@ class DocumentationTests(unittest.TestCase):
                 "notarized",
                 "Representative-hardware",
             ),
+            "docs/releases/v0.8.10.md": (
+                "Ranged embedded RAW preview IPC",
+                "GitHub build-provenance",
+                "not Authenticode-signed",
+                "notarized",
+                "Representative-hardware",
+            ),
             "docs/releases/v0.8.9.md": (
                 "RAW+JPEG pair culling",
                 "GitHub build-provenance",
@@ -475,15 +482,16 @@ class DocumentationTests(unittest.TestCase):
         )
         self.assertNotIn("`0.8.7`, verified candidate and tag-ready", publishing)
         self.assertNotIn("`0.8.8`, verified candidate and tag-ready", publishing)
-        self.assertIn(
-            "`0.8.8`, the published Linux ARM64, witness SHA-256, scaled JPEG thumbnail/collage, parsing-hardening, and fuzzing update",
-            publishing,
-        )
         self.assertNotIn("`0.8.9`, verified candidate and tag-ready", publishing)
         self.assertIn(
             "`0.8.9`, the published RAW+JPEG pair culling, ranged RAW preview IPC, DCF Adobe RGB, prefetch/polling, Print soft-proofing, Linux Trash/portal, and hardening update",
             publishing,
         )
+        self.assertIn(
+            "`0.8.10`, the ranged RAW IPC, witness, DCF Adobe RGB, opacity, directory watch, reduced preview upgrade, Print soft-proofing, and RAW+JPEG pair redirect hardening candidate",
+            publishing,
+        )
+        self.assertNotIn("`0.8.10`, verified candidate and tag-ready", publishing)
         self.assertIn("Tag release run 51864202509", publishing)
         self.assertIn(
             "1414edb881196cf9934f6857196d6f3e836f446489e2040d38629e2b822cd867",

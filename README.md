@@ -148,17 +148,45 @@ sockets and network activity on Linux, macOS, and Windows are in
 
 ## Project status
 
-v0.8.11 is the tag-ready preview. It hardens XMP rating parsing, installers,
+v0.8.11 is the current preview. It hardens XMP rating parsing, installers,
 updater, and release ZIP verification (#455), crop/edit/heal/print, Windows
 DEVMODE/DEVNAMES, and Unix handle-relative commits (#456), and GPU viewport
 math, pure-Rust RGBA16F premultiplied transparency, loupe unwind, X11 ICC
 screen probing, and Compare reduced-IDCT upgrades (#457).
-Publisher authentication is the next milestone. Open acceptance gaps
-(representative hardware, screen readers, original-M1 receipt, and native catalog
-review) live in [Roadmap](docs/ROADMAP.md),
+Open acceptance gaps (representative hardware, screen readers, original-M1
+receipt, and native catalog review) live in [Roadmap](docs/ROADMAP.md),
 [Product quality](docs/PRODUCT-QUALITY.md), and
 [Publishing](docs/PUBLISHING.md). See [Contributing](CONTRIBUTING.md) and
 [CHANGELOG.md](CHANGELOG.md) for source builds and history.
+
+### What is next and why
+
+- **Next milestone (`v0.9.0`, publisher-authenticated RC):** Windows
+  Authenticode signing, macOS Developer ID signing and notarization, and a
+  verified Linux package, paired with closing the open acceptance rows
+  (representative Windows, macOS, and Linux hardware, Narrator/VoiceOver/Orca
+  screen readers in [#364](https://github.com/blisspixel/viewr/issues/364),
+  physical print and PDF receipts in
+  [#397](https://github.com/blisspixel/viewr/issues/397), the original-M1
+  runtime floor in [#202](https://github.com/blisspixel/viewr/issues/202), and
+  native catalog review). **Why:** core viewing, culling, editing, printing,
+  and hardening scope is already built and fuzzed in CI; proving native
+  platform trust and real hardware and assistive-technology behavior comes next
+  so `v1.0.0` can be recommended without OS trust warnings or unverified
+  hardware assumptions.
+- **Isolated parallel and post-1.0 tracks:** kept separate from the `v0.9.0`
+  freeze unless explicitly scoped: true 10-bit and Display P3 wide-gamut
+  presentation ([#406](https://github.com/blisspixel/viewr/issues/406)),
+  whole-culling-loop qualification
+  ([#447](https://github.com/blisspixel/viewr/issues/447)), algorithm-agile
+  long-horizon update trust
+  ([#446](https://github.com/blisspixel/viewr/issues/446)), display-size JPEG
+  decode ([#416](https://github.com/blisspixel/viewr/issues/416)),
+  system-decoder HEIC evaluation
+  ([#419](https://github.com/blisspixel/viewr/issues/419)), upstream GPU/UI
+  crate alignment ([#235](https://github.com/blisspixel/viewr/issues/235)), and
+  post-1.0 camera RAW sensor decoding pending a decoder license decision
+  ([#185](https://github.com/blisspixel/viewr/issues/185)).
 
 ## License
 

@@ -3841,8 +3841,10 @@ impl App {
         }
         if reduced_from.is_some() {
             self.session.set_presented_preview(path.to_owned());
-        } else {
+        } else if self.session.selected_path.as_deref() == Some(path) {
             self.session.set_presented(path.to_owned());
+        } else {
+            self.session.set_presented_background(path.to_owned());
         }
         self.presented_rating = next_presented_rating(self.presented_rating, rating_transition);
         let recovery_transition = rating_recovery_after_presentation(
@@ -7007,9 +7009,10 @@ impl App {
             return;
         };
         let pointer = (self.cursor_pos.0 as f32, self.cursor_pos.1 as f32);
-        let hovered = crate::compare::hit_test_pane(panes, pointer)
-            .or_else(|| self.compare.pair.as_ref().map(|pair| pair.focused))
-            .unwrap_or(crate::compare::CompareSide::Left);
+        let Some(hovered) = crate::compare::hit_test_pane(panes, pointer) else {
+            self.compare_step_zoom(factor);
+            return;
+        };
         let source_size = self.renderer.as_ref().and_then(|renderer| {
             renderer
                 .mosaic_image_size(hovered.slot())
@@ -8066,7 +8069,18 @@ impl App {
             pair.indices()
                 .into_iter()
                 .filter_map(|index| playlist.files.get(index).cloned())
-                .filter(|path| self.session.presented_path.as_deref() != Some(path.as_path()))
+                .filter(|path| {
+                    let preview_in_flight = self
+                        .preview_job
+                        .as_ref()
+                        .is_some_and(|job| job.context().path == *path);
+                    !preview_in_flight
+                        && (self.session.presented_path.as_deref() != Some(path.as_path())
+                            || (self.presented_reduced_from.is_some()
+                                && !(self.session.is_loading()
+                                    && self.session.selected_path.as_deref()
+                                        == Some(path.as_path()))))
+                })
                 .collect()
         } else if let Some(page) = self.mosaic.page.as_ref() {
             page.indices
@@ -8197,6 +8211,43 @@ impl App {
         (terminal, diagnostic)
     }
 
+    fn cache_prefetch_neighbor(
+        &mut self,
+        path: &Path,
+        image: LoadedImage,
+    ) -> (bool, bool, Option<String>) {
+        let upgrade_compare_presented = self.compare.is_active()
+            && image.reduced_from.is_none()
+            && self.session.presented_path.as_deref() == Some(path)
+            && self.presented_reduced_from.is_some()
+            && self
+                .renderer
+                .as_ref()
+                .is_none_or(|renderer| renderer.required_preview(&image.image).is_none());
+        if upgrade_compare_presented {
+            self.display_loaded_image(path, image);
+            return if self.presented_reduced_from.is_some() {
+                self.compare.unavailable_paths.insert(path.to_path_buf());
+                (false, true, None)
+            } else {
+                (true, false, None)
+            };
+        }
+        let image_bytes = image.image.rgba.len();
+        let overview_active = self.mosaic.is_active() || self.compare.is_active();
+        let retained = if overview_active {
+            self.insert_mosaic_image_if_fits(path.to_path_buf(), image)
+        } else {
+            self.insert_ranked_neighbor(path.to_path_buf(), image)
+        };
+        let (is_terminal, message) = if retained {
+            (false, None)
+        } else {
+            self.record_non_retained_prefetch(path, image_bytes, overview_active)
+        };
+        (false, is_terminal, message)
+    }
+
     fn poll_prefetch(&mut self) {
         let poll = self.prefetch_schedule.poll();
         let completed = poll.made_progress();
@@ -8242,18 +8293,11 @@ impl App {
                         false
                     }
                     PrefetchDestination::CacheNeighbor => {
-                        let image_bytes = image.image.rgba.len();
-                        let overview_active = self.mosaic.is_active() || self.compare.is_active();
-                        let retained = if overview_active {
-                            self.insert_mosaic_image_if_fits(path.clone(), image)
-                        } else {
-                            self.insert_ranked_neighbor(path.clone(), image)
-                        };
-                        let (is_terminal, message) = if retained {
-                            (false, None)
-                        } else {
-                            self.record_non_retained_prefetch(&path, image_bytes, overview_active)
-                        };
+                        let (upgraded, is_terminal, message) =
+                            self.cache_prefetch_neighbor(&path, image);
+                        if upgraded {
+                            presented = true;
+                        }
                         diagnostic = message;
                         is_terminal
                     }
@@ -10731,8 +10775,23 @@ impl App {
         };
 
         self.session.receiver = None;
+        let upgrade_compare_presented = self.compare.is_active()
+            && self.session.presented_path.as_deref() == Some(path.as_path())
+            && self.presented_reduced_from.is_some();
         if self.session.selected_path.as_ref() != Some(&path) {
             self.dng_recovery_generation = None;
+            if upgrade_compare_presented
+                && let Ok(image) = result
+                && image.reduced_from.is_none()
+                && self
+                    .renderer
+                    .as_ref()
+                    .is_none_or(|renderer| renderer.required_preview(&image.image).is_none())
+            {
+                self.display_loaded_image(&path, image);
+                self.kick_prefetch();
+                self.request_redraw();
+            }
             return;
         }
         match result {
@@ -13819,6 +13878,11 @@ impl ApplicationHandler<UserEvent> for App {
                             event.state,
                             self.space_held,
                         )
+                        || loupe_release_must_unwind(
+                            &event.logical_key,
+                            event.state,
+                            self.loupe.is_active(),
+                        )
                         || (event.state == winit::event::ElementState::Pressed
                             && !text_input_owns_event
                             && escape_press_reaches_app(event.repeat, egui_popup_open)
@@ -14002,7 +14066,13 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let steps = match delta {
-                    winit::event::MouseScrollDelta::LineDelta(_, y) => y,
+                    winit::event::MouseScrollDelta::LineDelta(_, y) => {
+                        if y.is_finite() {
+                            y.clamp(-16.0, 16.0)
+                        } else {
+                            0.0
+                        }
+                    }
                     winit::event::MouseScrollDelta::PixelDelta(p) => {
                         // Trackpad: ~50 px ≈ one detent.
                         ((p.y as f32) / 50.0).clamp(-4.0, 4.0)

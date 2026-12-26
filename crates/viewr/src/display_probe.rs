@@ -379,12 +379,12 @@ fn x11_root_icc_profile(window: Option<&winit::window::Window>) -> Option<Vec<u8
     let get_prop: GetWindowProperty = unsafe { std::mem::transmute(get_prop) };
     let x_free: XFree = unsafe { std::mem::transmute(x_free) };
 
-    let names = [
-        CString::new("_ICC_PROFILE").ok(),
-        CString::new(format!("_ICC_PROFILE_{screen}")).ok(),
-    ];
+    let names: Vec<CString> = x11_icc_property_names(screen)
+        .into_iter()
+        .filter_map(|atom| CString::new(atom).ok())
+        .collect();
     let mut profile = None;
-    for name in names.into_iter().flatten() {
+    for name in names {
         // Safety: display is the live Xlib connection winit owns. only_if_exists
         // is true so a missing atom is None rather than created.
         let atom = unsafe { intern(display, name.as_ptr(), 1) };
@@ -569,9 +569,31 @@ fn linux_portal_accessibility() -> Option<SystemAccessibilityReading> {
     })
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn x11_icc_property_names(screen: i32) -> Vec<String> {
+    if screen > 0 {
+        vec![format!("_ICC_PROFILE_{screen}"), "_ICC_PROFILE".to_owned()]
+    } else {
+        vec!["_ICC_PROFILE".to_owned()]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn x11_icc_property_order_prefers_per_screen_atom_on_secondary_screens() {
+        assert_eq!(x11_icc_property_names(0), vec!["_ICC_PROFILE"]);
+        assert_eq!(
+            x11_icc_property_names(1),
+            vec!["_ICC_PROFILE_1", "_ICC_PROFILE"]
+        );
+        assert_eq!(
+            x11_icc_property_names(2),
+            vec!["_ICC_PROFILE_2", "_ICC_PROFILE"]
+        );
+    }
 
     #[test]
     fn bounded_profile_read_rejects_missing_empty_and_oversized_files() {

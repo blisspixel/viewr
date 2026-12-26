@@ -421,23 +421,29 @@ pub(crate) fn reachable_pan_offset(
         let visible = (minimum_visible * 2.0 / extent)
             .min(placement.scale[axis] * 2.0)
             .min(upper[axis] - lower[axis]);
-        placement.offset[axis].clamp(
-            lower[axis] - placement.scale[axis] + visible,
-            upper[axis] + placement.scale[axis] - visible,
-        )
+        let lo = lower[axis] - placement.scale[axis] + visible;
+        let hi = upper[axis] + placement.scale[axis] - visible;
+        if lo >= hi {
+            f32::midpoint(lo, hi)
+        } else {
+            placement.offset[axis].clamp(lo, hi)
+        }
     }))
 }
 
 /// Convert a physical-pixel cursor position to NDC (y up).
 #[must_use]
 pub fn cursor_to_ndc(cursor_px: (f64, f64), viewport: (u32, u32)) -> Option<[f32; 2]> {
-    let (vw, vh) = (viewport.0 as f32, viewport.1 as f32);
+    if !cursor_px.0.is_finite() || !cursor_px.1.is_finite() {
+        return None;
+    }
+    let (vw, vh) = (f64::from(viewport.0), f64::from(viewport.1));
     if vw <= 0.0 || vh <= 0.0 {
         return None;
     }
-    let ndc_x = (cursor_px.0 as f32 / vw) * 2.0 - 1.0;
-    let ndc_y = 1.0 - (cursor_px.1 as f32 / vh) * 2.0;
-    Some([ndc_x, ndc_y])
+    let ndc_x = ((cursor_px.0 / vw) * 2.0 - 1.0) as f32;
+    let ndc_y = (1.0 - (cursor_px.1 / vh) * 2.0) as f32;
+    (ndc_x.is_finite() && ndc_y.is_finite()).then_some([ndc_x, ndc_y])
 }
 
 #[cfg(test)]
@@ -981,6 +987,53 @@ mod tests {
         let n = cursor_to_ndc((400.0, 300.0), (800, 600)).unwrap();
         assert!(n[0].abs() < 1e-5);
         assert!(n[1].abs() < 1e-5);
+        for bad in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            1e42_f64,
+            -1e42_f64,
+        ] {
+            assert_eq!(cursor_to_ndc((bad, 300.0), (800, 600)), None);
+            assert_eq!(cursor_to_ndc((400.0, bad), (800, 600)), None);
+        }
+    }
+
+    #[test]
+    fn reachable_pan_offset_handles_narrow_hidpi_and_tiny_viewports_without_panic() {
+        for (viewport, insets) in [
+            (
+                (793_u32, 900_u32),
+                ViewportInsets {
+                    left: 0.0,
+                    top: 64.0,
+                    right: 0.0,
+                    bottom: 64.0,
+                },
+            ),
+            (
+                (320_u32, 480_u32),
+                ViewportInsets {
+                    left: 0.0,
+                    top: 40.0,
+                    right: 0.0,
+                    bottom: 40.0,
+                },
+            ),
+        ] {
+            for scale in [1e-6_f32, 0.01, 0.5, 1.0, 2.0] {
+                let placement = super::Placement {
+                    scale: [scale, scale],
+                    offset: [0.0, 0.0],
+                    uv_matrix: [1.0, 0.0, 0.0, 1.0],
+                    crop_rect: [0.0, 0.0, 0.0, 0.0],
+                    inspect_params: [0.0; 4],
+                };
+                if let Some(offset) = reachable_pan_offset(viewport, insets, placement, 24.0) {
+                    assert!(offset[0].is_finite() && offset[1].is_finite());
+                }
+            }
+        }
     }
 
     #[test]

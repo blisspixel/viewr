@@ -1,7 +1,8 @@
 // Draws one image as a generated quad. Opaque images use an sRGB texture, so
 // sampling linearizes on read and the sRGB surface re-encodes on write.
-// A texture with any alpha below 255 is already premultiplied linear RGBA8;
-// that sample is returned unchanged and blended over the background.
+// A texture with any alpha below 255 is already premultiplied linear
+// (RGBA16F when supported within budget, else RGBA8); that sample is
+// returned unchanged and blended over the background.
 // The checkerboard entry point paints screen-space cells under the same quad.
 
 struct Placement {
@@ -92,9 +93,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         clamp(sample_uv, vec2<f32>(0.0), vec2<f32>(1.0)),
     );
     if (!in_bounds) {
-        color = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+        discard;
     }
-    let visible = in_bounds && color.a > 0.01;
+    let visible = color.a > 0.01;
     let premul = color.a < 0.999;
 
     if (visible && (place.inspect_params.x > 0.5 || place.inspect_params.y > 0.5)) {

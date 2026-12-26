@@ -496,14 +496,7 @@ impl SoftProofProfile {
             _ => return Err("unsupported ICC color space"),
         };
         // Verify that both round-trip directions can be constructed before accepting.
-        let srgb = moxcms::ColorProfile::new_srgb();
-        let target_layout = soft_proof_layout(color_space);
-        let options = moxcms::TransformOptions::default();
-        srgb.create_transform_8bit(moxcms::Layout::Rgba, &profile, target_layout, options)
-            .map_err(|_| "profile cannot transform from sRGB")?;
-        profile
-            .create_transform_8bit(target_layout, &srgb, moxcms::Layout::Rgba, options)
-            .map_err(|_| "profile cannot transform back to sRGB")?;
+        let _ = build_soft_proof_transforms(&profile, color_space, SoftProofIntent::default())?;
         Ok(Self {
             label,
             color_space,
@@ -531,10 +524,7 @@ impl SoftProofProfile {
         if bytes.len() > MAX_ICC_PROFILE_BYTES {
             return Err("ICC profile exceeds 10 MiB limit");
         }
-        let name = path.file_name().map_or_else(
-            || "profile.icc".to_owned(),
-            |n| n.to_string_lossy().into_owned(),
-        );
+        let name = crate::prefetch::privacy_safe_file_name(path);
         Self::from_icc_bytes(name, &bytes)
     }
 
@@ -549,6 +539,48 @@ impl SoftProofProfile {
         };
         format!("{} ({space})", self.label)
     }
+}
+
+type SoftProofTransformPair = (
+    std::sync::Arc<moxcms::Transform8BitExecutor>,
+    std::sync::Arc<moxcms::Transform8BitExecutor>,
+);
+
+fn build_soft_proof_transforms(
+    profile: &moxcms::ColorProfile,
+    color_space: moxcms::DataColorSpace,
+    intent: SoftProofIntent,
+) -> Result<SoftProofTransformPair, &'static str> {
+    let srgb = moxcms::ColorProfile::new_srgb();
+    let target_layout = soft_proof_layout(color_space);
+    let requested = intent.to_moxcms();
+    let fallback = if requested == moxcms::RenderingIntent::Perceptual {
+        moxcms::RenderingIntent::RelativeColorimetric
+    } else {
+        moxcms::RenderingIntent::Perceptual
+    };
+    let create_forward = |rendering_intent| {
+        let opts = moxcms::TransformOptions {
+            rendering_intent,
+            ..moxcms::TransformOptions::default()
+        };
+        srgb.create_transform_8bit(moxcms::Layout::Rgba, profile, target_layout, opts)
+    };
+    let create_reverse = |rendering_intent| {
+        let opts = moxcms::TransformOptions {
+            rendering_intent,
+            ..moxcms::TransformOptions::default()
+        };
+        profile.create_transform_8bit(target_layout, &srgb, moxcms::Layout::Rgba, opts)
+    };
+    let create_pair = |rendering_intent| {
+        let forward =
+            create_forward(rendering_intent).map_err(|_| "profile cannot transform from sRGB")?;
+        let reverse = create_reverse(rendering_intent)
+            .map_err(|_| "profile cannot transform back to sRGB")?;
+        Ok((forward, reverse))
+    };
+    create_pair(requested).or_else(|_| create_pair(fallback))
 }
 
 const fn soft_proof_layout(space: moxcms::DataColorSpace) -> moxcms::Layout {
@@ -608,28 +640,8 @@ pub(crate) fn soft_proof_srgb_rgba8(
             total_pixels: 0,
         });
     }
-    let srgb = moxcms::ColorProfile::new_srgb();
-    let target_layout = soft_proof_layout(target.color_space);
-    let forward_opts = moxcms::TransformOptions {
-        rendering_intent: options.intent.to_moxcms(),
-        ..moxcms::TransformOptions::default()
-    };
-    let reverse_opts = moxcms::TransformOptions {
-        rendering_intent: moxcms::RenderingIntent::RelativeColorimetric,
-        ..moxcms::TransformOptions::default()
-    };
-    let forward = srgb
-        .create_transform_8bit(
-            moxcms::Layout::Rgba,
-            &target.profile,
-            target_layout,
-            forward_opts,
-        )
-        .map_err(|_| "failed to build soft-proof forward transform")?;
-    let reverse = target
-        .profile
-        .create_transform_8bit(target_layout, &srgb, moxcms::Layout::Rgba, reverse_opts)
-        .map_err(|_| "failed to build soft-proof display transform")?;
+    let (forward, reverse) =
+        build_soft_proof_transforms(&target.profile, target.color_space, options.intent)?;
 
     let intermediate_len = total_pixels
         .checked_mul(soft_proof_bytes_per_pixel(target.color_space))
@@ -949,6 +961,203 @@ mod tests {
         std::fs::write(&valid_path, &srgb_bytes).unwrap();
         let loaded = super::SoftProofProfile::load_from_path(&valid_path).unwrap();
         assert_eq!(loaded.display_label(), "printer.icc (RGB)");
+
+        // Control/bidi characters and long filenames are sanitized.
+        let unsafe_name = format!("bad\u{202E}{}.icc", "a".repeat(110));
+        let unsafe_path = dir.path().join(&unsafe_name);
+        std::fs::write(&unsafe_path, &srgb_bytes).unwrap();
+        let loaded_unsafe = super::SoftProofProfile::load_from_path(&unsafe_path).unwrap();
+        let label = loaded_unsafe.display_label();
+        assert!(!label.contains('\u{202E}'));
+        assert!(label.starts_with("bad?a"));
+        assert!(label.chars().count() < 120);
+
+        #[cfg(unix)]
+        {
+            let newline_path = dir.path().join("bad\ncontrol.icc");
+            std::fs::write(&newline_path, &srgb_bytes).unwrap();
+            let loaded_newline = super::SoftProofProfile::load_from_path(&newline_path).unwrap();
+            let newline_label = loaded_newline.display_label();
+            assert!(!newline_label.contains('\n'));
+            assert_eq!(newline_label, "bad?control.icc (RGB)");
+        }
+    }
+
+    #[test]
+    fn soft_proof_falls_back_from_relative_colorimetric_to_perceptual_lut() {
+        // Build a valid RGB output ICC profile containing ONLY Perceptual
+        // (A2B0 / B2A0) mft2 identity LUTs so RelativeColorimetric fails in
+        // moxcms unless soft-proofing falls back to Perceptual in both directions.
+        let mut lut = Vec::new();
+        lut.extend_from_slice(b"mft2"); // type signature
+        lut.extend_from_slice(&0_u32.to_be_bytes()); // reserved
+        lut.push(3); // input channels
+        lut.push(3); // output channels
+        lut.push(2); // grid points (2x2x2)
+        lut.push(0); // padding
+        // 3x3 identity matrix in s15Fixed16Number
+        for &v in &[0x0001_0000_i32, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x0001_0000] {
+            lut.extend_from_slice(&v.to_be_bytes());
+        }
+        lut.extend_from_slice(&2_u16.to_be_bytes()); // input table entries
+        lut.extend_from_slice(&2_u16.to_be_bytes()); // output table entries
+        // Input tables (3 * 2 u16): [0, 65535]
+        for _ in 0..3 {
+            lut.extend_from_slice(&0_u16.to_be_bytes());
+            lut.extend_from_slice(&u16::MAX.to_be_bytes());
+        }
+        // CLUT (2^3 * 3 u16) mapping RGB corners directly to themselves.
+        for r in [0_u16, u16::MAX] {
+            for g in [0_u16, u16::MAX] {
+                for b in [0_u16, u16::MAX] {
+                    lut.extend_from_slice(&r.to_be_bytes());
+                    lut.extend_from_slice(&g.to_be_bytes());
+                    lut.extend_from_slice(&b.to_be_bytes());
+                }
+            }
+        }
+        // Output tables (3 * 2 u16): [0, 65535]
+        for _ in 0..3 {
+            lut.extend_from_slice(&0_u16.to_be_bytes());
+            lut.extend_from_slice(&u16::MAX.to_be_bytes());
+        }
+
+        let mut icc = synthetic_icc_with_tags(&[(*b"A2B0", &lut), (*b"B2A0", &lut)]);
+        // Header: version 2.4, device class = prtr (output), color space = RGB, PCS = Lab.
+        icc[8..12].copy_from_slice(&0x0240_0000_u32.to_be_bytes());
+        icc[12..16].copy_from_slice(b"prtr");
+        icc[16..20].copy_from_slice(b"RGB ");
+        icc[20..24].copy_from_slice(b"Lab ");
+        icc[24..26].copy_from_slice(&2026_u16.to_be_bytes());
+        icc[26..28].copy_from_slice(&1_u16.to_be_bytes());
+        icc[28..30].copy_from_slice(&1_u16.to_be_bytes());
+        // D50 illuminant XYZ in header bytes 68..80
+        icc[68..72].copy_from_slice(&0x0000_F6D6_u32.to_be_bytes());
+        icc[72..76].copy_from_slice(&0x0001_0000_u32.to_be_bytes());
+        icc[76..80].copy_from_slice(&0x0000_D32D_u32.to_be_bytes());
+
+        // Confirm moxcms itself rejects RelativeColorimetric on this profile
+        // while accepting Perceptual, proving the fallback is exercised.
+        let parsed = parse_bounded_icc_profile(&icc).expect("synthetic LUT ICC should parse");
+        let srgb = moxcms::ColorProfile::new_srgb();
+        let rel_opts = moxcms::TransformOptions {
+            rendering_intent: moxcms::RenderingIntent::RelativeColorimetric,
+            ..moxcms::TransformOptions::default()
+        };
+        assert!(
+            srgb.create_transform_8bit(
+                moxcms::Layout::Rgba,
+                &parsed,
+                moxcms::Layout::Rgba,
+                rel_opts,
+            )
+            .is_err()
+        );
+
+        let profile =
+            super::SoftProofProfile::from_icc_bytes("perceptual-only.icc".to_owned(), &icc)
+                .expect("Perceptual-only LUT ICC should be accepted");
+        let pixels = vec![128, 128, 128, 255];
+        let result = super::soft_proof_srgb_rgba8(
+            &pixels,
+            &profile,
+            super::SoftProofOptions {
+                intent: super::SoftProofIntent::RelativeColorimetric,
+                gamut_warning: false,
+            },
+        )
+        .expect("RelativeColorimetric should fall back to Perceptual LUT");
+        assert_eq!(result.rgba.len(), 4);
+        assert_eq!(result.rgba[3], 255);
+        let perceptual = super::soft_proof_srgb_rgba8(
+            &pixels,
+            &profile,
+            super::SoftProofOptions {
+                intent: super::SoftProofIntent::Perceptual,
+                gamut_warning: false,
+            },
+        )
+        .expect("Perceptual intent should use A2B0/B2A0 on both directions");
+        assert_eq!(result.rgba, perceptual.rgba);
+    }
+
+    #[test]
+    fn soft_proof_falls_back_symmetrically_and_rejects_mismatched_lut_pairs() {
+        let mut lut = Vec::new();
+        lut.extend_from_slice(b"mft2");
+        lut.extend_from_slice(&0_u32.to_be_bytes());
+        lut.push(3);
+        lut.push(3);
+        lut.push(2);
+        lut.push(0);
+        for &v in &[0x0001_0000_i32, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x0001_0000] {
+            lut.extend_from_slice(&v.to_be_bytes());
+        }
+        lut.extend_from_slice(&2_u16.to_be_bytes());
+        lut.extend_from_slice(&2_u16.to_be_bytes());
+        for _ in 0..3 {
+            lut.extend_from_slice(&0_u16.to_be_bytes());
+            lut.extend_from_slice(&u16::MAX.to_be_bytes());
+        }
+        for r in [0_u16, u16::MAX] {
+            for g in [0_u16, u16::MAX] {
+                for b in [0_u16, u16::MAX] {
+                    lut.extend_from_slice(&r.to_be_bytes());
+                    lut.extend_from_slice(&g.to_be_bytes());
+                    lut.extend_from_slice(&b.to_be_bytes());
+                }
+            }
+        }
+        for _ in 0..3 {
+            lut.extend_from_slice(&0_u16.to_be_bytes());
+            lut.extend_from_slice(&u16::MAX.to_be_bytes());
+        }
+        let build_icc = |tags: &[([u8; 4], &[u8])]| {
+            let mut icc = synthetic_icc_with_tags(tags);
+            icc[8..12].copy_from_slice(&0x0240_0000_u32.to_be_bytes());
+            icc[12..16].copy_from_slice(b"prtr");
+            icc[16..20].copy_from_slice(b"RGB ");
+            icc[20..24].copy_from_slice(b"Lab ");
+            icc[24..26].copy_from_slice(&2026_u16.to_be_bytes());
+            icc[26..28].copy_from_slice(&1_u16.to_be_bytes());
+            icc[28..30].copy_from_slice(&1_u16.to_be_bytes());
+            icc[68..72].copy_from_slice(&0x0000_F6D6_u32.to_be_bytes());
+            icc[72..76].copy_from_slice(&0x0001_0000_u32.to_be_bytes());
+            icc[76..80].copy_from_slice(&0x0000_D32D_u32.to_be_bytes());
+            icc
+        };
+
+        // RelativeColorimetric-only (A2B1/B2A1) profile still works when Perceptual is requested.
+        let rel_only = build_icc(&[(*b"A2B1", &lut), (*b"B2A1", &lut)]);
+        let profile = super::SoftProofProfile::from_icc_bytes("rel-only.icc".to_owned(), &rel_only)
+            .expect("RelativeColorimetric-only LUT ICC should be accepted");
+        let pixels = vec![128, 128, 128, 255];
+        let rel = super::soft_proof_srgb_rgba8(
+            &pixels,
+            &profile,
+            super::SoftProofOptions {
+                intent: super::SoftProofIntent::RelativeColorimetric,
+                gamut_warning: false,
+            },
+        )
+        .expect("RelativeColorimetric should succeed");
+        let perc = super::soft_proof_srgb_rgba8(
+            &pixels,
+            &profile,
+            super::SoftProofOptions {
+                intent: super::SoftProofIntent::Perceptual,
+                gamut_warning: false,
+            },
+        )
+        .expect("Perceptual should fall back symmetrically to RelativeColorimetric");
+        assert_eq!(rel.rgba, perc.rgba);
+
+        // Asymmetric (A2B1 forward + B2A0 reverse) must fail closed instead of mixing intents.
+        let mismatched = build_icc(&[(*b"A2B1", &lut), (*b"B2A0", &lut)]);
+        assert!(
+            super::SoftProofProfile::from_icc_bytes("mismatched.icc".to_owned(), &mismatched)
+                .is_err()
+        );
     }
 
     #[test]

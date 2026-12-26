@@ -1292,6 +1292,12 @@ impl StatusToast {
 
 type ClipboardJob = OneShotJob<(), Result<egui::ColorImage, crate::edit::ClipboardCopyError>>;
 
+struct AdoptedScanSelection {
+    selected_path: Option<PathBuf>,
+    followed_rename: bool,
+    paired_redirect: bool,
+}
+
 enum CopyPublish {
     Copied,
     TooLarge,
@@ -1304,6 +1310,7 @@ struct PrintSlotData {
     offset_x: f32,
     offset_y: f32,
     texture: Option<egui::TextureHandle>,
+    out_of_gamut_percent: Option<f32>,
 }
 
 #[allow(clippy::struct_excessive_bools)] // independent UI control states for Print preview
@@ -1452,6 +1459,7 @@ impl PrintDialogState {
                 offset_x: 0.0,
                 offset_y: 0.0,
                 texture,
+                out_of_gamut_percent: None,
             }],
             selected_slot: 0,
             next_folder_offset: 1,
@@ -1466,6 +1474,17 @@ impl PrintDialogState {
             soft_proof_gamut_warning: false,
             soft_proof_out_of_gamut_percent: None,
         }
+    }
+
+    fn sync_soft_proof_out_of_gamut(&mut self) {
+        self.soft_proof_out_of_gamut_percent = if self.soft_proof_profile.is_some() {
+            self.slots
+                .get(self.selected_slot)
+                .or_else(|| self.slots.first())
+                .and_then(|slot| slot.out_of_gamut_percent)
+        } else {
+            None
+        };
     }
 
     fn effective_page_and_printable(
@@ -2659,7 +2678,7 @@ impl App {
         entries: Vec<crate::fs::ScannedImage>,
         selected: &Path,
         fallback_index: usize,
-    ) -> (Option<PathBuf>, bool) {
+    ) -> AdoptedScanSelection {
         let entries = self.filter_committed_scan_entries(entries);
         if self.playlist.is_some() {
             let reconcile = self
@@ -2668,30 +2687,58 @@ impl App {
                 .expect("open folder already has a playlist")
                 .reconcile_from_scan(entries, Some(selected), fallback_index);
             self.apply_playlist_membership_refresh(&reconcile);
-            (reconcile.selected_path, reconcile.followed_rename)
+            AdoptedScanSelection {
+                selected_path: reconcile.selected_path,
+                followed_rename: reconcile.followed_rename,
+                paired_redirect: reconcile.paired_redirect,
+            }
         } else {
-            let new_path = entries
+            let raw_entry_path = entries
                 .get(fallback_index.min(entries.len().saturating_sub(1)))
                 .map(|entry| entry.path().to_owned());
             self.replace_playlist_from_scan(entries, fallback_index);
-            let followed_rename = new_path.as_deref().is_some_and(|path| {
-                match self.session.selected_path.as_deref() {
-                    Some(selected) => {
-                        catalog_spelling(selected, path) == CatalogSpelling::Different
+            let new_path = self
+                .playlist
+                .as_ref()
+                .and_then(|playlist| playlist.files.get(playlist.index))
+                .cloned();
+            let paired_redirect = new_path != raw_entry_path;
+            let followed_rename = !paired_redirect
+                && new_path.as_deref().is_some_and(|path| {
+                    match self.session.selected_path.as_deref() {
+                        Some(selected) => {
+                            catalog_spelling(selected, path) == CatalogSpelling::Different
+                        }
+                        None => true,
                     }
-                    None => true,
-                }
-            });
-            (new_path, followed_rename)
+                });
+            AdoptedScanSelection {
+                selected_path: new_path,
+                followed_rename,
+                paired_redirect,
+            }
         }
     }
 
-    /// Store the catalog's spelling when Windows only changed the path's case.
-    fn install_scanned_selection(&mut self, new_path: Option<PathBuf>, followed_rename: bool) {
-        let Some(new_path) = new_path else {
-            return;
+    /// Store the catalog's spelling when Windows only changed the path's case,
+    /// and reload when RAW+JPEG pairing redirects away from a hidden RAW twin.
+    ///
+    /// Returns `true` when this call already started a replacement image load.
+    fn install_scanned_selection(&mut self, adopted: AdoptedScanSelection) -> bool {
+        let Some(new_path) = adopted.selected_path else {
+            return false;
         };
-        if followed_rename {
+        if adopted.paired_redirect {
+            self.cancel_rating_disclosure_for_source_change();
+            self.session.selected_path = Some(new_path.clone());
+            self.transform = Transform::default();
+            if !(self.mosaic.is_active() || self.compare.is_active()) {
+                self.spawn_image_load(new_path);
+                return true;
+            }
+            return false;
+        }
+        if adopted.followed_rename {
             let presented_followed =
                 self.session.presented_path.as_deref() == self.session.selected_path.as_deref();
             self.cancel_rating_disclosure_for_source_change();
@@ -2711,7 +2758,7 @@ impl App {
                 }
             }
             self.start_coherence_watch();
-            return;
+            return false;
         }
         if self
             .session
@@ -2742,12 +2789,14 @@ impl App {
                 }
             }
             self.start_coherence_watch();
-            return;
+            return false;
         }
         if self.session.selected_path.is_none() {
             self.session.selected_path = Some(new_path.clone());
             self.spawn_image_load(new_path);
+            return true;
         }
+        false
     }
 
     fn apply_playlist_membership_refresh(&mut self, reconcile: &PlaylistReconcile) {
@@ -3172,6 +3221,7 @@ impl App {
             return;
         }
         let restore_selection = self.session.selected_path.is_none();
+        let mut redirect_to_paired_jpeg: Option<PathBuf> = None;
         {
             let Some(playlist) = self.playlist.as_mut() else {
                 return;
@@ -3186,13 +3236,34 @@ impl App {
                 context.provenance,
             );
             if restore_selection {
-                let index = playlist
+                let raw_index = playlist
                     .catalog_index_of(&context.path)
                     .unwrap_or(context.playlist_index);
+                let index = playlist.resolve_active_pair_index(raw_index);
                 playlist.select(index);
+                if index != raw_index
+                    && let Some(paired) = playlist.files.get(index)
+                {
+                    redirect_to_paired_jpeg = Some(paired.clone());
+                }
+            } else if let Some(selected) = self.session.selected_path.as_deref()
+                && let Some(selected_index) = playlist.catalog_index_of(selected)
+                && playlist.is_hidden_raw_twin(selected_index)
+            {
+                let paired_index = playlist.resolve_active_pair_index(selected_index);
+                playlist.select(paired_index);
+                redirect_to_paired_jpeg = playlist.files.get(paired_index).cloned();
             }
         }
-        if restore_selection {
+        if let Some(target_path) = redirect_to_paired_jpeg {
+            self.cancel_rating_disclosure_for_source_change();
+            self.session.selected_path = Some(target_path.clone());
+            self.transform = Transform::default();
+            if !(self.mosaic.is_active() || self.compare.is_active()) {
+                self.spawn_image_load(target_path);
+                self.kick_prefetch();
+            }
+        } else if restore_selection {
             self.session.selected_path = Some(context.path.clone());
             self.spawn_image_load(context.path.clone());
         }
@@ -3326,21 +3397,24 @@ impl App {
                     .selected_path
                     .clone()
                     .unwrap_or_else(|| selected.clone());
-                let (new_path, followed_rename) =
-                    self.adopt_folder_scan_entries(entries, &preferred, index);
-                self.install_scanned_selection(new_path, followed_rename);
+                let adopted = self.adopt_folder_scan_entries(entries, &preferred, index);
+                let followed_or_paired = adopted.followed_rename || adopted.paired_redirect;
+                let spawned_load = self.install_scanned_selection(adopted);
                 let found_same = self
                     .playlist
                     .as_ref()
                     .is_some_and(|playlist| playlist.contains_catalog_path(&preferred));
-                self.settle_pending_gone_notice(found_same, followed_rename);
+                self.settle_pending_gone_notice(found_same, followed_or_paired);
                 let provenance_path = self
                     .session
                     .selected_path
                     .clone()
                     .unwrap_or_else(|| selected.clone());
                 self.preserve_presented_source_provenance(&provenance_path);
-                if reload_restored_selection {
+                if reload_restored_selection
+                    && !spawned_load
+                    && !(self.mosaic.is_active() || self.compare.is_active())
+                {
                     self.spawn_image_load(provenance_path);
                 }
                 self.kick_prefetch();
@@ -3356,14 +3430,14 @@ impl App {
                     .selected_path
                     .clone()
                     .unwrap_or_else(|| selected.clone());
-                let (new_path, followed_rename) =
-                    self.adopt_folder_scan_entries(entries, &preferred, fallback_index);
-                self.install_scanned_selection(new_path, followed_rename);
+                let adopted = self.adopt_folder_scan_entries(entries, &preferred, fallback_index);
+                let followed_or_paired = adopted.followed_rename || adopted.paired_redirect;
+                let _ = self.install_scanned_selection(adopted);
                 let found_same = self
                     .playlist
                     .as_ref()
                     .is_some_and(|playlist| playlist.contains_catalog_path(&preferred));
-                self.settle_pending_gone_notice(found_same, followed_rename);
+                self.settle_pending_gone_notice(found_same, followed_or_paired);
                 let provenance_path = self
                     .session
                     .selected_path
@@ -3762,7 +3836,11 @@ impl App {
         if !same_photo {
             self.toast.dismiss_image_outcome();
         }
-        self.session.set_presented(path.to_owned());
+        if reduced_from.is_some() {
+            self.session.set_presented_preview(path.to_owned());
+        } else {
+            self.session.set_presented(path.to_owned());
+        }
         self.presented_rating = next_presented_rating(self.presented_rating, rating_transition);
         let recovery_transition = rating_recovery_after_presentation(
             matches!(kind, PresentationKind::Loaded),
@@ -6202,6 +6280,9 @@ impl App {
         if self.block_browse_while_busy(BrowseTarget::RatingWriteTarget) {
             return;
         }
+        if self.block_if_reduced_preview() {
+            return;
+        }
         let Some(playlist) = self.playlist.as_ref() else {
             self.show_toast(
                 self.language
@@ -6282,7 +6363,13 @@ impl App {
         let neighbor_budget = crate::compare::compare_neighbor_budget(current_bytes);
         let keep_paths = HashSet::from([left_path.clone(), right_path.clone()]);
         self.prefetch_schedule.reset();
-        self.prefetch.retain(|path| keep_paths.contains(path));
+        let prefetch_meta = &self.prefetch_meta;
+        self.prefetch.retain(|path| {
+            keep_paths.contains(path)
+                && prefetch_meta
+                    .get(path)
+                    .is_none_or(|(_, reduced)| reduced.is_none())
+        });
         self.prefetch.set_limits(2, neighbor_budget);
         let prefetch = &self.prefetch;
         self.prefetch_sources
@@ -6999,6 +7086,10 @@ impl App {
                     );
                 }
                 placement.inspect_params = self.inspect.shader_params();
+                if self.compare_slot_is_presented(slot) && self.presented_reduced_from.is_some() {
+                    placement.inspect_params[0] = 0.0;
+                    placement.inspect_params[1] = 0.0;
+                }
                 draws.push(crate::gpu::MosaicDraw {
                     slot,
                     placement,
@@ -8731,6 +8822,9 @@ impl App {
             self.show_toast(Localized::from_translated_seam(message));
             return;
         }
+        if self.block_if_reduced_preview() {
+            return;
+        }
         if let Some(message) = crop_source_blocker(
             self.language,
             self.session.is_loading(),
@@ -8924,6 +9018,9 @@ impl App {
                 self.show_toast(self.language.localize(tr!("Finishing spot heal in memory")));
             }
             self.request_redraw();
+            return;
+        }
+        if self.block_if_reduced_preview() {
             return;
         }
         if let Some(message) = spot_heal_source_blocker(
@@ -9832,10 +9929,15 @@ impl App {
 
     fn block_if_reduced_preview(&mut self) -> bool {
         if self.presented_reduced_from.is_some() {
-            self.show_toast(
+            let message = if !self.session.is_loading()
+                && let Some(error) = self.session.load_error.clone()
+            {
+                Localized::from_translated_seam(error)
+            } else {
                 self.language
-                    .localize(tr!("Wait for full resolution to finish loading")),
-            );
+                    .localize(tr!("Wait for full resolution to finish loading"))
+            };
+            self.show_toast(message);
             self.request_redraw();
             return true;
         }
@@ -10132,17 +10234,34 @@ impl App {
             return;
         }
 
-        if !selected_was_removed
+        let kept = if !selected_was_removed
             && let Some(path) = selected_before
-            && let Some(index) = playlist.catalog_index_of(&path)
-            && playlist.select(index)
+            && let Some(raw_index) = playlist.catalog_index_of(&path)
         {
-            // Keep the image the user already moved to; only refresh playlist
-            // bookkeeping and neighbor work. Store the listing's spelling.
-            let stored = playlist.files[index].clone();
-            self.session.selected_path = Some(stored);
-            if presented_was_removed && (self.mosaic.is_active() || self.compare.is_active()) {
-                self.invalidate_displayed_image();
+            let index = playlist.resolve_active_pair_index(raw_index);
+            playlist
+                .select(index)
+                .then(|| (playlist.files[index].clone(), index != raw_index))
+        } else {
+            None
+        };
+        if let Some((stored, paired_redirect)) = kept {
+            if paired_redirect {
+                self.cancel_rating_disclosure_for_source_change();
+                self.session.selected_path = Some(stored.clone());
+                self.transform = Transform::default();
+                if !(self.mosaic.is_active() || self.compare.is_active()) {
+                    self.spawn_image_load(stored);
+                } else if presented_was_removed {
+                    self.invalidate_displayed_image();
+                }
+            } else {
+                // Keep the image the user already moved to; only refresh playlist
+                // bookkeeping and neighbor work. Store the listing's spelling.
+                self.session.selected_path = Some(stored);
+                if presented_was_removed && (self.mosaic.is_active() || self.compare.is_active()) {
+                    self.invalidate_displayed_image();
+                }
             }
             self.sync_collage_after_catalog_change();
             self.kick_prefetch();
@@ -10775,6 +10894,14 @@ impl App {
             self.refuse_blocked_action(BlockedAction::SaveCopy, CurrentWork::SourceVerification);
             return None;
         }
+        if let Some(error) = self.session.load_error.clone() {
+            self.show_toast(Localized::from_translated_seam(error));
+            self.request_redraw();
+            return None;
+        }
+        if self.block_if_reduced_preview() {
+            return None;
+        }
         if let Some(blocker) = save_start_blocker([
             self.save_recovery_unsettled
                 .then_some(SaveStartBlocker::Recovery),
@@ -10877,6 +11004,9 @@ impl App {
         if self.copy_job.is_some() {
             return;
         }
+        if self.block_if_reduced_preview() {
+            return;
+        }
         let Some(image) = self.current_image.clone() else {
             self.show_status_toast(self.language.localize(tr!("Open an image before copying.")));
             return;
@@ -10916,9 +11046,23 @@ impl App {
             return;
         };
         let is_presented = self.session.presented_path.as_deref() == Some(path.as_path());
+        if is_presented && self.block_if_reduced_preview() {
+            return;
+        }
         let image = if is_presented {
             self.current_image.clone()
         } else {
+            if self
+                .prefetch_meta
+                .get(&path)
+                .is_some_and(|(_, reduced)| reduced.is_some())
+            {
+                self.show_status_toast(
+                    self.language
+                        .localize(tr!("Wait for full resolution to finish loading")),
+                );
+                return;
+            }
             self.prefetch.get_shared(&path)
         };
         let Some(image) = image else {
@@ -11041,6 +11185,9 @@ impl App {
         if self.block_action_while_busy(BlockedAction::PrintImage) {
             return;
         }
+        if self.block_if_reduced_preview() {
+            return;
+        }
         if self.session.is_loading() || self.session.load_error.is_some() {
             return;
         }
@@ -11070,7 +11217,9 @@ impl App {
                 }
             }
         };
-        let (texture, _) = self.make_print_slot_texture(&oriented, "print_slot_0", None, None);
+        let (texture, _) = self
+            .make_print_slot_texture(&oriented, "print_slot_0", None, None)
+            .unwrap_or((None, None));
         self.show_about = false;
         self.show_keyboard_shortcuts = false;
         self.show_update = false;
@@ -11110,9 +11259,9 @@ impl App {
         texture_name: &str,
         soft_proof: Option<&crate::color::SoftProofProfile>,
         soft_proof_options: Option<crate::color::SoftProofOptions>,
-    ) -> (Option<egui::TextureHandle>, Option<f32>) {
+    ) -> Result<(Option<egui::TextureHandle>, Option<f32>), &'static str> {
         let Some(renderer) = self.renderer.as_ref() else {
-            return (None, None);
+            return Ok((None, None));
         };
         let preview_pixels = if let Some(spec) =
             crate::gpu_image::preview_spec((image.width, image.height), 1024, 1024 * 1024)
@@ -11127,13 +11276,9 @@ impl App {
         let src = preview_pixels.as_ref().unwrap_or(image);
         let (rgba_slice, out_of_gamut_percent) =
             if let (Some(profile), Some(options)) = (soft_proof, soft_proof_options) {
-                match crate::color::soft_proof_srgb_rgba8(&src.rgba, profile, options) {
-                    Ok(proofed) => {
-                        let pct = proofed.out_of_gamut_percent();
-                        (std::borrow::Cow::Owned(proofed.rgba), Some(pct))
-                    }
-                    Err(_) => (std::borrow::Cow::Borrowed(src.rgba.as_slice()), None),
-                }
+                let proofed = crate::color::soft_proof_srgb_rgba8(&src.rgba, profile, options)?;
+                let pct = proofed.out_of_gamut_percent();
+                (std::borrow::Cow::Owned(proofed.rgba), Some(pct))
             } else {
                 (std::borrow::Cow::Borrowed(src.rgba.as_slice()), None)
             };
@@ -11141,19 +11286,19 @@ impl App {
             [src.width as usize, src.height as usize],
             rgba_slice.as_ref(),
         );
-        (
+        Ok((
             Some(renderer.egui_ctx.load_texture(
                 texture_name,
                 color_image,
                 egui::TextureOptions::LINEAR,
             )),
             out_of_gamut_percent,
-        )
+        ))
     }
 
-    fn refresh_print_slot_textures(&mut self) {
+    fn try_refresh_print_slot_textures(&mut self) -> Result<(), &'static str> {
         let Some(dialog) = self.print_dialog.as_ref() else {
-            return;
+            return Ok(());
         };
         let profile = dialog.soft_proof_profile.clone();
         let options = profile.as_ref().map(|_| crate::color::SoftProofOptions {
@@ -11166,25 +11311,134 @@ impl App {
             .map(|slot| Arc::clone(&slot.image))
             .collect();
         let mut rebuilt = Vec::with_capacity(images.len());
-        let mut first_oog = None;
         for (idx, image) in images.iter().enumerate() {
-            let (tex, oog) = self.make_print_slot_texture(
+            let entry = self.make_print_slot_texture(
                 image,
                 &format!("print_slot_{idx}"),
                 profile.as_ref(),
                 options,
-            );
-            if idx == 0 {
-                first_oog = oog;
-            }
-            rebuilt.push(tex);
+            )?;
+            rebuilt.push(entry);
         }
         if let Some(dialog) = self.print_dialog.as_mut() {
-            for (slot, tex) in dialog.slots.iter_mut().zip(rebuilt) {
+            for (slot, (tex, oog)) in dialog.slots.iter_mut().zip(rebuilt) {
                 slot.texture = tex;
+                slot.out_of_gamut_percent = oog;
             }
-            dialog.soft_proof_out_of_gamut_percent = first_oog;
+            dialog.sync_soft_proof_out_of_gamut();
         }
+        Ok(())
+    }
+
+    fn refresh_print_slot_textures(&mut self) {
+        if let Err(reason) = self.try_refresh_print_slot_textures() {
+            let images: Vec<Arc<DecodedImage>> =
+                self.print_dialog.as_ref().map_or_else(Vec::new, |dialog| {
+                    dialog
+                        .slots
+                        .iter()
+                        .map(|slot| Arc::clone(&slot.image))
+                        .collect()
+                });
+            let rebuilt: Vec<_> = images
+                .iter()
+                .enumerate()
+                .map(|(idx, image)| {
+                    self.make_print_slot_texture(image, &format!("print_slot_{idx}"), None, None)
+                        .unwrap_or((None, None))
+                })
+                .collect();
+            if let Some(dialog) = self.print_dialog.as_mut() {
+                dialog.soft_proof_profile = None;
+                dialog.soft_proof_grayscale = false;
+                dialog.soft_proof_out_of_gamut_percent = None;
+                for (slot, (tex, oog)) in dialog.slots.iter_mut().zip(rebuilt) {
+                    slot.texture = tex;
+                    slot.out_of_gamut_percent = oog;
+                }
+            }
+            self.show_toast(self.language.fill(
+                tr!("Could not load ICC profile: {reason}"),
+                &[("reason", reason)],
+            ));
+        }
+    }
+
+    fn install_print_slot(
+        &mut self,
+        dialog_id: Option<u64>,
+        name: String,
+        image: Arc<DecodedImage>,
+    ) {
+        let Some((slot_idx, profile, options)) = self.print_dialog.as_ref().and_then(|d| {
+            if dialog_id.is_some_and(|id| d.dialog_id != id)
+                || d.slots.len() >= crate::print_layout::MAX_MULTI_PHOTO_TILES
+            {
+                return None;
+            }
+            let opts = d
+                .soft_proof_profile
+                .as_ref()
+                .map(|_| crate::color::SoftProofOptions {
+                    intent: d.soft_proof_intent,
+                    gamut_warning: d.soft_proof_gamut_warning,
+                });
+            Some((d.slots.len(), d.soft_proof_profile.clone(), opts))
+        }) else {
+            return;
+        };
+        let texture_result = self.make_print_slot_texture(
+            &image,
+            &format!("print_slot_{slot_idx}"),
+            profile.as_ref(),
+            options,
+        );
+        match texture_result {
+            Ok((texture, out_of_gamut_percent)) => {
+                if let Some(dialog) = self.print_dialog.as_mut()
+                    && dialog_id.is_none_or(|id| dialog.dialog_id == id)
+                {
+                    dialog.slots.push(PrintSlotData {
+                        name,
+                        image,
+                        offset_x: 0.0,
+                        offset_y: 0.0,
+                        texture,
+                        out_of_gamut_percent,
+                    });
+                    dialog.selected_slot = dialog.slots.len().saturating_sub(1);
+                    dialog.sync_soft_proof_out_of_gamut();
+                }
+            }
+            Err(reason) => {
+                let mut matched_dialog = false;
+                if let Some(dialog) = self.print_dialog.as_mut()
+                    && dialog_id.is_none_or(|id| dialog.dialog_id == id)
+                {
+                    matched_dialog = true;
+                    dialog.slots.push(PrintSlotData {
+                        name,
+                        image,
+                        offset_x: 0.0,
+                        offset_y: 0.0,
+                        texture: None,
+                        out_of_gamut_percent: None,
+                    });
+                    dialog.selected_slot = dialog.slots.len().saturating_sub(1);
+                    dialog.soft_proof_profile = None;
+                    dialog.soft_proof_grayscale = false;
+                    dialog.soft_proof_out_of_gamut_percent = None;
+                }
+                if matched_dialog {
+                    self.refresh_print_slot_textures();
+                    self.show_toast(self.language.fill(
+                        tr!("Could not load ICC profile: {reason}"),
+                        &[("reason", reason)],
+                    ));
+                }
+            }
+        }
+        self.request_redraw();
     }
 
     fn pick_print_soft_proof_icc(&mut self) {
@@ -11198,11 +11452,28 @@ impl App {
         };
         match crate::color::SoftProofProfile::load_from_path(&path) {
             Ok(profile) => {
-                if let Some(dialog) = self.print_dialog.as_mut() {
+                let previous = self.print_dialog.as_mut().map(|dialog| {
+                    let prev = (
+                        dialog.soft_proof_profile.clone(),
+                        dialog.soft_proof_grayscale,
+                    );
                     dialog.soft_proof_profile = Some(profile);
                     dialog.soft_proof_grayscale = false;
+                    prev
+                });
+                if let Err(reason) = self.try_refresh_print_slot_textures() {
+                    if let (Some(dialog), Some((prev_profile, prev_gray))) =
+                        (self.print_dialog.as_mut(), previous)
+                    {
+                        dialog.soft_proof_profile = prev_profile;
+                        dialog.soft_proof_grayscale = prev_gray;
+                        dialog.sync_soft_proof_out_of_gamut();
+                    }
+                    self.show_toast(self.language.fill(
+                        tr!("Could not load ICC profile: {reason}"),
+                        &[("reason", reason)],
+                    ));
                 }
-                self.refresh_print_slot_textures();
             }
             Err(reason) => {
                 self.show_toast(self.language.fill(
@@ -11236,34 +11507,12 @@ impl App {
             return;
         };
         let name = prefetch::privacy_safe_file_name(&path);
-        let current_slot_count = dialog.slots.len();
-        if let Some(cached) = self.prefetch.get_shared(&path) {
-            let slot_id = format!("print_slot_{current_slot_count}");
-            let (profile, options) = self.print_dialog.as_ref().map_or((None, None), |d| {
-                let opts = d
-                    .soft_proof_profile
-                    .as_ref()
-                    .map(|_| crate::color::SoftProofOptions {
-                        intent: d.soft_proof_intent,
-                        gamut_warning: d.soft_proof_gamut_warning,
-                    });
-                (d.soft_proof_profile.clone(), opts)
-            });
-            let (texture, _) =
-                self.make_print_slot_texture(&cached, &slot_id, profile.as_ref(), options);
-            if let Some(dialog) = self.print_dialog.as_mut()
-                && dialog.dialog_id == dialog_id
-            {
-                dialog.slots.push(PrintSlotData {
-                    name,
-                    image: cached,
-                    offset_x: 0.0,
-                    offset_y: 0.0,
-                    texture,
-                });
-                dialog.selected_slot = dialog.slots.len().saturating_sub(1);
-            }
-            self.request_redraw();
+        let cache_is_full_res = self
+            .prefetch_meta
+            .get(&path)
+            .is_none_or(|(_, reduced)| reduced.is_none());
+        if cache_is_full_res && let Some(cached) = self.prefetch.get_shared(&path) {
+            self.install_print_slot(Some(dialog_id), name, cached);
             return;
         }
         let provenance = playlist.scan_provenance(&path);
@@ -11326,39 +11575,7 @@ impl App {
         match polled {
             JobPoll::Ready(Ok(loaded)) => {
                 let name = prefetch::privacy_safe_file_name(&context.path);
-                let slot_len = self
-                    .print_dialog
-                    .as_ref()
-                    .map_or(0, |dialog| dialog.slots.len());
-                if slot_len < crate::print_layout::MAX_MULTI_PHOTO_TILES {
-                    let (profile, options) = self.print_dialog.as_ref().map_or((None, None), |d| {
-                        let opts =
-                            d.soft_proof_profile
-                                .as_ref()
-                                .map(|_| crate::color::SoftProofOptions {
-                                    intent: d.soft_proof_intent,
-                                    gamut_warning: d.soft_proof_gamut_warning,
-                                });
-                        (d.soft_proof_profile.clone(), opts)
-                    });
-                    let (texture, _) = self.make_print_slot_texture(
-                        &loaded.image,
-                        &format!("print_slot_{slot_len}"),
-                        profile.as_ref(),
-                        options,
-                    );
-                    if let Some(dialog) = self.print_dialog.as_mut() {
-                        dialog.slots.push(PrintSlotData {
-                            name,
-                            image: loaded.image,
-                            offset_x: 0.0,
-                            offset_y: 0.0,
-                            texture,
-                        });
-                        dialog.selected_slot = dialog.slots.len().saturating_sub(1);
-                    }
-                    self.request_redraw();
-                }
+                self.install_print_slot(Some(context.dialog_id), name, loaded.image);
             }
             JobPoll::Ready(Err(error)) if error != "cancelled" => {
                 self.show_status_toast(self.language.fill(
@@ -11404,21 +11621,51 @@ impl App {
                 self.refresh_print_slot_textures();
             }
             crate::ui::UiAction::PrintSoftProofGrayscale => {
-                if let Some(dialog) = self.print_dialog.as_mut() {
+                let previous = self.print_dialog.as_mut().map(|dialog| {
+                    let prev = (
+                        dialog.soft_proof_profile.clone(),
+                        dialog.soft_proof_grayscale,
+                    );
                     dialog.soft_proof_profile =
                         Some(crate::color::SoftProofProfile::grayscale_gamma_2_2());
                     dialog.soft_proof_grayscale = true;
+                    prev
+                });
+                if let Err(reason) = self.try_refresh_print_slot_textures() {
+                    if let (Some(dialog), Some((prev_profile, prev_gray))) =
+                        (self.print_dialog.as_mut(), previous)
+                    {
+                        dialog.soft_proof_profile = prev_profile;
+                        dialog.soft_proof_grayscale = prev_gray;
+                        dialog.sync_soft_proof_out_of_gamut();
+                    }
+                    self.show_toast(self.language.fill(
+                        tr!("Could not load ICC profile: {reason}"),
+                        &[("reason", reason)],
+                    ));
                 }
-                self.refresh_print_slot_textures();
             }
             crate::ui::UiAction::PrintSoftProofLoadIcc => {
                 self.pick_print_soft_proof_icc();
             }
             crate::ui::UiAction::PrintSoftProofSetIntent(intent) => {
-                if let Some(dialog) = self.print_dialog.as_mut() {
+                let previous = self.print_dialog.as_mut().map(|dialog| {
+                    let prev = dialog.soft_proof_intent;
                     dialog.soft_proof_intent = intent;
+                    prev
+                });
+                if let Err(reason) = self.try_refresh_print_slot_textures() {
+                    if let (Some(dialog), Some(prev_intent)) =
+                        (self.print_dialog.as_mut(), previous)
+                    {
+                        dialog.soft_proof_intent = prev_intent;
+                        dialog.sync_soft_proof_out_of_gamut();
+                    }
+                    self.show_toast(self.language.fill(
+                        tr!("Could not load ICC profile: {reason}"),
+                        &[("reason", reason)],
+                    ));
                 }
-                self.refresh_print_slot_textures();
             }
             crate::ui::UiAction::PrintSoftProofSetGamutWarning(enabled) => {
                 if let Some(dialog) = self.print_dialog.as_mut() {
@@ -11647,6 +11894,7 @@ impl App {
                                 offset_x: dialog.slots.get(idx).map_or(0.0, |s| s.offset_x),
                                 offset_y: dialog.slots.get(idx).map_or(0.0, |s| s.offset_y),
                                 texture: None,
+                                out_of_gamut_percent: None,
                             })
                             .collect(),
                         selected_slot: dialog.selected_slot,
@@ -11979,6 +12227,9 @@ impl App {
             self.show_toast(Localized::from_translated_seam(message));
             return;
         }
+        if self.block_if_reduced_preview() {
+            return;
+        }
         if let Some(message) = crop_source_blocker(
             self.language,
             self.session.is_loading(),
@@ -12164,7 +12415,7 @@ impl App {
         if self.current_image.is_none() || self.mosaic.is_active() {
             return;
         }
-        if self.block_if_reduced_preview() {
+        if !self.inspect.clipping_zebras && self.block_if_reduced_preview() {
             return;
         }
         let enabled = self.inspect.toggle_clipping_zebras();
@@ -12181,7 +12432,7 @@ impl App {
         if self.current_image.is_none() || self.mosaic.is_active() {
             return;
         }
-        if self.block_if_reduced_preview() {
+        if !self.inspect.focus_peaking && self.block_if_reduced_preview() {
             return;
         }
         let enabled = self.inspect.toggle_focus_peaking();
@@ -12268,6 +12519,9 @@ impl App {
 
     fn open_resize_dialog(&mut self) {
         if self.block_action_while_busy(BlockedAction::ResizeImage) {
+            return;
+        }
+        if self.block_if_reduced_preview() {
             return;
         }
         if self.session.is_loading() || self.session.load_error.is_some() {
@@ -14740,6 +14994,10 @@ impl ApplicationHandler<UserEvent> for App {
                 };
                 let (save_path_text, save_path_error) = self.save_path_entry();
                 let mut inspect_params = self.inspect.shader_params();
+                if self.presented_reduced_from.is_some() {
+                    inspect_params[0] = 0.0;
+                    inspect_params[1] = 0.0;
+                }
                 inspect_params[3] = self.effective_straighten_degrees().to_radians();
                 self.ensure_presented_histogram();
 
@@ -15868,6 +16126,7 @@ fn apply_print_sheet_and_slot_mutation(dialog: &mut PrintDialogState, action: cr
         crate::ui::UiAction::PrintSelectSlot(index) => {
             if index < dialog.slots.len() {
                 dialog.selected_slot = index;
+                dialog.sync_soft_proof_out_of_gamut();
             }
         }
         crate::ui::UiAction::PrintSetSlotOffset(index, ox, oy) => {
@@ -15886,9 +16145,11 @@ fn apply_print_sheet_and_slot_mutation(dialog: &mut PrintDialogState, action: cr
                     offset_x: 0.0,
                     offset_y: 0.0,
                     texture: first.texture.clone(),
+                    out_of_gamut_percent: first.out_of_gamut_percent,
                 };
                 dialog.slots.push(cloned);
                 dialog.selected_slot = dialog.slots.len().saturating_sub(1);
+                dialog.sync_soft_proof_out_of_gamut();
             }
         }
         crate::ui::UiAction::PrintRemoveSlot(index) => {
@@ -15897,6 +16158,7 @@ fn apply_print_sheet_and_slot_mutation(dialog: &mut PrintDialogState, action: cr
                 dialog.selected_slot = dialog
                     .selected_slot
                     .min(dialog.slots.len().saturating_sub(1));
+                dialog.sync_soft_proof_out_of_gamut();
             }
         }
         crate::ui::UiAction::PrintSetGapText(gap) => {

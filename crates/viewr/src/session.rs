@@ -147,6 +147,14 @@ impl Session {
         self.selected_missing = false;
     }
 
+    /// Record a reduced-resolution preview frame while keeping any active
+    /// foreground full-resolution load running.
+    pub fn set_presented_preview(&mut self, path: PathBuf) {
+        self.presented_path = Some(path);
+        self.clear_load_error();
+        self.selected_missing = false;
+    }
+
     /// Drop the card error, its decoder line, and restore Retry for the next failure.
     pub fn clear_load_error(&mut self) {
         self.load_error = None;
@@ -250,6 +258,28 @@ mod tests {
 
         assert_eq!(session.presented_path, Some(PathBuf::from("selected.png")));
         assert!(!session.is_loading());
+        assert!(session.load_error.is_none());
+        assert!(session.decoder_detail.is_none());
+        assert!(session.load_retry_allowed);
+        assert!(!session.selected_missing);
+    }
+
+    #[test]
+    fn preview_presentation_keeps_foreground_load_running() {
+        let (_sender, receiver) = mpsc::channel();
+        let mut session = Session {
+            load_error: Some("old failure".into()),
+            decoder_detail: Some("format error".into()),
+            load_retry_allowed: false,
+            selected_missing: true,
+            receiver: Some(receiver),
+            ..Session::default()
+        };
+
+        session.set_presented_preview(PathBuf::from("selected.jpg"));
+
+        assert_eq!(session.presented_path, Some(PathBuf::from("selected.jpg")));
+        assert!(session.is_loading());
         assert!(session.load_error.is_none());
         assert!(session.decoder_detail.is_none());
         assert!(session.load_retry_allowed);

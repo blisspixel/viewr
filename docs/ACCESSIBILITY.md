@@ -336,6 +336,11 @@ writes to settle. Restore the prior folder sort afterwards.
 4. Repeat the first rating in the second copy with All selected throughout.
    Moon should remain present and four-starred. Sun and Star stay unrated.
 
+Use the [fixture rating check](PRODUCT-QUALITY.md#candidate-fixture-artifact)
+at steps 2 and 4 (`first`) and step 3 (`second`). Also run PQ-RC-06 on a
+separate copy and record what is announced when the damaged file is selected
+and again when Sun receives five stars.
+
 Use the recording fields below for each OS and screen reader. Attach the
 candidate and fixture digests, observed focus sequence and file outcomes.
 A generated fixture or a passing automation run leaves the human row open.

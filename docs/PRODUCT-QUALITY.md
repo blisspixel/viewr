@@ -139,11 +139,11 @@ session produced each result. Lack of suitable hardware is not a pass; keep the
 row open until the coverage exists.
 
 The v0.6 macOS hardware claim is explicitly Apple Silicon. The aarch64 archive
-must be the macOS record's artifact. The x86_64 macOS archive remains covered by
-native hosted build, tests, archive verification, checksums, and final release
-attestation, while Intel hardware acceptance remains an open manual acceptance
-row alongside the Apple Silicon and original-M1 rows. Do not imply that the v0.6
-record tested Intel hardware.
+must be the macOS record's artifact. Keep the x86_64 macOS archive, its
+checksums and release verification.
+As the [install guide](INSTALL.md) explains, Intel hardware qualification is
+optional for the new baseline. Cross-compilation does not demonstrate an
+Intel runtime result.
 
 Use the Apple M6 Mac mini for direct Apple Silicon performance checks when
 idle. An attached primary display can cover the external session. A headless
@@ -156,6 +156,22 @@ the declared macOS floors. That statement does not complete this row.
 Original M1 runtime qualification and a run on the declared minimum
 operating system are still absent. The hosted `macos-latest` arm64 lane
 and the cross-compiled Intel archive do not fill either gap.
+
+For [#202](https://github.com/blisspixel/viewr/issues/202), retain a separate
+record for each configuration below. One run may cover two rows only when
+the chip, OS and package match both.
+
+| Runtime check | Configuration | Status |
+| --- | --- | --- |
+| Original chip | Original M1, arm64, record exact macOS and package | Not yet recorded |
+| Portable floor | Apple Silicon, macOS 11.0, arm64 archive | Not yet recorded |
+| Bundle floor | Apple Silicon, macOS 12.0, sandbox bundle | Not yet recorded |
+
+Record candidate commit and workflow, toolchain, package SHA-256, chip,
+architecture and OS build. Install and launch normally, open the synthetic
+JPEG and PNG, and record the observed pixels and any startup or worker
+errors. Record the failed-load rating check (PQ-RC-06) on the portable
+archive. Keep a bundle's grants and results tied to its own digest.
 
 ## Candidate fixture artifact
 
@@ -178,6 +194,23 @@ python -B scripts/product_quality_evidence.py fixture-manifest <new-output-direc
 For [two-up culling](ACCESSIBILITY.md#two-up-culling-with-unrated), copy
 `compare/` twice so the Unrated and All runs start with identical JPEGs.
 The two landscapes share a pixel grid and the portrait changes alignment.
+
+After each write settles, run this read-only check against the downloaded
+`product-quality-fixtures` directory and the manifest digest recorded for the
+candidate. Keep disposable copies outside the artifact. Use the original
+filenames and make independent copies, not links.
+
+```text
+python -B scripts/product_quality_evidence.py check-ratings <product-quality-fixtures> <manifest-sha256> <working-folder> <checkpoint>
+```
+
+For PQ-PW-10 use `first` after rating Moon in each folder and `second` after
+rating Star in the Unrated run. Repeat after reopening. For PQ-RC-06 use
+`blocked` before returning to Sun and `recovered` after rating Sun. The check
+compares every byte against the original plus the expected first-write XMP
+segment. A change to that packet format requires review of this check.
+Retain failures with the candidate record. This checks file outcomes only.
+It cannot establish focus, speech, or the hardware used.
 
 Use `browse/1-red.png`, `browse/2-green.png`, and `browse/10-blue.png` for open,
 drop, folder, latest-first selection, and natural-order navigation. Use `sequences/` for page and
@@ -225,6 +258,23 @@ Run the same workflow on every platform.
 | PQ-PW-07 | Spot Heal a disposable `editing/source.png`, finish the tool, use Save As, then Trash the source | Heal success and the continuing top cue identify the in-memory Save As boundary. `Ctrl/Cmd+Shift+S` exports a copy containing the repaired pixels while the source stays unchanged. Delete moves the visible image to Trash, and its routine result stays in top chrome instead of covering the photo. `U` restores the recoverable receipt when the platform can prove it. |
 | PQ-PW-08 | Open `mosaic/01-wide.png`; press Up to enter Full-Image Collage; wait for the group to settle; traverse it with Left and Right; resize between landscape and portrait; toggle fullscreen; use Page Down and Page Up; step Down back to 4 photos and open one with another Down, open another with Enter, and another with a click; repeat entry with `Shift+G`; then cite `twelve_landscape_photos_fill_the_screen_in_justified_rows`, `source_aspects_define_tiles_without_equal_cell_letterboxing`, `collage_accepts_twelve_photos_and_tiny_views_stay_safe`, `collage_tile_enlarges_a_complete_small_image_without_changing_its_aspect`, `no_eviction_insert_rejects_pressure_without_displacing_existing_images`, and `mosaic_loading_announcement_is_stable_until_the_terminal_count` from the candidate workflow | The first Up shows 4 photos, the next Up shows 9, and the next shows 12. At that densest level the first and second groups contain 12 full photos each and the third contains two in natural order. Every photo preserves all four corner markers and its aspect ratio, with no crop or thumbnail substitution. Actual aspect ratios define dense justified rows with narrow gutters, including 3:4 portrait tiles and panoramic tiles, rather than equal empty cells. Complete small sources enlarge inside their exact tiles. Windowed Fit also fills the frame, and a session-only View control can cap that Fit at actual size. The collage reflows only when another complete photo becomes ready. Selection, position-only accessible names, Up entry, Down, Enter, click, groups, fullscreen, and Escape remain coherent. The cited tests prove dense aspect-aware geometry, complete tile enlargement, bounded no-eviction admission, and one stable loading announcement followed by a terminal count; if a real host reaches a memory or display limit, it shows fewer complete photos with the matching explicit status. |
 | PQ-PW-09 | Copy at least 20 images to one disposable folder, open it, then press Delete on each fully presented image as quickly as presentation permits while earlier Trash moves remain active. Press Delete once before a deliberately slow image finishes opening | Every fully presented image is accepted without waiting for the prior platform move and the next neighbor begins presentation immediately. The active count remains visible in top chrome without covering the photo. Platform moves drain in order, the loading image is not admitted and gets an explicit wait reason, a failure stops unsubmitted requests with a path-free count, and `U` refers only to the latest safely recoverable completed move. |
+| PQ-PW-10 | Follow [Two-up culling with Unrated](ACCESSIBILITY.md#two-up-culling-with-unrated) on fresh copies. Check the first and second writes, reopen, then run the All control. | Record focus and embedded XMP for each file. Only 2-moon.jpg changes on the first write. Only 3-star.jpg changes on the second. All retains Moon after rating. Record actual speech separately for each screen reader. |
+| PQ-PW-11 | Open a copy of `compare/1-sun.jpg` and press Ctrl/Cmd+P. Compare Fit and Fill. Set 4 x 6 inch landscape stock and a centered 1.8 inch square crop in Exact size. Cancel the export, then explicitly export a fresh local PDF. | Cancel creates no file. Record the observed PDF page and image bounds in points (432 x 288 and 129.6 x 129.6), crop position and spooler job count (zero). On Windows also cancel the native dialog. On macOS and Linux verify the PDF-only notice. Keep physical output and sandbox checks separate. |
+
+For [#397](https://github.com/blisspixel/viewr/issues/397), inspect the
+exported PDF independently at PQ-PW-11. With symmetric margins, the image
+starts at (151.2, 79.2) points from the bottom left. Check the page size,
+image transform and `/PrintScaling /None` separately. For a physical receipt,
+record printer model, driver, effective stock, printable offsets, scaling and
+borderless settings. At 100% measure both sides in mm and report each signed
+difference from 45.72 mm. Keep the source PDF and driver-produced output
+distinct. Report a missing printer, driver error or unavailable backend
+explicitly. A PDF cannot close the physical row.
+
+Repeat Cancel and export in each sandbox package with its own build digest.
+Record the destination grant, whether the file appeared and the job count.
+Check denial outside the grant with disposable fixtures. Keep these results
+separate from the portable archive and record any unsupported operation.
 
 ### Admin
 
@@ -241,6 +291,7 @@ Run the same workflow on every platform.
 | --- | --- | --- |
 | PQ-RC-01 | Launch directly with `failure/malformed.png` | The empty canvas does not claim a previous image is visible. Retry is not offered for this damaged file. Image Information keeps the decoder line. |
 | PQ-RC-02 | Delete a disposable `editing/source.png` outside viewr | The last good frame stays. A polite status says the selected path no longer names that file. |
+| PQ-RC-06 | Put fresh copies of `compare/1-sun.jpg` and `failure/malformed.png` together. With All and Name order, open Sun and step to the damaged PNG. After the error, press 5. Check both files, then return to Sun, wait for presentation, press 5 and confirm the disclosure if offered. Reopen Sun. | Record the failed selection, visible filename and rating notice. Both files stay unchanged at the blocked step even if Sun remains visible. Only Sun receives 5 stars in XMP after recovery. Record the announcement and readback. |
 
 ### Candidate automated prerequisites
 

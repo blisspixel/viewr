@@ -268,7 +268,10 @@ is not a claim attached retroactively to the immutable published releases.
 2. **Rehearse acceptance.** Generate the checksummed fixture set. Rehearse
    [filtered compare](ACCESSIBILITY.md#two-up-culling-with-unrated) for
    [#364](https://github.com/blisspixel/viewr/issues/364), including the All
-   control. Check layout, keyboard recovery and translated speech in each
+   control. Use the [fixture rating check](PRODUCT-QUALITY.md#candidate-fixture-artifact)
+   for PQ-PW-10 and failed-load recovery (PQ-RC-06). Check print and PDF
+   geometry in PQ-PW-11 separately from physical and sandbox receipts.
+   Check layout, keyboard recovery and translated speech in each
    catalog. Fix failures before freezing. Use the M6 Mac mini for native
    Apple Silicon checks. Keep original M1 runtime compatibility under
    [#202](https://github.com/blisspixel/viewr/issues/202) separate from

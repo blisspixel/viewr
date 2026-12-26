@@ -187,7 +187,9 @@ const TYPE_IFD: u16 = 13;
 
 const TAG_PANASONIC_JPG_FROM_RAW: u16 = 0x002E;
 const TAG_NEW_SUBFILE_TYPE: u16 = 254;
+const TAG_BITS_PER_SAMPLE: u16 = 258;
 const TAG_COMPRESSION: u16 = 259;
+const TAG_CANON_CR2_SLICES: u16 = 0xC640;
 const TAG_STRIP_OFFSETS: u16 = 273;
 const TAG_ORIENTATION: u16 = 274;
 const TAG_STRIP_BYTE_COUNTS: u16 = 279;
@@ -420,6 +422,7 @@ fn tiff_little_endian(bytes: &[u8], flavor: TiffFlavor) -> Option<bool> {
 struct IfdSpanTags {
     flavor: TiffFlavor,
     reduced: bool,
+    is_raw_sensor_ifd: bool,
     compression: Option<u32>,
     jpeg_at: Option<u32>,
     jpeg_len: Option<u32>,
@@ -455,6 +458,9 @@ fn collect_ifd_previews(tags: &IfdSpanTags, previews: &mut Vec<(usize, usize)>) 
         }
         return;
     }
+    if tags.is_raw_sensor_ifd {
+        return;
+    }
     if is_jpeg_compressed || tags.compression.is_none() {
         push_span_pair(previews, tags.jpeg_at, tags.jpeg_len);
     }
@@ -479,6 +485,7 @@ fn parse_tiff_ifd(bytes: &[u8], offset: usize, le: bool, flavor: TiffFlavor) -> 
     let mut tags = IfdSpanTags {
         flavor,
         reduced: false,
+        is_raw_sensor_ifd: false,
         compression: None,
         jpeg_at: None,
         jpeg_len: None,
@@ -494,59 +501,19 @@ fn parse_tiff_ifd(bytes: &[u8], offset: usize, le: bool, flavor: TiffFlavor) -> 
 
     for index in 0..count {
         let entry = table + usize::from(index) * 12;
-        match read_u16(bytes, entry, le)? {
-            TAG_NEW_SUBFILE_TYPE => {
-                tags.reduced =
-                    scalar(bytes, entry, le).is_some_and(|value| value & NEW_SUBFILE_REDUCED != 0);
-            }
-            TAG_COMPRESSION => tags.compression = scalar(bytes, entry, le),
-            TAG_ORIENTATION => {
-                orientation = scalar(bytes, entry, le)
-                    .and_then(|value| u8::try_from(value).ok())
-                    .filter(|value| (1..=8).contains(value));
-            }
-            TAG_JPEG_INTERCHANGE_FORMAT => tags.jpeg_at = scalar(bytes, entry, le),
-            TAG_JPEG_INTERCHANGE_FORMAT_LENGTH => tags.jpeg_len = scalar(bytes, entry, le),
-            TAG_STRIP_OFFSETS => {
-                if let Some(values) = entry_values(bytes, entry, le) {
-                    tags.strip_count = u32::try_from(values.len()).unwrap_or(0);
-                    tags.strip_at = values.first().copied();
-                }
-            }
-            TAG_STRIP_BYTE_COUNTS => {
-                tags.strip_len =
-                    entry_values(bytes, entry, le).and_then(|values| values.first().copied());
-            }
-            TAG_SUB_IFD => {
-                if let Some(values) = entry_values(bytes, entry, le) {
-                    child_ifds.extend(
-                        values
-                            .into_iter()
-                            .map(usize::try_from)
-                            .filter_map(Result::ok)
-                            .filter(|value| *value != 0),
-                    );
-                }
-            }
-            TAG_EXIF_IFD | TAG_OLYMPUS_CAMERA_SETTINGS if flavor == TiffFlavor::Orf => {
-                if let Some(ptr) = scalar(bytes, entry, le).and_then(|v| usize::try_from(v).ok())
-                    && ptr != 0
-                {
-                    child_ifds.push(ptr);
-                }
-            }
-            TAG_OLYMPUS_PREVIEW_START if flavor == TiffFlavor::Orf => {
-                tags.olympus_preview_at = scalar(bytes, entry, le);
-            }
-            TAG_OLYMPUS_PREVIEW_LENGTH if flavor == TiffFlavor::Orf => {
-                tags.olympus_preview_len = scalar(bytes, entry, le);
-            }
-            TAG_PANASONIC_JPG_FROM_RAW if flavor == TiffFlavor::Rw2 => {
-                if let Some(span) = raw_byte_span(bytes, entry, le) {
-                    previews.push(span);
-                }
-            }
-            _ => {}
+        let tag = read_u16(bytes, entry, le)?;
+        if !process_tiff_ifd_entry(
+            bytes,
+            entry,
+            tag,
+            le,
+            flavor,
+            &mut tags,
+            &mut orientation,
+            &mut child_ifds,
+            &mut previews,
+        ) {
+            return None;
         }
     }
 
@@ -561,6 +528,85 @@ fn parse_tiff_ifd(bytes: &[u8], offset: usize, le: bool, flavor: TiffFlavor) -> 
         orientation,
         previews,
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn process_tiff_ifd_entry(
+    bytes: &[u8],
+    entry: usize,
+    tag: u16,
+    le: bool,
+    flavor: TiffFlavor,
+    tags: &mut IfdSpanTags,
+    orientation: &mut Option<u8>,
+    child_ifds: &mut Vec<usize>,
+    previews: &mut Vec<(usize, usize)>,
+) -> bool {
+    match tag {
+        TAG_NEW_SUBFILE_TYPE => {
+            tags.reduced =
+                scalar(bytes, entry, le).is_some_and(|value| value & NEW_SUBFILE_REDUCED != 0);
+        }
+        TAG_OLYMPUS_PREVIEW_LENGTH if flavor == TiffFlavor::Orf => {
+            tags.olympus_preview_len = scalar(bytes, entry, le);
+        }
+        TAG_BITS_PER_SAMPLE => {
+            if let Some(values) = entry_values(bytes, entry, le)
+                && values.iter().any(|&bits| bits > 8)
+            {
+                tags.is_raw_sensor_ifd = true;
+            }
+        }
+        TAG_CANON_CR2_SLICES if flavor == TiffFlavor::Cr2 => {
+            tags.is_raw_sensor_ifd = true;
+        }
+        TAG_COMPRESSION => tags.compression = scalar(bytes, entry, le),
+        TAG_ORIENTATION => {
+            *orientation = scalar(bytes, entry, le)
+                .and_then(|value| u8::try_from(value).ok())
+                .filter(|value| (1..=8).contains(value));
+        }
+        TAG_JPEG_INTERCHANGE_FORMAT => tags.jpeg_at = scalar(bytes, entry, le),
+        TAG_JPEG_INTERCHANGE_FORMAT_LENGTH => tags.jpeg_len = scalar(bytes, entry, le),
+        TAG_STRIP_OFFSETS => {
+            if let Some(values) = entry_values(bytes, entry, le) {
+                tags.strip_count = u32::try_from(values.len()).unwrap_or(0);
+                tags.strip_at = values.first().copied();
+            }
+        }
+        TAG_STRIP_BYTE_COUNTS => {
+            tags.strip_len =
+                entry_values(bytes, entry, le).and_then(|values| values.first().copied());
+        }
+        TAG_SUB_IFD => {
+            if let Some(values) = entry_values(bytes, entry, le) {
+                child_ifds.extend(
+                    values
+                        .into_iter()
+                        .map(usize::try_from)
+                        .filter_map(Result::ok)
+                        .filter(|value| *value != 0),
+                );
+            }
+        }
+        TAG_EXIF_IFD | TAG_OLYMPUS_CAMERA_SETTINGS if flavor == TiffFlavor::Orf => {
+            if let Some(ptr) = scalar(bytes, entry, le).and_then(|v| usize::try_from(v).ok())
+                && ptr != 0
+            {
+                child_ifds.push(ptr);
+            }
+        }
+        TAG_OLYMPUS_PREVIEW_START if flavor == TiffFlavor::Orf => {
+            tags.olympus_preview_at = scalar(bytes, entry, le);
+        }
+        TAG_PANASONIC_JPG_FROM_RAW if flavor == TiffFlavor::Rw2 => {
+            if let Some(span) = raw_byte_span(bytes, entry, le) {
+                previews.push(span);
+            }
+        }
+        _ => {}
+    }
+    true
 }
 
 fn raw_byte_span(bytes: &[u8], entry: usize, le: bool) -> Option<(usize, usize)> {
@@ -927,25 +973,124 @@ fn read_u32(bytes: &[u8], offset: usize, le: bool) -> Option<u32> {
 
 const SPARSE_IFD_FETCH_BYTES: u64 = 4096;
 const SPARSE_CR3_HEADER_FETCH_BYTES: u64 = 64 * 1024;
+const SPARSE_PREVIEW_PROBE_BYTES: u64 = 64 * 1024;
 const SPARSE_COALESCE_GAP_BYTES: u64 = 4096;
 
-fn coalesce_requested_ranges(mut ranges: Vec<ByteRange>, total_len: u64) -> SparsePreviewPlan {
-    ranges.retain(|range| {
+/// Check a bounded prefix of a candidate JPEG preview before pulling the full
+/// strip so lossless `SOF3` sensor RAW planes are discarded without transferring
+/// megabytes over worker IPC.
+fn jpeg_probe_allows_baseline(probe: &[u8]) -> bool {
+    if probe.len() < 4 || probe[0] != 0xFF || probe[1] != 0xD8 {
+        return false;
+    }
+    let mut index = 2_usize;
+    while index < probe.len() {
+        while index < probe.len() && probe[index] != 0xFF {
+            index += 1;
+        }
+        while index < probe.len() && probe[index] == 0xFF {
+            index += 1;
+        }
+        let Some(&marker) = probe.get(index) else {
+            return true;
+        };
+        if marker == 0x00 || marker == 0x01 || (0xD0..=0xD8).contains(&marker) {
+            index += 1;
+            continue;
+        }
+        if marker == 0xD9 {
+            return false;
+        }
+        index += 1;
+        let Some(len_bytes) = probe.get(index..index + 2) else {
+            return true;
+        };
+        let length = usize::from(u16::from_be_bytes([len_bytes[0], len_bytes[1]]));
+        if length < 2 {
+            return false;
+        }
+        if is_sof(marker) {
+            return marker == SOF0;
+        }
+        if marker == 0xDA {
+            // Reached Start of Scan without seeing an SOF marker.
+            return false;
+        }
+        let Some(next) = index.checked_add(length) else {
+            return false;
+        };
+        index = next;
+    }
+    true
+}
+
+fn subtract_served_ranges(ranges: Vec<ByteRange>, sparse: &SparseBytes) -> Vec<ByteRange> {
+    let mut out = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        let mut cursor = range.offset;
+        let end = range.offset.saturating_add(range.len);
+        for (chunk_start, chunk_data) in &sparse.chunks {
+            let chunk_end =
+                chunk_start.saturating_add(u64::try_from(chunk_data.len()).unwrap_or(u64::MAX));
+            if chunk_end <= cursor {
+                continue;
+            }
+            if *chunk_start >= end {
+                break;
+            }
+            if *chunk_start > cursor {
+                out.push(ByteRange {
+                    offset: cursor,
+                    len: *chunk_start - cursor,
+                });
+            }
+            cursor = cursor.max(chunk_end);
+            if cursor >= end {
+                break;
+            }
+        }
+        if cursor < end {
+            out.push(ByteRange {
+                offset: cursor,
+                len: end - cursor,
+            });
+        }
+    }
+    out
+}
+
+fn gap_overlaps_served(sparse: &SparseBytes, start: u64, end: u64) -> bool {
+    if start >= end {
+        return false;
+    }
+    sparse.chunks.iter().any(|(chunk_start, chunk_data)| {
+        let chunk_end =
+            chunk_start.saturating_add(u64::try_from(chunk_data.len()).unwrap_or(u64::MAX));
+        *chunk_start < end && start < chunk_end
+    })
+}
+
+fn coalesce_unserved_ranges(ranges: Vec<ByteRange>, sparse: &SparseBytes) -> SparsePreviewPlan {
+    let total_len = sparse.total_len();
+    let mut unserved = subtract_served_ranges(ranges, sparse);
+    unserved.retain(|range| {
         range.len > 0
             && range
                 .offset
                 .checked_add(range.len)
                 .is_some_and(|end| end <= total_len)
     });
-    if ranges.is_empty() {
+    if unserved.is_empty() {
         return SparsePreviewPlan::NoPreview;
     }
-    ranges.sort_by_key(|range| (range.offset, range.len));
-    let mut merged: Vec<ByteRange> = Vec::with_capacity(ranges.len());
-    for range in ranges {
+    unserved.sort_by_key(|range| (range.offset, range.len));
+    let mut merged: Vec<ByteRange> = Vec::with_capacity(unserved.len());
+    for range in unserved {
         if let Some(last) = merged.last_mut() {
             let last_end = last.offset.saturating_add(last.len);
-            if range.offset <= last_end.saturating_add(SPARSE_COALESCE_GAP_BYTES) {
+            if range.offset <= last_end.saturating_add(SPARSE_COALESCE_GAP_BYTES)
+                && !gap_overlaps_served(sparse, last_end, range.offset)
+            {
                 let new_end = last_end.max(range.offset.saturating_add(range.len));
                 last.len = new_end - last.offset;
                 continue;
@@ -980,12 +1125,12 @@ fn plan_sparse_raf(sparse: &SparseBytes) -> SparsePreviewPlan {
         return SparsePreviewPlan::NoPreview;
     }
     let Some(header) = sparse.slice(0, RAF_MIN_DATA_OFFSET) else {
-        return coalesce_requested_ranges(
+        return coalesce_unserved_ranges(
             vec![ByteRange {
                 offset: 0,
                 len: u64::try_from(RAF_MIN_DATA_OFFSET).unwrap_or(92),
             }],
-            total,
+            sparse,
         );
     };
     if &header[..RAF_HEADER.len()] != RAF_HEADER {
@@ -1009,12 +1154,12 @@ fn plan_sparse_raf(sparse: &SparseBytes) -> SparsePreviewPlan {
         return SparsePreviewPlan::FallbackWholeFile;
     };
     let Some(jpeg) = sparse.slice(offset, len) else {
-        return coalesce_requested_ranges(
+        return coalesce_unserved_ranges(
             vec![ByteRange {
                 offset,
                 len: len_u64,
             }],
-            total,
+            sparse,
         );
     };
     let Some((width, height)) = baseline_size(jpeg) else {
@@ -1046,7 +1191,7 @@ fn plan_sparse_tiff(sparse: &SparseBytes, flavor: TiffFlavor) -> SparsePreviewPl
         return SparsePreviewPlan::NoPreview;
     }
     let Some(header) = sparse.slice(0, 8) else {
-        return coalesce_requested_ranges(vec![ByteRange { offset: 0, len: 8 }], total);
+        return coalesce_unserved_ranges(vec![ByteRange { offset: 0, len: 8 }], sparse);
     };
     let Some(le) = tiff_little_endian(header, flavor) else {
         return SparsePreviewPlan::NoPreview;
@@ -1095,9 +1240,20 @@ fn plan_sparse_tiff(sparse: &SparseBytes, flavor: TiffFlavor) -> SparsePreviewPl
     }
 
     if !missing.is_empty() {
-        return coalesce_requested_ranges(missing, total);
+        return coalesce_unserved_ranges(missing, sparse);
     }
 
+    resolve_sparse_tiff_candidates(sparse, flavor, candidate_spans, ifd0_orientation, missing)
+}
+
+fn resolve_sparse_tiff_candidates(
+    sparse: &SparseBytes,
+    flavor: TiffFlavor,
+    candidate_spans: Vec<(u64, u64)>,
+    ifd0_orientation: Option<u8>,
+    mut missing: Vec<ByteRange>,
+) -> SparsePreviewPlan {
+    let total = sparse.total_len();
     let mut found = Vec::new();
     for (start, len_u64) in candidate_spans {
         if len_u64 == 0 || start.checked_add(len_u64).is_none_or(|end| end > total) {
@@ -1116,6 +1272,22 @@ fn plan_sparse_tiff(sparse: &SparseBytes, flavor: TiffFlavor) -> SparsePreviewPl
                     container_orientation: ifd0_orientation,
                 });
             }
+        } else if !matches!(flavor, TiffFlavor::ReducedOnly) && len_u64 > SPARSE_PREVIEW_PROBE_BYTES
+        {
+            let probe_len = usize::try_from(SPARSE_PREVIEW_PROBE_BYTES).unwrap_or(64 * 1024);
+            if let Some(probe) = sparse.slice(start, probe_len) {
+                if jpeg_probe_allows_baseline(probe) {
+                    missing.push(ByteRange {
+                        offset: start,
+                        len: len_u64,
+                    });
+                }
+            } else {
+                missing.push(ByteRange {
+                    offset: start,
+                    len: SPARSE_PREVIEW_PROBE_BYTES,
+                });
+            }
         } else {
             missing.push(ByteRange {
                 offset: start,
@@ -1125,7 +1297,7 @@ fn plan_sparse_tiff(sparse: &SparseBytes, flavor: TiffFlavor) -> SparsePreviewPl
     }
 
     if !missing.is_empty() {
-        return coalesce_requested_ranges(missing, total);
+        return coalesce_unserved_ranges(missing, sparse);
     }
     if found.is_empty() {
         return SparsePreviewPlan::NoPreview;
@@ -1223,6 +1395,19 @@ fn process_sparse_tiff_entry(
             acc.tags.reduced = sparse_scalar(sparse, entry, le, &mut acc.missing)
                 .is_some_and(|value| value & NEW_SUBFILE_REDUCED != 0);
         }
+        TAG_OLYMPUS_PREVIEW_LENGTH if flavor == TiffFlavor::Orf => {
+            acc.tags.olympus_preview_len = sparse_scalar(sparse, entry, le, &mut acc.missing);
+        }
+        TAG_BITS_PER_SAMPLE => {
+            if let Some(values) = sparse_entry_values(sparse, entry, le, &mut acc.missing)
+                && values.iter().any(|&bits| bits > 8)
+            {
+                acc.tags.is_raw_sensor_ifd = true;
+            }
+        }
+        TAG_CANON_CR2_SLICES if flavor == TiffFlavor::Cr2 => {
+            acc.tags.is_raw_sensor_ifd = true;
+        }
         TAG_COMPRESSION => {
             acc.tags.compression = sparse_scalar(sparse, entry, le, &mut acc.missing);
         }
@@ -1266,9 +1451,6 @@ fn process_sparse_tiff_entry(
         }
         TAG_OLYMPUS_PREVIEW_START if flavor == TiffFlavor::Orf => {
             acc.tags.olympus_preview_at = sparse_scalar(sparse, entry, le, &mut acc.missing);
-        }
-        TAG_OLYMPUS_PREVIEW_LENGTH if flavor == TiffFlavor::Orf => {
-            acc.tags.olympus_preview_len = sparse_scalar(sparse, entry, le, &mut acc.missing);
         }
         TAG_PANASONIC_JPG_FROM_RAW if flavor == TiffFlavor::Rw2 => {
             if let Some((kind, value_count, value_offset)) = sparse
@@ -1336,6 +1518,7 @@ fn parse_sparse_tiff_ifd(
         tags: IfdSpanTags {
             flavor,
             reduced: false,
+            is_raw_sensor_ifd: false,
             compression: None,
             jpeg_at: None,
             jpeg_len: None,
@@ -1509,6 +1692,7 @@ struct SparseCr3Walk {
     candidate_spans: Vec<(u64, u64)>,
     missing: Vec<ByteRange>,
     orientation: Option<u8>,
+    orientation_requires_fallback: bool,
 }
 
 fn handle_sparse_cr3_box(
@@ -1567,17 +1751,21 @@ fn handle_sparse_cr3_box(
             }
         }
         b"CMT1" => {
-            if walk.orientation.is_none()
-                && let Ok(cmt_len) = usize::try_from(bx.box_end - bx.payload_start)
-                && cmt_len <= 256 * 1024
-            {
-                if let Some(cmt) = sparse.slice(bx.payload_start, cmt_len) {
-                    walk.orientation = tiff_ifd0_orientation(cmt);
+            if walk.orientation.is_none() {
+                let cmt_bytes = bx.box_end - bx.payload_start;
+                if let Ok(cmt_len) = usize::try_from(cmt_bytes)
+                    && cmt_len <= 256 * 1024
+                {
+                    if let Some(cmt) = sparse.slice(bx.payload_start, cmt_len) {
+                        walk.orientation = tiff_ifd0_orientation(cmt);
+                    } else {
+                        walk.missing.push(ByteRange {
+                            offset: bx.payload_start,
+                            len: cmt_bytes,
+                        });
+                    }
                 } else {
-                    walk.missing.push(ByteRange {
-                        offset: bx.payload_start,
-                        len: bx.box_end - bx.payload_start,
-                    });
+                    walk.orientation_requires_fallback = true;
                 }
             }
         }
@@ -1619,7 +1807,7 @@ fn plan_sparse_cr3(sparse: &SparseBytes) -> SparsePreviewPlan {
     let total = sparse.total_len();
     let start = match sparse_cr3_ftyp_start(sparse) {
         SparseCr3Ftyp::Start(offset) => offset,
-        SparseCr3Ftyp::Need(range) => return coalesce_requested_ranges(vec![range], total),
+        SparseCr3Ftyp::Need(range) => return coalesce_unserved_ranges(vec![range], sparse),
         SparseCr3Ftyp::Invalid => return SparsePreviewPlan::NoPreview,
     };
 
@@ -1629,6 +1817,7 @@ fn plan_sparse_cr3(sparse: &SparseBytes) -> SparsePreviewPlan {
         candidate_spans: Vec::new(),
         missing: Vec::new(),
         orientation: None,
+        orientation_requires_fallback: false,
     };
     let mut boxes_seen = 0_usize;
 
@@ -1658,8 +1847,12 @@ fn plan_sparse_cr3(sparse: &SparseBytes) -> SparsePreviewPlan {
         handle_sparse_cr3_box(sparse, &bx, child_depth, &mut walk);
     }
 
+    if walk.orientation_requires_fallback {
+        return SparsePreviewPlan::FallbackWholeFile;
+    }
+
     if !walk.missing.is_empty() {
-        return coalesce_requested_ranges(walk.missing, total);
+        return coalesce_unserved_ranges(walk.missing, sparse);
     }
 
     let mut found = Vec::new();
@@ -1685,7 +1878,7 @@ fn plan_sparse_cr3(sparse: &SparseBytes) -> SparsePreviewPlan {
         }
     }
     if !walk.missing.is_empty() {
-        return coalesce_requested_ranges(walk.missing, total);
+        return coalesce_unserved_ranges(walk.missing, sparse);
     }
     if found.is_empty() {
         return SparsePreviewPlan::NoPreview;
@@ -2047,10 +2240,23 @@ mod tests {
             full[..prefix_len.min(full.len())].to_vec(),
         );
         let mut bytes_read = prefix_len.min(full.len());
+        let mut served_intervals: Vec<(u64, u64)> = if bytes_read > 0 {
+            vec![(0, u64::try_from(bytes_read).unwrap())]
+        } else {
+            Vec::new()
+        };
         for _ in 0..=crate::MAX_RANGE_ROUNDS {
             match super::plan_sparse_raw_previews(format, &sparse) {
                 super::SparsePreviewPlan::NeedRanges(ranges) => {
                     for range in ranges {
+                        let end = range.offset.checked_add(range.len).unwrap();
+                        assert!(
+                            !served_intervals
+                                .iter()
+                                .any(|&(s, e)| range.offset < e && s < end),
+                            "sparse planner re-requested overlapping range {range:?} against served {served_intervals:?}"
+                        );
+                        served_intervals.push((range.offset, end));
                         let start = usize::try_from(range.offset).unwrap();
                         let len = usize::try_from(range.len).unwrap();
                         sparse.add_chunk(range.offset, full[start..start + len].to_vec());
@@ -2163,5 +2369,130 @@ mod tests {
             }
             other => panic!("expected Ready for sparse DNG, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn sparse_cr2_skips_sof3_sensor_strip_and_cr3_large_cmt1_falls_back() {
+        let preview_jpeg = synthetic_baseline_jpeg(1600, 1200);
+        // Synthetic CR2: IFD0 points to baseline preview; IFD1 has a 10 MiB SOF3 strip.
+        let mut cr2 = Vec::new();
+        cr2.extend_from_slice(b"II");
+        cr2.extend_from_slice(&42_u16.to_le_bytes());
+        cr2.extend_from_slice(&8_u32.to_le_bytes());
+        let push_entry = |buf: &mut Vec<u8>, tag: u16, kind: u16, count: u32, val: u32| {
+            buf.extend_from_slice(&tag.to_le_bytes());
+            buf.extend_from_slice(&kind.to_le_bytes());
+            buf.extend_from_slice(&count.to_le_bytes());
+            buf.extend_from_slice(&val.to_le_bytes());
+        };
+        let preview_at = 256_u32;
+        let ifd1_at = 128_u32;
+        let raw_strip_at = 1024_u32;
+        let raw_strip_len = 10_u32 * 1024 * 1024;
+        // IFD0 at 8: 3 entries (compression, jpeg offset, jpeg len) -> next = ifd1_at.
+        cr2.extend_from_slice(&3_u16.to_le_bytes());
+        push_entry(&mut cr2, 259, 3, 1, 6);
+        push_entry(&mut cr2, 513, 4, 1, preview_at);
+        push_entry(
+            &mut cr2,
+            514,
+            4,
+            1,
+            u32::try_from(preview_jpeg.len()).unwrap(),
+        );
+        cr2.extend_from_slice(&ifd1_at.to_le_bytes());
+        // IFD1 at 128: single JPEG-compressed strip pointing to 10 MiB SOF3 sensor data (no 0xC640 tag, testing header probe!).
+        cr2.resize(usize::try_from(ifd1_at).unwrap(), 0);
+        cr2.extend_from_slice(&3_u16.to_le_bytes());
+        push_entry(&mut cr2, 259, 3, 1, 6);
+        push_entry(&mut cr2, 273, 4, 1, raw_strip_at);
+        push_entry(&mut cr2, 279, 4, 1, raw_strip_len);
+        cr2.extend_from_slice(&0_u32.to_le_bytes());
+        // Baseline preview at 256.
+        cr2.resize(usize::try_from(preview_at).unwrap(), 0);
+        cr2.extend_from_slice(&preview_jpeg);
+        // 10 MiB SOF3 lossless RAW strip starting at 1024.
+        cr2.resize(usize::try_from(raw_strip_at).unwrap(), 0);
+        cr2.extend_from_slice(&[0xFF, 0xD8, 0xFF, 0xC3, 0x00, 0x0B, 0x0E]);
+        cr2.resize(usize::try_from(raw_strip_at + raw_strip_len).unwrap(), 0);
+
+        let (cr2_plan, cr2_read) = run_sparse_against_buffer("cr2", &cr2, 256);
+        assert!(
+            cr2_read < 256 * 1024,
+            "CR2 must probe SOF3 strip instead of reading 10 MiB, read {cr2_read}"
+        );
+        match cr2_plan {
+            super::SparsePreviewPlan::Ready(candidates) => {
+                assert_eq!(candidates.len(), 1);
+                assert_eq!(candidates[0].offset, u64::from(preview_at));
+            }
+            other => panic!("expected Ready with preview JPEG, got {other:?}"),
+        }
+
+        // Synthetic CR3 with CMT1 > 256 KiB must return FallbackWholeFile instead of losing orientation.
+        let mut cr3 = Vec::new();
+        cr3.extend_from_slice(&24_u32.to_be_bytes());
+        cr3.extend_from_slice(b"ftypcrx \0\0\0\x01crx isom");
+        let cmt_payload_len = 256 * 1024 + 64;
+        let cmt_box_len = u32::try_from(8 + cmt_payload_len).unwrap();
+        let uuid_len = u32::try_from(8 + 16 + (8 + cmt_payload_len)).unwrap();
+        cr3.extend_from_slice(&uuid_len.to_be_bytes());
+        cr3.extend_from_slice(b"uuid");
+        cr3.extend_from_slice(&CR3_UUID_META);
+        cr3.extend_from_slice(&cmt_box_len.to_be_bytes());
+        cr3.extend_from_slice(b"CMT1");
+        cr3.resize(cr3.len() + cmt_payload_len, 0);
+
+        let (cr3_plan, _) = run_sparse_against_buffer("cr3", &cr3, 256);
+        assert_eq!(cr3_plan, super::SparsePreviewPlan::FallbackWholeFile);
+    }
+
+    #[test]
+    fn sparse_planner_never_re_requests_prefix_or_bridges_served_gap() {
+        // RAF preview starting inside initial prefix and extending past it must never overlap prefix.
+        let jpeg = synthetic_baseline_jpeg(1600, 1200);
+        let mut raf = vec![0_u8; 4096];
+        raf[..RAF_HEADER.len()].copy_from_slice(RAF_HEADER);
+        let preview_offset = 128_u32;
+        let preview_len = 512_u32;
+        let mut padded_jpeg = jpeg;
+        padded_jpeg.resize(usize::try_from(preview_len).unwrap(), 0xD9);
+        raf[84..88].copy_from_slice(&preview_offset.to_be_bytes());
+        raf[88..92].copy_from_slice(&preview_len.to_be_bytes());
+        raf[usize::try_from(preview_offset).unwrap()
+            ..usize::try_from(preview_offset + preview_len).unwrap()]
+            .copy_from_slice(&padded_jpeg);
+
+        let (raf_plan, _) = run_sparse_against_buffer("raf", &raf, 256);
+        assert!(matches!(raf_plan, super::SparsePreviewPlan::Ready(_)));
+
+        // Coalescer must not bridge two unserved spans across a served chunk <= 4096 bytes.
+        let mut sparse = super::SparseBytes::new(16_384, vec![0_u8; 256]);
+        sparse.add_chunk(4096, vec![0_u8; 256]);
+        match super::coalesce_unserved_ranges(
+            vec![
+                crate::ByteRange {
+                    offset: 3000,
+                    len: 1096,
+                },
+                crate::ByteRange {
+                    offset: 4352,
+                    len: 1024,
+                },
+            ],
+            &sparse,
+        ) {
+            super::SparsePreviewPlan::NeedRanges(ranges) => {
+                assert_eq!(ranges.len(), 2, "must not bridge served chunk: {ranges:?}");
+                assert_eq!(ranges[0].offset + ranges[0].len, 4096);
+                assert_eq!(ranges[1].offset, 4352);
+            }
+            other => panic!("expected split NeedRanges, got {other:?}"),
+        }
+
+        // Standalone TEM (0x01) marker before SOF3 must still be rejected by probe.
+        assert!(!super::jpeg_probe_allows_baseline(&[
+            0xFF, 0xD8, 0xFF, 0x01, 0xFF, 0xC3, 0x00, 0x0B
+        ]));
     }
 }

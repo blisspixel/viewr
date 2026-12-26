@@ -131,7 +131,11 @@ pub(crate) fn load_via_worker_ranged_preview(
             ranges,
             digest,
         } => {
-            source.set_ranged_witness(ranges, digest);
+            source
+                .set_ranged_witness(ranges, total_len, digest)
+                .map_err(|error| {
+                    Error::Decode(format!("failed to attach ranged content witness: {error}"))
+                })?;
             finish_worker_output(output, generation)
         }
         RangedWorkerOutcome::FallbackWholeFile => {
@@ -207,7 +211,12 @@ fn exchange_ranged_preview_with_worker(
         total_len.min(u64::try_from(viewr_protocol::MAX_RAW_PREFIX_BYTES).unwrap_or(u64::MAX));
     let prefix = read_exact_range_from_file(&mut file, 0, prefix_len, total_len)?;
     let mut witnessed_ranges: Vec<(u64, u64)> = vec![(0, prefix_len)];
-    let mut witnessed_chunks: Vec<Vec<u8>> = vec![prefix.clone()];
+    let mut served_intervals: Vec<(u64, u64)> = vec![(0, prefix_len)];
+    let mut hasher = crate::fs::WitnessHasher::new()
+        .map_err(|error| Error::Decode(format!("failed to initialize ranged witness: {error}")))?;
+    hasher.update(&prefix).map_err(|error| {
+        Error::Decode(format!("failed to witness ranged worker input: {error}"))
+    })?;
 
     viewr_protocol::write_ranged_preview_start(&mut worker.stdin, format, total_len, &prefix)
         .map_err(|error| Error::Decode(format!("failed to send ranged worker input: {error}")))?;
@@ -218,7 +227,7 @@ fn exchange_ranged_preview_with_worker(
     drop(prefix);
 
     let mut total_served = 0_u64;
-    for _round in 0..=viewr_protocol::MAX_RANGE_ROUNDS {
+    for round in 0..=viewr_protocol::MAX_RANGE_ROUNDS {
         let response = viewr_protocol::read_worker_response(&mut worker.stdout)
             .map_err(|error| Error::Decode(format!("failed to read worker response: {error}")))?;
         match response {
@@ -228,8 +237,7 @@ fn exchange_ranged_preview_with_worker(
                 color_profile,
             } => {
                 let output = receive_pixel_stream(worker, width, height, color_profile)?;
-                let slices: Vec<&[u8]> = witnessed_chunks.iter().map(Vec::as_slice).collect();
-                let digest = crate::fs::sha256_slices(&slices).map_err(|error| {
+                let digest = hasher.finish().map_err(|error| {
                     Error::Decode(format!("failed to witness ranged worker input: {error}"))
                 })?;
                 return Ok(RangedWorkerOutcome::Decoded {
@@ -239,29 +247,21 @@ fn exchange_ranged_preview_with_worker(
                 });
             }
             viewr_protocol::WorkerResponse::NeedRanges(ranges) => {
-                let mut reply_chunks = Vec::with_capacity(ranges.len());
-                for range in ranges {
-                    total_served = total_served
-                        .checked_add(range.len)
-                        .filter(|&sum| sum <= viewr_protocol::MAX_TOTAL_RANGE_BYTES)
-                        .ok_or_else(|| {
-                            Error::Decode("worker exceeded ranged preview byte limit".into())
-                        })?;
-                    let bytes =
-                        read_exact_range_from_file(&mut file, range.offset, range.len, total_len)?;
-                    witnessed_ranges.push((range.offset, range.len));
-                    witnessed_chunks.push(bytes.clone());
-                    reply_chunks.push(viewr_protocol::RangeChunk {
-                        offset: range.offset,
-                        bytes,
-                    });
+                if round == viewr_protocol::MAX_RANGE_ROUNDS {
+                    return Err(Error::Decode(
+                        "worker exceeded ranged preview round limit".into(),
+                    ));
                 }
-                viewr_protocol::write_range_reply(&mut worker.stdin, &reply_chunks).map_err(
-                    |error| Error::Decode(format!("failed to send worker range reply: {error}")),
+                serve_worker_range_round(
+                    worker,
+                    &mut file,
+                    total_len,
+                    ranges,
+                    &mut total_served,
+                    &mut witnessed_ranges,
+                    &mut served_intervals,
+                    &mut hasher,
                 )?;
-                worker.stdin.flush().map_err(|error| {
-                    Error::Decode(format!("failed to flush worker range reply: {error}"))
-                })?;
             }
             viewr_protocol::WorkerResponse::FallbackWholeFile => {
                 return Ok(RangedWorkerOutcome::FallbackWholeFile);
@@ -279,6 +279,57 @@ fn exchange_ranged_preview_with_worker(
     Err(Error::Decode(
         "worker exceeded ranged preview round limit".into(),
     ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn serve_worker_range_round(
+    worker: &mut DaemonWorker,
+    file: &mut std::fs::File,
+    total_len: u64,
+    ranges: Vec<viewr_protocol::ByteRange>,
+    total_served: &mut u64,
+    witnessed_ranges: &mut Vec<(u64, u64)>,
+    served_intervals: &mut Vec<(u64, u64)>,
+    hasher: &mut crate::fs::WitnessHasher,
+) -> Result<(), Error> {
+    use std::io::Write;
+
+    let mut reply_chunks = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        let end = range
+            .offset
+            .checked_add(range.len)
+            .filter(|&end| range.len > 0 && end <= total_len)
+            .ok_or_else(|| Error::Decode("worker requested out-of-bounds byte range".into()))?;
+        if served_intervals
+            .iter()
+            .any(|&(s, e)| range.offset < e && s < end)
+        {
+            return Err(Error::Decode(
+                "worker requested duplicate or overlapping byte range".into(),
+            ));
+        }
+        *total_served = total_served
+            .checked_add(range.len)
+            .filter(|&sum| sum <= viewr_protocol::MAX_TOTAL_RANGE_BYTES)
+            .ok_or_else(|| Error::Decode("worker exceeded ranged preview byte limit".into()))?;
+        let bytes = read_exact_range_from_file(file, range.offset, range.len, total_len)?;
+        hasher.update(&bytes).map_err(|error| {
+            Error::Decode(format!("failed to witness ranged worker input: {error}"))
+        })?;
+        witnessed_ranges.push((range.offset, range.len));
+        served_intervals.push((range.offset, end));
+        reply_chunks.push(viewr_protocol::RangeChunk {
+            offset: range.offset,
+            bytes,
+        });
+    }
+    viewr_protocol::write_range_reply(&mut worker.stdin, &reply_chunks)
+        .map_err(|error| Error::Decode(format!("failed to send worker range reply: {error}")))?;
+    worker
+        .stdin
+        .flush()
+        .map_err(|error| Error::Decode(format!("failed to flush worker range reply: {error}")))
 }
 
 /// Verify that the packaged worker can start and complete one bounded IPC request.

@@ -843,6 +843,7 @@ fn validate_byte_ranges(ranges: &[ByteRange], kind: io::ErrorKind) -> io::Result
         ));
     }
     let mut total_bytes = 0_u64;
+    let mut prev_end: Option<u64> = None;
     for range in ranges {
         if range.len == 0 {
             return Err(io::Error::new(
@@ -859,6 +860,13 @@ fn validate_byte_ranges(ranges: &[ByteRange], kind: io::ErrorKind) -> io::Result
                 "requested byte range exceeds container safety limit",
             ));
         }
+        if prev_end.is_some_and(|prev| range.offset < prev) {
+            return Err(io::Error::new(
+                kind,
+                "requested byte ranges must be strictly sorted and non-overlapping",
+            ));
+        }
+        prev_end = Some(end);
         total_bytes = total_bytes
             .checked_add(range.len)
             .filter(|&sum| sum <= MAX_TOTAL_RANGE_BYTES)
@@ -1354,5 +1362,58 @@ mod tests {
             .is_err()
         );
         assert!(super::write_range_reply(&mut Vec::new(), &[]).is_err());
+    }
+
+    #[test]
+    fn ranged_preview_rejects_unsorted_duplicate_and_overlapping_ranges() {
+        // Unsorted, duplicate, and overlapping ranges must be rejected.
+        assert!(
+            write_worker_response(
+                &mut Vec::new(),
+                &WorkerResponse::NeedRanges(vec![
+                    super::ByteRange {
+                        offset: 2048,
+                        len: 64,
+                    },
+                    super::ByteRange {
+                        offset: 1024,
+                        len: 64,
+                    },
+                ])
+            )
+            .is_err()
+        );
+        assert!(
+            write_worker_response(
+                &mut Vec::new(),
+                &WorkerResponse::NeedRanges(vec![
+                    super::ByteRange {
+                        offset: 1024,
+                        len: 128,
+                    },
+                    super::ByteRange {
+                        offset: 1100,
+                        len: 64,
+                    },
+                ])
+            )
+            .is_err()
+        );
+        assert!(
+            write_worker_response(
+                &mut Vec::new(),
+                &WorkerResponse::NeedRanges(vec![
+                    super::ByteRange {
+                        offset: 1024,
+                        len: 64,
+                    },
+                    super::ByteRange {
+                        offset: 1024,
+                        len: 64,
+                    },
+                ])
+            )
+            .is_err()
+        );
     }
 }

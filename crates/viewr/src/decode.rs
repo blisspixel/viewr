@@ -1088,6 +1088,12 @@ struct RawScaledJpeg {
     orientation: image::metadata::Orientation,
 }
 
+struct DecodedWithMeta {
+    image: DecodedImage,
+    reduced_from: Option<(u32, u32)>,
+    has_transparency: bool,
+}
+
 impl DecodedImage {
     /// Decode the image at `path`, choosing the format by content then extension.
     ///
@@ -1367,58 +1373,113 @@ impl DecodedImage {
             opened.map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
 
         let started = Instant::now();
-        let mut reduced_from = None;
-        let result = if use_ranged_raw {
-            crate::sandbox::load_via_worker_ranged_preview(path, &mut source_owned, generation)
-        } else {
-            let file = source_owned
-                .clone_for_decode()
-                .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
-            if matches!(route, DecodeRoute::SandboxedWorker) {
-                crate::sandbox::load_via_worker(path, file, generation)
-            } else if ext == "jxl" {
-                Self::load_jxl(file, generation)
-            } else if ext == "svg" {
-                Self::load_svg(file, generation)
-            } else if ext == "ico" {
-                Self::load_ico(file, generation)
-            } else if let Some(hint) = scale_hint
-                && matches!(ext.as_str(), "jpg" | "jpeg")
-            {
-                Self::load_scaled_jpeg_or_full(path, file, hint, generation).map(
-                    |(img, reduced)| {
-                        reduced_from = reduced;
-                        img
-                    },
-                )
-            } else {
-                Self::load_core_image(path, file, generation)
-            }
-        };
+        let result = Self::decode_route_with_meta(
+            path,
+            &ext,
+            route,
+            use_ranged_raw,
+            &mut source_owned,
+            scale_hint,
+            generation,
+        );
         let duration = started.elapsed();
         let source = Arc::new(source_owned);
 
         before_publish();
-        if !source.version_is_current_while(|| generation.is_current()) {
-            return Ok(None);
+        let DecodedWithMeta {
+            mut image,
+            reduced_from,
+            has_transparency,
+        } = match result {
+            Ok(decoded) => {
+                if !source.version_is_current_while(|| generation.is_current()) {
+                    return Ok(None);
+                }
+                decoded
+            }
+            Err(error) => {
+                if !source.error_source_is_current_while(|| generation.is_current()) {
+                    return Ok(None);
+                }
+                return Err(error);
+            }
+        };
+        image.decode_proof = Some(DecodeProof { duration, route });
+        Ok(Some(LoadedImage {
+            image: Arc::new(image),
+            source,
+            has_transparency,
+            reduced_from,
+        }))
+    }
+
+    fn decode_route_with_meta(
+        path: &Path,
+        ext: &str,
+        route: DecodeRoute,
+        use_ranged_raw: bool,
+        source_owned: &mut crate::fs::ImageSource,
+        scale_hint: Option<JpegScaleHint>,
+        generation: DecodeGeneration<'_>,
+    ) -> Result<DecodedWithMeta, Error> {
+        if use_ranged_raw {
+            let image =
+                crate::sandbox::load_via_worker_ranged_preview(path, source_owned, generation)?;
+            return Ok(DecodedWithMeta {
+                image,
+                reduced_from: None,
+                has_transparency: false,
+            });
         }
-        result.map(|mut image| {
-            let known_opaque_format = matches!(
-                ext.as_str(),
-                "jpg" | "jpeg" | "bmp" | "ppm" | "pgm" | "pbm" | "pnm" | "hdr"
-            ) || crate::fs::is_embedded_preview_candidate(path);
-            let has_transparency = if known_opaque_format {
-                false
-            } else {
-                crate::image_info::rgba_has_transparency(&image.rgba)
-            };
-            image.decode_proof = Some(DecodeProof { duration, route });
-            Some(LoadedImage {
-                image: Arc::new(image),
-                source,
+        let file = source_owned
+            .clone_for_decode()
+            .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
+        if matches!(route, DecodeRoute::SandboxedWorker) {
+            let image = crate::sandbox::load_via_worker(path, file, generation)?;
+            let has_transparency = crate::image_info::rgba_has_transparency(&image.rgba);
+            return Ok(DecodedWithMeta {
+                image,
+                reduced_from: None,
                 has_transparency,
-                reduced_from,
-            })
+            });
+        }
+        if ext == "jxl" {
+            let image = Self::load_jxl(file, generation)?;
+            let has_transparency = crate::image_info::rgba_has_transparency(&image.rgba);
+            return Ok(DecodedWithMeta {
+                image,
+                reduced_from: None,
+                has_transparency,
+            });
+        }
+        if ext == "svg" {
+            let image = Self::load_svg(file, generation)?;
+            let has_transparency = crate::image_info::rgba_has_transparency(&image.rgba);
+            return Ok(DecodedWithMeta {
+                image,
+                reduced_from: None,
+                has_transparency,
+            });
+        }
+        if ext == "ico" {
+            let image = Self::load_ico(file, generation)?;
+            let has_transparency = crate::image_info::rgba_has_transparency(&image.rgba);
+            return Ok(DecodedWithMeta {
+                image,
+                reduced_from: None,
+                has_transparency,
+            });
+        }
+        if let Some(hint) = scale_hint
+            && matches!(ext, "jpg" | "jpeg")
+        {
+            return Self::load_scaled_jpeg_or_full(path, file, hint, generation);
+        }
+        let (image, has_transparency) = Self::load_core_image_with_opacity(path, file, generation)?;
+        Ok(DecodedWithMeta {
+            image,
+            reduced_from: None,
+            has_transparency,
         })
     }
 
@@ -1427,7 +1488,7 @@ impl DecodedImage {
         file: impl Read + Seek,
         hint: JpegScaleHint,
         generation: DecodeGeneration<'_>,
-    ) -> Result<(Self, Option<(u32, u32)>), Error> {
+    ) -> Result<DecodedWithMeta, Error> {
         let mut reader = GenerationReader::new(
             BufReader::with_capacity(DECODE_READ_BUFFER_BYTES, file),
             generation,
@@ -1444,8 +1505,13 @@ impl DecodedImage {
             .rewind()
             .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
         if magic_len < 2 || magic != [0xFF, 0xD8] {
-            return Self::load_core_image(path, reader.inner.into_inner(), generation)
-                .map(|image| (image, None));
+            let (image, has_transparency) =
+                Self::load_core_image_with_opacity(path, reader.inner.into_inner(), generation)?;
+            return Ok(DecodedWithMeta {
+                image,
+                reduced_from: None,
+                has_transparency,
+            });
         }
         if !jpeg_stream_has_eoi(&mut reader)? {
             return Err(Error::Decode("the file is damaged or incomplete".into()));
@@ -1483,7 +1549,11 @@ impl DecodedImage {
             drop(encoded);
             let full_dims = raw.full_dims;
             let image = Self::finish_scaled_jpeg(raw, generation)?;
-            return Ok((image, Some(full_dims)));
+            return Ok(DecodedWithMeta {
+                image,
+                reduced_from: Some(full_dims),
+                has_transparency: false,
+            });
         }
         // Drop the buffered copy before image-rs buffers its own copy so we
         // never retain two full JPEG payloads simultaneously on fallback.
@@ -1492,8 +1562,13 @@ impl DecodedImage {
             .rewind()
             .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
         let reader = image::ImageReader::with_format(reader, image::ImageFormat::Jpeg);
-        Self::decode_image_reader_with_eoi_checked(reader, generation, true)
-            .map(|image| (image, None))
+        let (image, has_transparency) =
+            Self::decode_image_reader_with_eoi_checked(reader, generation, true)?;
+        Ok(DecodedWithMeta {
+            image,
+            reduced_from: None,
+            has_transparency,
+        })
     }
 
     #[cfg(test)]
@@ -1638,11 +1713,11 @@ impl DecodedImage {
             .map_err(|error| Error::Decode(error.to_string()))
     }
 
-    fn load_core_image(
+    fn load_core_image_with_opacity(
         path: &Path,
         file: impl Read + Seek,
         generation: DecodeGeneration<'_>,
-    ) -> Result<Self, Error> {
+    ) -> Result<(Self, bool), Error> {
         let mut reader = GenerationReader::new(
             BufReader::with_capacity(DECODE_READ_BUFFER_BYTES, file),
             generation,
@@ -1660,9 +1735,12 @@ impl DecodedImage {
             .with_guessed_format()
             .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
         if reader.format() == Some(image::ImageFormat::Ico) {
-            return Self::decode_ico(reader.into_inner(), generation);
+            return Self::decode_ico(reader.into_inner(), generation).map(|img| {
+                let has_alpha = crate::image_info::rgba_has_transparency(&img.rgba);
+                (img, has_alpha)
+            });
         }
-        Self::decode_image_reader(reader, generation)
+        Self::decode_image_reader_with_eoi_checked(reader, generation, false)
     }
 
     /// Decode image bytes already in memory (no temp file, no path on disk).
@@ -1749,14 +1827,14 @@ impl DecodedImage {
     where
         R: BufRead + Seek,
     {
-        Self::decode_image_reader_with_eoi_checked(reader, generation, false)
+        Self::decode_image_reader_with_eoi_checked(reader, generation, false).map(|(img, _)| img)
     }
 
     fn decode_image_reader_with_eoi_checked<R>(
         mut reader: image::ImageReader<R>,
         generation: DecodeGeneration<'_>,
         jpeg_eoi_verified: bool,
-    ) -> Result<Self, Error>
+    ) -> Result<(Self, bool), Error>
     where
         R: BufRead + Seek,
     {
@@ -1807,10 +1885,14 @@ impl DecodedImage {
             .map_err(|e| Error::Decode(format!("could not read image orientation: {e}")))?;
         let mut dynamic_image = image::DynamicImage::from_decoder(decoder)
             .map_err(|e| Error::Decode(format!("decode failed: {e}")))?;
+        let source_has_alpha = dynamic_image.color().has_alpha();
         dynamic_image.apply_orientation(orientation);
-        color_normalizer
+        let normalized = color_normalizer
             .normalize_if_current(SourceImage::from_dynamic_image(dynamic_image)?, generation)
-            .map_err(|error| Error::Decode(error.to_string()))
+            .map_err(|error| Error::Decode(error.to_string()))?;
+        let has_transparency =
+            source_has_alpha && crate::image_info::rgba_has_transparency(&normalized.rgba);
+        Ok((normalized, has_transparency))
     }
 
     fn load_jxl(file: impl Read, generation: DecodeGeneration<'_>) -> Result<Self, Error> {
@@ -7867,15 +7949,18 @@ mod tests {
 
         // Non-16-multiple JPEG falls back transparently to full decode.
         let odd = synthetic_gradient_jpeg(1602, 1200);
-        let (odd_loaded, odd_reduced) = DecodedImage::load_scaled_jpeg_or_full(
+        let odd_decoded = DecodedImage::load_scaled_jpeg_or_full(
             std::path::Path::new("odd.jpg"),
             Cursor::new(&odd),
             thumb_hint,
             super::DecodeGeneration::unconditional(),
         )
         .unwrap();
-        assert_eq!((odd_loaded.width, odd_loaded.height), (1602, 1200));
-        assert!(odd_reduced.is_none());
+        assert_eq!(
+            (odd_decoded.image.width, odd_decoded.image.height),
+            (1602, 1200)
+        );
+        assert!(odd_decoded.reduced_from.is_none());
 
         // Truncated JPEG without EOI fails closed.
         let truncated = &base[..base.len() - 2];
@@ -7894,15 +7979,15 @@ mod tests {
         image::DynamicImage::new_rgba8(12, 8)
             .write_to(&mut Cursor::new(&mut png_bytes), image::ImageFormat::Png)
             .unwrap();
-        let (misnamed, misnamed_reduced) = DecodedImage::load_scaled_jpeg_or_full(
+        let misnamed = DecodedImage::load_scaled_jpeg_or_full(
             std::path::Path::new("fake.jpg"),
             Cursor::new(&png_bytes),
             thumb_hint,
             super::DecodeGeneration::unconditional(),
         )
         .unwrap();
-        assert_eq!((misnamed.width, misnamed.height), (12, 8));
-        assert!(misnamed_reduced.is_none());
+        assert_eq!((misnamed.image.width, misnamed.image.height), (12, 8));
+        assert!(misnamed.reduced_from.is_none());
     }
 
     fn build_dcf_exif_app1(color_space: u16, interop_index: [u8; 4]) -> Vec<u8> {
@@ -8061,5 +8146,88 @@ mod tests {
             multi_scan[pos + 4] = 1;
         }
         assert!(!super::jpeg_is_single_scan_baseline(&multi_scan));
+    }
+
+    #[test]
+    fn opacity_detection_checks_decoded_color_type_not_extension() {
+        let dir = tempfile::TempDir::new().unwrap();
+        // Transparent PNG misnamed with .jpg extension must still report transparency.
+        let mut img = image::RgbaImage::new(2, 2);
+        img.put_pixel(0, 0, image::Rgba([255, 0, 0, 0]));
+        img.put_pixel(1, 0, image::Rgba([0, 255, 0, 255]));
+        img.put_pixel(0, 1, image::Rgba([0, 0, 255, 255]));
+        img.put_pixel(1, 1, image::Rgba([255, 255, 0, 255]));
+        let fake_jpg = dir.path().join("misnamed.jpg");
+        img.save_with_format(&fake_jpg, image::ImageFormat::Png)
+            .unwrap();
+        let loaded_fake = DecodedImage::load_file_if_current(
+            &fake_jpg,
+            super::DecodeGeneration::unconditional(),
+            super::SourceOpen::Direct,
+        )
+        .unwrap()
+        .expect("misnamed transparent PNG loads");
+        assert!(loaded_fake.has_transparency);
+
+        // 32-bit RGBA BMP with transparent alpha pixel must report transparency.
+        let bmp_path = dir.path().join("alpha32.bmp");
+        let mut bmp = Vec::new();
+        bmp.extend_from_slice(b"BM");
+        bmp.extend_from_slice(&(122_u32 + 4).to_le_bytes()); // file size
+        bmp.extend_from_slice(&0_u32.to_le_bytes()); // reserved
+        bmp.extend_from_slice(&122_u32.to_le_bytes()); // pixel offset
+        // BITMAPV4HEADER (108 bytes)
+        bmp.extend_from_slice(&108_u32.to_le_bytes());
+        bmp.extend_from_slice(&1_i32.to_le_bytes()); // width
+        bmp.extend_from_slice(&1_i32.to_le_bytes()); // height
+        bmp.extend_from_slice(&1_u16.to_le_bytes()); // planes
+        bmp.extend_from_slice(&32_u16.to_le_bytes()); // bpp
+        bmp.extend_from_slice(&3_u32.to_le_bytes()); // BI_BITFIELDS
+        bmp.extend_from_slice(&4_u32.to_le_bytes()); // image size
+        bmp.resize(14 + 40, 0);
+        bmp.extend_from_slice(&0x00FF_0000_u32.to_le_bytes()); // R mask
+        bmp.extend_from_slice(&0x0000_FF00_u32.to_le_bytes()); // G mask
+        bmp.extend_from_slice(&0x0000_00FF_u32.to_le_bytes()); // B mask
+        bmp.extend_from_slice(&0xFF00_0000_u32.to_le_bytes()); // A mask
+        bmp.resize(122, 0);
+        bmp.extend_from_slice(&[0x10, 0x20, 0x30, 0x00]); // BGRA with alpha = 0
+        std::fs::write(&bmp_path, &bmp).unwrap();
+        let loaded_bmp = DecodedImage::load_file_if_current(
+            &bmp_path,
+            super::DecodeGeneration::unconditional(),
+            super::SourceOpen::Direct,
+        )
+        .unwrap()
+        .expect("32-bit RGBA BMP loads");
+        assert!(loaded_bmp.has_transparency);
+    }
+
+    #[test]
+    fn large_previewless_raw_propagates_format_refusal_instead_of_none() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let raw_path = dir.path().join("empty_large.dng");
+        let mut data = Vec::with_capacity(1024 * 1024 + 128);
+        data.extend_from_slice(b"II");
+        data.extend_from_slice(&42_u16.to_le_bytes());
+        data.extend_from_slice(&8_u32.to_le_bytes());
+        data.extend_from_slice(&0_u16.to_le_bytes());
+        data.extend_from_slice(&0_u32.to_le_bytes());
+        data.resize(1024 * 1024 + 128, 0);
+        std::fs::write(&raw_path, &data).unwrap();
+
+        let err = match DecodedImage::load_file_if_current(
+            &raw_path,
+            super::DecodeGeneration::unconditional(),
+            super::SourceOpen::Direct,
+        ) {
+            Err(err) => err,
+            Ok(Some(_)) => panic!("previewless DNG must not decode"),
+            Ok(None) => panic!("previewless >1 MiB DNG error must not be swallowed as Ok(None)"),
+        };
+        let msg = err.to_string();
+        assert!(
+            msg.contains("viewr-format raw") || msg.contains("viewr-decode"),
+            "unexpected error for >1 MiB previewless DNG: {msg}"
+        );
     }
 }

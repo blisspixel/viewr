@@ -938,32 +938,153 @@ def _require_canonical_zip_envelope(archive_path: Path) -> None:
     size = archive_path.stat().st_size
     if size < ZIP_END_RECORD.size:
         raise ReleaseError("release archive is too short to be a canonical ZIP")
+    local_header = struct.Struct("<4s5H3I2H")
+    descriptor_32 = struct.Struct("<4sIII")
+    descriptor_64 = struct.Struct("<4sIQQ")
     with archive_path.open("rb") as archive:
         if archive.read(4) != b"PK\x03\x04":
             raise ReleaseError("release archive has data before its first ZIP member")
         archive.seek(-ZIP_END_RECORD.size, os.SEEK_END)
         end_record = ZIP_END_RECORD.unpack(archive.read(ZIP_END_RECORD.size))
-    (
-        signature,
-        disk_number,
-        central_directory_disk,
-        entries_on_disk,
-        total_entries,
-        central_directory_size,
-        central_directory_offset,
-        comment_length,
-    ) = end_record
-    if (
-        signature != b"PK\x05\x06"
-        or disk_number != 0
-        or central_directory_disk != 0
-        or entries_on_disk != total_entries
-        or total_entries == 0
-        or comment_length != 0
-        or central_directory_offset + central_directory_size
-        != size - ZIP_END_RECORD.size
-    ):
-        raise ReleaseError("release archive has a non-canonical ZIP envelope")
+        (
+            signature,
+            disk_number,
+            central_directory_disk,
+            entries_on_disk,
+            total_entries,
+            central_directory_size,
+            central_directory_offset,
+            comment_length,
+        ) = end_record
+        if (
+            signature != b"PK\x05\x06"
+            or disk_number != 0
+            or central_directory_disk != 0
+            or entries_on_disk != total_entries
+            or total_entries == 0
+            or comment_length != 0
+            or central_directory_offset + central_directory_size
+            != size - ZIP_END_RECORD.size
+        ):
+            raise ReleaseError("release archive has a non-canonical ZIP envelope")
+        with zipfile.ZipFile(archive_path) as zf:
+            infos = sorted(zf.infolist(), key=lambda info: info.header_offset)
+        if len(infos) != total_entries:
+            raise ReleaseError("release archive central directory entry count mismatch")
+        cursor = 0
+        for info in infos:
+            if info.header_offset != cursor:
+                raise ReleaseError(
+                    "release archive contains unexpected bytes between ZIP members"
+                )
+            if info.compress_type != zipfile.ZIP_STORED or (
+                info.compress_size != info.file_size
+            ):
+                raise ReleaseError(
+                    "release archive member must be uncompressed with matching sizes"
+                )
+            if cursor + local_header.size > central_directory_offset:
+                raise ReleaseError("release archive has a truncated local file header")
+            archive.seek(cursor)
+            (
+                local_sig,
+                extract_ver,
+                local_flags,
+                local_method,
+                _mod_time,
+                _mod_date,
+                local_crc,
+                local_comp_size,
+                local_file_size,
+                name_len,
+                extra_len,
+            ) = local_header.unpack(archive.read(local_header.size))
+            if (
+                local_sig != b"PK\x03\x04"
+                or local_method != zipfile.ZIP_STORED
+                or local_flags != info.flag_bits
+                or (local_flags & ~0x0808) != 0
+            ):
+                raise ReleaseError(
+                    "release archive contains a non-canonical local file header"
+                )
+            if cursor + local_header.size + name_len + extra_len > (
+                central_directory_offset
+            ):
+                raise ReleaseError("release archive has a truncated local file header")
+            filename_bytes = archive.read(name_len)
+            extra_bytes = archive.read(extra_len)
+            expected_name = info.filename.encode(
+                "utf-8" if (local_flags & 0x0800) else "cp437"
+            )
+            if filename_bytes != expected_name:
+                raise ReleaseError(
+                    "release archive local filename does not match central directory"
+                )
+            if local_flags & 0x08:
+                if (
+                    local_crc != 0
+                    or local_comp_size != 0
+                    or local_file_size != 0
+                    or extra_len != 0
+                ):
+                    raise ReleaseError(
+                        "release archive contains a non-canonical data-descriptor header"
+                    )
+            else:
+                if local_crc != info.CRC:
+                    raise ReleaseError(
+                        "release archive local CRC does not match central directory"
+                    )
+                if extra_len == 0:
+                    if (
+                        local_comp_size != info.compress_size
+                        or local_file_size != info.file_size
+                    ):
+                        raise ReleaseError(
+                            "release archive local sizes do not match central directory"
+                        )
+                else:
+                    expected_extra = struct.pack(
+                        "<HHQQ", 0x0001, 16, info.file_size, info.compress_size
+                    )
+                    if (
+                        local_comp_size != 0xFFFFFFFF
+                        or local_file_size != 0xFFFFFFFF
+                        or extra_bytes != expected_extra
+                    ):
+                        raise ReleaseError(
+                            "release archive contains non-canonical local extra metadata"
+                        )
+            cursor += local_header.size + name_len + extra_len + info.compress_size
+            if cursor > central_directory_offset:
+                raise ReleaseError(
+                    "release archive member extends past the central directory"
+                )
+            if local_flags & 0x08:
+                archive.seek(cursor)
+                desc_struct = descriptor_64 if extract_ver >= 45 else descriptor_32
+                if cursor + desc_struct.size > central_directory_offset:
+                    raise ReleaseError(
+                        "release archive has a missing or invalid data descriptor"
+                    )
+                sig, crc, comp_sz, file_sz = desc_struct.unpack(
+                    archive.read(desc_struct.size)
+                )
+                if (
+                    sig != b"PK\x07\x08"
+                    or crc != info.CRC
+                    or comp_sz != info.compress_size
+                    or file_sz != info.file_size
+                ):
+                    raise ReleaseError(
+                        "release archive has a missing or invalid data descriptor"
+                    )
+                cursor += desc_struct.size
+        if cursor != central_directory_offset:
+            raise ReleaseError(
+                "release archive contains unexpected bytes before the central directory"
+            )
 
 
 def _validated_manifest(

@@ -10,9 +10,9 @@ use std::ffi::OsStr;
 use std::io::{self, IsTerminal, Write};
 
 use crate::update_offer::{
-    InstallMethod, ReleaseGuidance, UpdateReport, classify_install, confirmation_accepts,
-    manual_guidance, parse_stable_version, query_latest_tag, report_checked, report_local,
-    run_documented_installer,
+    InstallMethod, ReleaseGuidance, UpdateReport, classify_install_for_default_root,
+    confirmation_accepts, manual_guidance, parse_stable_version, query_latest_tag, report_checked,
+    report_local, run_documented_installer,
 };
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -581,6 +581,27 @@ fn release_guidance() -> ReleaseGuidance<'static> {
     }
 }
 
+fn default_install_root() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let local_app_data = std::env::var_os("LOCALAPPDATA")?;
+        let base = PathBuf::from(local_app_data);
+        base.is_absolute()
+            .then(|| base.join("Programs").join("viewr"))
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|value| !value.is_empty()) {
+            let base = PathBuf::from(xdg);
+            return base.is_absolute().then(|| base.join("viewr"));
+        }
+        let home = std::env::var_os("HOME").filter(|value| !value.is_empty())?;
+        let base = PathBuf::from(home);
+        base.is_absolute()
+            .then(|| base.join(".local").join("share").join("viewr"))
+    }
+}
+
 fn live_install_method() -> InstallMethod {
     let Ok(executable) = std::env::current_exe() else {
         return InstallMethod::Unmanaged;
@@ -588,7 +609,13 @@ fn live_install_method() -> InstallMethod {
     let executable = executable.canonicalize().unwrap_or(executable);
     let flatpak_id = std::env::var("FLATPAK_ID").ok();
     let platform_sandbox = std::env::var_os("APP_SANDBOX_CONTAINER_ID").is_some();
-    classify_install(&executable, flatpak_id.as_deref(), platform_sandbox)
+    let default_root = default_install_root();
+    classify_install_for_default_root(
+        &executable,
+        flatpak_id.as_deref(),
+        platform_sandbox,
+        default_root.as_deref(),
+    )
 }
 
 fn run_live_update(stdout: &mut impl Write, check_only: bool) -> io::Result<ExitCode> {

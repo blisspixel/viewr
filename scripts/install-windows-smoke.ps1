@@ -247,15 +247,27 @@ try {
 
     $global:ViewrInstallerSmokeFailActivation = $true
     $global:ViewrInstallerSmokeInstallDir = $installDir
+    $global:ViewrInstallerSmokeStagedMoves = 0
     function Move-Item {
-        param([string]$LiteralPath, [string]$Destination)
+        [CmdletBinding()]
+        param(
+            [string]$LiteralPath,
+            [string]$Destination,
+            [switch]$Force
+        )
+        $installPrefix = $global:ViewrInstallerSmokeInstallDir.TrimEnd('\') + '\'
+        $targetsInstallDir = ($Destination -ceq $global:ViewrInstallerSmokeInstallDir) -or
+            $Destination.StartsWith($installPrefix, [StringComparison]::Ordinal)
         if ($global:ViewrInstallerSmokeFailActivation -and
             $LiteralPath -like "*viewr.installing.*" -and
-            $Destination -ceq $global:ViewrInstallerSmokeInstallDir) {
-            $global:ViewrInstallerSmokeFailActivation = $false
-            throw "simulated activation failure"
+            $targetsInstallDir) {
+            $global:ViewrInstallerSmokeStagedMoves++
+            if ($global:ViewrInstallerSmokeStagedMoves -eq 2) {
+                $global:ViewrInstallerSmokeFailActivation = $false
+                throw "simulated activation failure"
+            }
         }
-        Microsoft.PowerShell.Management\Move-Item -LiteralPath $LiteralPath -Destination $Destination
+        Microsoft.PowerShell.Management\Move-Item @PSBoundParameters
     }
 
     $activationFailed = $false
@@ -336,6 +348,7 @@ finally {
     $env:VIEWR_USER_PATH_FILE = $previousUserPathFile
     $global:ViewrInstallerSmokeFailActivation = $null
     $global:ViewrInstallerSmokeInstallDir = $null
+    $global:ViewrInstallerSmokeStagedMoves = $null
     if (Test-Path -LiteralPath $testRoot) {
         for ($attempt = 1; $attempt -le 5; $attempt++) {
             try {

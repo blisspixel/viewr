@@ -1567,6 +1567,120 @@ class ReleaseArtifactTests(unittest.TestCase):
         ):
             self.build(target)
 
+    def test_verify_rejects_smuggled_bytes_and_local_cd_desync(self) -> None:
+        base_path = self.build("x86_64-unknown-linux-gnu")
+        base_bytes = base_path.read_bytes()
+        with zipfile.ZipFile(base_path) as zf:
+            first = min(zf.infolist(), key=lambda info: info.header_offset)
+        end_offset = len(base_bytes) - release_artifact.ZIP_END_RECORD.size
+        end_tuple = list(
+            release_artifact.ZIP_END_RECORD.unpack(base_bytes[end_offset:])
+        )
+        cd_offset = end_tuple[6]
+
+        def write_and_sidecar(blob: bytes) -> Path:
+            base_path.write_bytes(blob)
+            sidecar = base_path.with_name(f"{base_path.name}.sha256")
+            sidecar.write_text(
+                f"{hashlib.sha256(blob).hexdigest()}  {base_path.name}\n",
+                encoding="utf-8",
+            )
+            return base_path
+
+        # 1. Smuggled bytes before the Central Directory.
+        tampered = bytearray(
+            base_bytes[:cd_offset] + b"SMUGGLED" + base_bytes[cd_offset:]
+        )
+        end_copy = list(end_tuple)
+        end_copy[6] = cd_offset + 8
+        tampered[end_offset + 8 :] = release_artifact.ZIP_END_RECORD.pack(*end_copy)
+        with self.assertRaisesRegex(
+            release_artifact.ReleaseError,
+            "unexpected bytes before the central directory",
+        ):
+            release_artifact.verify_release_artifact(write_and_sidecar(bytes(tampered)))
+
+        # 2. Local CRC mismatch vs Central Directory.
+        tampered_crc = bytearray(base_bytes)
+        tampered_crc[14:18] = struct.pack("<I", first.CRC ^ 0xDEAD_BEEF)
+        with self.assertRaisesRegex(
+            release_artifact.ReleaseError, "local CRC does not match"
+        ):
+            release_artifact.verify_release_artifact(
+                write_and_sidecar(bytes(tampered_crc))
+            )
+
+        # 3. Local filename mismatch vs Central Directory.
+        tampered_name = bytearray(base_bytes)
+        tampered_name[30 : 30 + len(first.filename)] = b"X" * len(first.filename)
+        with self.assertRaisesRegex(
+            release_artifact.ReleaseError, "local filename does not match"
+        ):
+            release_artifact.verify_release_artifact(
+                write_and_sidecar(bytes(tampered_name))
+            )
+
+        # 4. Disallowed local flag bit (0x0040 strong encryption).
+        tampered_flag = bytearray(base_bytes)
+        orig_flag = struct.unpack_from("<H", tampered_flag, 6)[0]
+        struct.pack_into("<H", tampered_flag, 6, orig_flag | 0x0040)
+        with self.assertRaisesRegex(
+            release_artifact.ReleaseError, "non-canonical local file header"
+        ):
+            release_artifact.verify_release_artifact(
+                write_and_sidecar(bytes(tampered_flag))
+            )
+
+        # 5. compress_size > file_size on ZIP_STORED member.
+        tampered_comp = bytearray(
+            base_bytes[:cd_offset] + b"SMUGGLED" + base_bytes[cd_offset:]
+        )
+        shifted_cd = cd_offset + 8
+        # Bump first CD entry compress_size (at CD+20) while leaving file_size untouched.
+        orig_cd_comp = struct.unpack_from("<I", tampered_comp, shifted_cd + 20)[0]
+        struct.pack_into("<I", tampered_comp, shifted_cd + 20, orig_cd_comp + 8)
+        end_comp = list(end_tuple)
+        end_comp[6] = shifted_cd
+        tampered_comp[end_offset + 8 :] = release_artifact.ZIP_END_RECORD.pack(
+            *end_comp
+        )
+        with self.assertRaisesRegex(
+            release_artifact.ReleaseError, "uncompressed with matching sizes"
+        ):
+            release_artifact.verify_release_artifact(
+                write_and_sidecar(bytes(tampered_comp))
+            )
+
+    def test_install_scripts_guard_truncation_newlines_and_running_exe(self) -> None:
+        shell = (PROJECT_ROOT / "install.sh").read_text(encoding="utf-8")
+        self.assertIn("main() {", shell)
+        self.assertTrue(shell.rstrip().endswith('main "$@"'))
+        self.assertIn("reject_newline", shell)
+        ps1 = (PROJECT_ROOT / "install.ps1").read_text(encoding="utf-8")
+        self.assertIn("-cnotmatch '\\Av(", ps1)
+        self.assertIn(
+            "'\\Av(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\z'", ps1
+        )
+        self.assertIn("-cnotmatch '\\A[0-9a-f]{64}\\z'", ps1)
+        self.assertNotIn("Move-Item -LiteralPath $InstallDir -Destination $backup", ps1)
+        if os.name != "nt":
+            env = {
+                **os.environ,
+                "VIEWR_VERSION": "0.8.10\n../../evil",
+                "VIEWR_LOCAL_RELEASE": str(self.repository),
+                "VIEWR_INSTALL_ROOT": str(self.repository / "inst"),
+                "VIEWR_BIN_DIR": str(self.repository / "bin"),
+            }
+            proc = subprocess.run(
+                ["sh", str(PROJECT_ROOT / "install.sh")],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("not a supported semantic version", proc.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

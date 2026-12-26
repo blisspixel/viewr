@@ -218,10 +218,35 @@ pub(crate) fn is_bundled_or_store_binary(path: &Path) -> bool {
 /// `flatpak_id` is the process environment value. Any id other than the viewr
 /// Flatpak id is treated as a sandbox. `platform_sandbox` is the macOS
 /// container variable.
+#[cfg(test)]
 pub(crate) fn classify_install(
     executable: &Path,
     flatpak_id: Option<&str>,
     platform_sandbox: bool,
+) -> InstallMethod {
+    classify_install_with_policy(executable, flatpak_id, platform_sandbox, false, None)
+}
+
+/// Classify a resolved executable path, requiring `InstallerOwned` binaries to
+/// reside inside `default_root` when a default install root is supplied so
+/// custom-root installs are never silently duplicated in the default directory.
+/// When `default_root` is `None`, sandbox and source-checkout classifications
+/// still take priority, while marker-bearing binaries fail closed to `Unmanaged`.
+pub(crate) fn classify_install_for_default_root(
+    executable: &Path,
+    flatpak_id: Option<&str>,
+    platform_sandbox: bool,
+    default_root: Option<&Path>,
+) -> InstallMethod {
+    classify_install_with_policy(executable, flatpak_id, platform_sandbox, true, default_root)
+}
+
+fn classify_install_with_policy(
+    executable: &Path,
+    flatpak_id: Option<&str>,
+    platform_sandbox: bool,
+    require_default_root: bool,
+    default_root: Option<&Path>,
 ) -> InstallMethod {
     if flatpak_id == Some(FLATPAK_ID) {
         return InstallMethod::Flatpak;
@@ -232,10 +257,39 @@ pub(crate) fn classify_install(
     if is_cargo_target_binary(executable) {
         return InstallMethod::SourceCheckout;
     }
-    if installer_marker_matches(executable) {
+    let root_ok = !require_default_root
+        || default_root.is_some_and(|root| binary_matches_default_root(executable, root));
+    if installer_marker_matches(executable) && root_ok {
         return InstallMethod::InstallerOwned;
     }
     InstallMethod::Unmanaged
+}
+
+fn binary_matches_default_root(executable: &Path, default_root: &Path) -> bool {
+    let Some(parent) = executable.parent() else {
+        return false;
+    };
+    let canonical_root = default_root
+        .canonicalize()
+        .unwrap_or_else(|_| default_root.to_path_buf());
+    #[cfg(windows)]
+    {
+        let canonical_parent = parent
+            .canonicalize()
+            .unwrap_or_else(|_| parent.to_path_buf());
+        canonical_parent.to_string_lossy().to_ascii_lowercase()
+            == canonical_root.to_string_lossy().to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        let canonical_parent = parent
+            .canonicalize()
+            .unwrap_or_else(|_| parent.to_path_buf());
+        let releases_dir = canonical_root.join("releases");
+        canonical_parent
+            .strip_prefix(&releases_dir)
+            .is_ok_and(|relative| relative.components().count() == 1)
+    }
 }
 
 fn installer_marker_matches(executable: &Path) -> bool {
@@ -516,9 +570,22 @@ pub(crate) fn run_documented_installer(windows_command: &str, unix_command: &str
     )
 )]
 pub(crate) fn hardened_unix_installer_command(unix_command: &str) -> String {
-    if let Some(rest) = unix_command.strip_prefix("curl -fsSL ") {
+    if let Some(url) = unix_command
+        .strip_prefix("curl -fsSL ")
+        .and_then(|rest| rest.strip_suffix(" | sh"))
+        .filter(|url| {
+            url.starts_with("https://")
+                && !url.chars().any(|ch| {
+                    ch.is_whitespace() || matches!(ch, '\'' | '"' | '`' | '$' | ';' | '|')
+                })
+        })
+    {
         format!(
-            "curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 60 --max-redirs 5 -fsSL {rest}"
+            "tmp=$(mktemp -- \"${{TMPDIR:-/tmp}}/viewr-update.XXXXXX\") && trap 'rm -f -- \"$tmp\"' EXIT && trap 'exit 1' HUP INT TERM && curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 60 --max-redirs 5 --max-filesize 1048576 -fsSL -o \"$tmp\" '{url}' && [ -s \"$tmp\" ] && [ \"$(wc -c < \"$tmp\" | tr -d '[:space:]')\" -le 1048576 ] && sh \"$tmp\""
+        )
+    } else if let Some(rest) = unix_command.strip_prefix("curl -fsSL ") {
+        format!(
+            "curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 60 --max-redirs 5 {rest}"
         )
     } else {
         unix_command.to_owned()
@@ -728,7 +795,7 @@ mod tests {
                 "-o",
                 "pipefail",
                 "-c",
-                "curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 60 --max-redirs 5 -fsSL https://github.com/blisspixel/viewr/releases/download/v0.7.11/install.sh | sh",
+                "tmp=$(mktemp -- \"${TMPDIR:-/tmp}/viewr-update.XXXXXX\") && trap 'rm -f -- \"$tmp\"' EXIT && trap 'exit 1' HUP INT TERM && curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 60 --max-redirs 5 --max-filesize 1048576 -fsSL -o \"$tmp\" 'https://github.com/blisspixel/viewr/releases/download/v0.7.11/install.sh' && [ -s \"$tmp\" ] && [ \"$(wc -c < \"$tmp\" | tr -d '[:space:]')\" -le 1048576 ] && sh \"$tmp\"",
             ]
         );
         assert_eq!(
@@ -1034,5 +1101,57 @@ mod tests {
     #[test]
     fn installer_env_scrub_includes_worker_override() {
         assert!(super::SCRUBBED_INSTALLER_ENV_VARS.contains(&"VIEWR_DECODE_BIN"));
+    }
+
+    #[test]
+    fn custom_install_root_is_classified_as_unmanaged() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let default_root = temp.path().join("default");
+        let custom_root = temp.path().join("custom");
+        #[cfg(not(windows))]
+        let (default_bin, custom_bin, marker_name, marker_body) = (
+            default_root.join("releases").join("v0.8.10").join("viewr"),
+            custom_root.join("releases").join("v0.8.10").join("viewr"),
+            ".viewr-install",
+            "repository=blisspixel/viewr\nversion=0.8.10\n",
+        );
+        #[cfg(windows)]
+        let (default_bin, custom_bin, marker_name, marker_body) = (
+            default_root.join("viewr.exe"),
+            custom_root.join("viewr.exe"),
+            ".viewr-install.json",
+            r#"{"repository":"blisspixel/viewr","version":"0.8.10","target":"x86_64-pc-windows-msvc"}"#,
+        );
+        for bin in [&default_bin, &custom_bin] {
+            fs::create_dir_all(bin.parent().expect("parent")).expect("dir");
+            fs::write(bin, b"bin").expect("bin");
+            fs::write(bin.parent().expect("parent").join(marker_name), marker_body)
+                .expect("marker");
+        }
+        assert_eq!(
+            super::classify_install_for_default_root(
+                &default_bin,
+                None,
+                false,
+                Some(&default_root)
+            ),
+            InstallMethod::InstallerOwned
+        );
+        assert_eq!(
+            super::classify_install_for_default_root(&custom_bin, None, false, Some(&default_root)),
+            InstallMethod::Unmanaged
+        );
+        assert_eq!(
+            super::classify_install_for_default_root(&default_bin, None, false, None),
+            InstallMethod::Unmanaged
+        );
+        assert_eq!(
+            super::classify_install_for_default_root(&default_bin, Some(FLATPAK_ID), false, None),
+            InstallMethod::Flatpak
+        );
+        assert_eq!(
+            super::classify_install_for_default_root(&default_bin, None, true, None),
+            InstallMethod::SandboxDenied
+        );
     }
 }

@@ -1046,6 +1046,35 @@ fn parse_xmp_rating(packet: &[u8]) -> Result<Option<RatingState>, MetadataError>
                 }
                 rating_text.push_str(decoded);
             }
+            Event::GeneralRef(reference) if rating_element_depth == Some(depth) => {
+                if let Some(ch) = reference
+                    .resolve_char_ref()
+                    .map_err(|_| MetadataError::Unsupported)?
+                {
+                    if !matches!(
+                        ch,
+                        '\u{9}'
+                            | '\u{A}'
+                            | '\u{D}'
+                            | '\u{20}'..='\u{D7FF}'
+                            | '\u{E000}'..='\u{FFFD}'
+                            | '\u{10000}'..='\u{10FFFF}'
+                    ) {
+                        return Err(MetadataError::Unsupported);
+                    }
+                    if rating_text.len().saturating_add(ch.len_utf8()) > 32 {
+                        return Err(MetadataError::Unsupported);
+                    }
+                    rating_text.push(ch);
+                } else {
+                    let decoded = quick_xml::escape::resolve_xml_entity(reference.as_ref())
+                        .ok_or(MetadataError::Unsupported)?;
+                    if rating_text.len().saturating_add(decoded.len()) > 32 {
+                        return Err(MetadataError::Unsupported);
+                    }
+                    rating_text.push_str(decoded);
+                }
+            }
             Event::End(_) => {
                 if rating_element_depth == Some(depth) {
                     rating = Some(parse_rating_text(&rating_text)?);
@@ -1069,7 +1098,7 @@ fn parse_xmp_rating(packet: &[u8]) -> Result<Option<RatingState>, MetadataError>
                     return Err(MetadataError::Unsupported);
                 }
             }
-            Event::CData(_) if description_depth.is_none() => {
+            Event::GeneralRef(_) | Event::CData(_) if description_depth.is_none() => {
                 return Err(MetadataError::Unsupported);
             }
             Event::Eof => break,
@@ -1389,6 +1418,10 @@ fn rewrite_header(
             .take_while(|entry| entry.marker == 0xe0)
             .count();
         output_segments.insert(insert_at, segment);
+    }
+
+    if output_segments.len() > MAX_HEADER_SEGMENTS {
+        return Err(MetadataError::Unsupported);
     }
 
     let encoded_len = 2_u64
@@ -3877,5 +3910,73 @@ mod tests {
             ),
             Err(super::MetadataError::Unsupported)
         );
+    }
+
+    #[test]
+    fn parse_xmp_rating_handles_character_and_entity_references_strictly() {
+        let wrap = |inner: &str| {
+            format!(
+                r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/">{inner}</rdf:Description></rdf:RDF></x:xmpmeta>"#
+            )
+        };
+        assert_eq!(
+            super::parse_xmp_rating(wrap("<xmp:Rating>&#x2d;1</xmp:Rating>").as_bytes()),
+            Ok(Some(RatingState::Rejected))
+        );
+        assert_eq!(
+            super::parse_xmp_rating(wrap("<xmp:Rating>&#x34;</xmp:Rating>").as_bytes()),
+            Ok(Some(RatingState::Rated(Rating::new(4).unwrap())))
+        );
+        assert_eq!(
+            super::parse_xmp_rating(wrap("<xmp:Rating>&#x20;4&#x20;</xmp:Rating>").as_bytes()),
+            Ok(Some(RatingState::Rated(Rating::new(4).unwrap())))
+        );
+        for illegal in ["&#x0B;5", "&#x0C;5", "&#x00;5", "&#xD800;5"] {
+            assert_eq!(
+                super::parse_xmp_rating(
+                    wrap(&format!("<xmp:Rating>{illegal}</xmp:Rating>")).as_bytes()
+                ),
+                Err(super::MetadataError::Unsupported),
+                "illegal XML char ref {illegal} must be rejected"
+            );
+        }
+        assert_eq!(
+            super::parse_xmp_rating(wrap("<xmp:Rating>5&#x30;</xmp:Rating>").as_bytes()),
+            Err(super::MetadataError::Unsupported)
+        );
+        assert_eq!(
+            super::parse_xmp_rating(wrap("<xmp:Rating>5&amp;</xmp:Rating>").as_bytes()),
+            Err(super::MetadataError::Unsupported)
+        );
+        assert_eq!(
+            super::parse_xmp_rating(wrap("<xmp:Rating>5&unknown;</xmp:Rating>").as_bytes()),
+            Err(super::MetadataError::Unsupported)
+        );
+        let outside = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">&#x41;<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about=""/></rdf:RDF></x:xmpmeta>"#;
+        assert_eq!(
+            super::parse_xmp_rating(outside.as_bytes()),
+            Err(super::MetadataError::Unsupported)
+        );
+    }
+
+    #[test]
+    fn rewrite_header_rejects_inserting_xmp_past_segment_limit() {
+        let mut jpeg = vec![0xff, 0xd8];
+        for _ in 0..(super::MAX_HEADER_SEGMENTS - 1) {
+            // Empty COM segment (marker + length 2).
+            jpeg.extend_from_slice(&[0xff, 0xfe, 0x00, 0x02]);
+        }
+        // SOS segment (marker + minimal header length 8).
+        jpeg.extend_from_slice(&[0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00]);
+        jpeg.extend_from_slice(&[0x00, 0xff, 0xd9]);
+
+        let header =
+            super::read_jpeg_header_while(&mut std::io::Cursor::new(&jpeg), || true).unwrap();
+        assert_eq!(header.segments.len(), super::MAX_HEADER_SEGMENTS);
+        assert_eq!(
+            super::rewrite_header(&header, RatingAssignment::Set(Rating::new(3).unwrap())),
+            Err(super::MetadataError::Unsupported)
+        );
+        super::fuzz_xmp_rating_bytes(&jpeg);
     }
 }

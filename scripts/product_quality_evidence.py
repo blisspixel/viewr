@@ -347,12 +347,22 @@ MANUAL_OBSERVATION_TERMS = {
         "Escape",
     ),
     "PQ-PW-09": ("Delete", "fully presented", "serialized", "loading", "Undo"),
+    "PQ-PW-10": ("Unrated", "All", "2-moon.jpg", "3-star.jpg", "XMP", "focus"),
+    "PQ-PW-11": (
+        "Exact size",
+        "PDF",
+        "432 x 288",
+        "129.6 x 129.6",
+        "Cancel",
+        "spooler",
+    ),
     "PQ-AD-01": ("doctor", "worker protocol", "windowing", "graphics"),
     "PQ-AD-02": ("v0.8.11", "immutable", "updater", "security"),
     "PQ-AD-03": ("Update modal", "network", "browser"),
     "PQ-AD-04": ("trust warning", "security controls"),
     "PQ-RC-01": ("malformed", "previous image", "Retry"),
     "PQ-RC-02": ("deleted", "last good", "selected path"),
+    "PQ-RC-06": ("1-sun.jpg", "malformed.png", "unchanged", "XMP", "5 stars"),
     "PQ-VS-01": ("empty", "opening", "error", "stable geometry"),
     "PQ-VS-02": ("Light", "Dark", "Console", "pixels unchanged"),
     "PQ-VS-03": ("focus rings", "panels", "display profile"),
@@ -1455,6 +1465,69 @@ def verify_fixtures(artifact_root: Path, expected_manifest_digest: str) -> None:
             raise EvidenceError(f"candidate fixture checksum mismatch: {path}")
 
 
+# Only first writes to the metadata-free synthetic JPEGs are in scope.
+RATING_CHECKPOINTS = {
+    "first": {"compare/1-sun.jpg": 0, "compare/2-moon.jpg": 4, "compare/3-star.jpg": 0},
+    "second": {
+        "compare/1-sun.jpg": 0,
+        "compare/2-moon.jpg": 4,
+        "compare/3-star.jpg": 2,
+    },
+    "blocked": {"compare/1-sun.jpg": 0, "failure/malformed.png": 0},
+    "recovered": {"compare/1-sun.jpg": 5, "failure/malformed.png": 0},
+}
+
+
+def _expected_first_write(original: bytes, stars: int) -> bytes:
+    # The fixture encoder emits one 16-byte JFIF APP0 after SOI. Require
+    # precisely one new XMP segment and preserve even the compressed scan.
+    if (
+        not original.startswith(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00")
+        or len(original) <= 20
+    ):
+        raise EvidenceError("unexpected synthetic JPEG header")
+    payload = (
+        b"http://ns.adobe.com/xap/1.0/\x00"
+        b'<x:xmpmeta xmlns:x="adobe:ns:meta/">'
+        b'<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+        b'<rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" '
+        + f'xmp:Rating="{stars}"/></rdf:RDF></x:xmpmeta>'.encode("ascii")
+    )
+    segment = b"\xff\xe1" + (len(payload) + 2).to_bytes(2, "big") + payload
+    return original[:20] + segment + original[20:]
+
+
+def check_ratings(fixtures: Path, digest: str, working: Path, checkpoint: str) -> str:
+    """Check disposable copies against a retained, digest-bound fixture artifact."""
+    root = _require_directory(fixtures, "fixture directory")
+    if root.name != FIXTURE_ARTIFACT or not SHA256_PATTERN.fullmatch(digest):
+        raise EvidenceError(
+            "expected product-quality-fixtures and its manifest SHA-256"
+        )
+    verify_fixtures(root.parent, digest)
+    copies = _require_directory(working, "working directory")
+    if copies.is_relative_to(root):
+        raise EvidenceError("use disposable copies outside the fixture directory")
+    outcomes = []
+    for relative, stars in RATING_CHECKPOINTS[checkpoint].items():
+        name = Path(relative).name
+        original = _read_bounded_bytes(
+            root / relative, MAX_FIXTURE_ARTIFACT_BYTES, name
+        )
+        path = _require_regular_file(
+            copies / name, name, root=copies, direct_child=True
+        )
+        if path.stat().st_nlink != 1:
+            raise EvidenceError(f"{name}: expected an independent copy")
+        expected = _expected_first_write(original, stars) if stars else original
+        actual = _read_bounded_bytes(path, MAX_FIXTURE_ARTIFACT_BYTES, name)
+        outcome = f"XMP Rating={stars}" if stars else "unchanged"
+        if actual != expected:
+            raise EvidenceError(f"{name}: expected {outcome}, no other byte changes")
+        outcomes.append(f"{name} {outcome}")
+    return f"{checkpoint}: " + ", ".join(outcomes)
+
+
 def verify_artifacts(
     records: Sequence[Record], artifact_root: Path
 ) -> dict[str, dict[str, str]]:
@@ -2151,6 +2224,14 @@ def _parser() -> argparse.ArgumentParser:
         "fixture-manifest", help="checksum a newly generated fixture directory"
     )
     fixtures.add_argument("directory", type=Path)
+    ratings = subparsers.add_parser(
+        "check-ratings",
+        help="verify synthetic JPEG rating outcomes without modifying files",
+    )
+    ratings.add_argument("fixtures", type=Path)
+    ratings.add_argument("manifest_sha256")
+    ratings.add_argument("working", type=Path)
+    ratings.add_argument("checkpoint", choices=sorted(RATING_CHECKPOINTS))
     prepare = subparsers.add_parser(
         "prepare", help="create an unfilled record for one platform"
     )
@@ -2192,6 +2273,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                         "viewr": args.viewr_sha256,
                         "viewr-decode": args.viewr_decode_sha256,
                     },
+                )
+            )
+            return 0
+        if args.command == "check-ratings":
+            print(
+                check_ratings(
+                    args.fixtures, args.manifest_sha256, args.working, args.checkpoint
                 )
             )
             return 0

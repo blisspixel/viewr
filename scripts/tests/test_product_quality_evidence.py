@@ -479,7 +479,7 @@ class ProductQualityEvidenceTests(unittest.TestCase):
         return {"total_count": len(artifacts), "artifacts": artifacts}
 
     def test_matrix_has_stable_unique_identifiers(self) -> None:
-        self.assertEqual(len(self.identifiers), 29)
+        self.assertEqual(len(self.identifiers), 32)
         self.assertEqual(self.identifiers[0], "PQ-FT-01")
         self.assertEqual(self.identifiers[-1], "PQ-VS-04")
 
@@ -1805,6 +1805,64 @@ class ProductQualityEvidenceTests(unittest.TestCase):
             self.assertRaisesRegex(evidence.EvidenceError, "invalid JSON"),
         ):
             evidence._load_run_metadata(123456)
+
+    def test_rating_checkpoints_bind_each_write_to_the_intended_photo(self) -> None:
+        fixtures = self.root / evidence.FIXTURE_ARTIFACT
+        working = self.root / "copies"
+        working.mkdir()
+        header = bytes.fromhex("ffd8 ffe0 0010 4a46494600 0102 00 0001 0001 0000")
+        for relative in evidence.FIXTURE_CONTENT_PATHS:
+            source = fixtures / relative
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_bytes(header + relative.encode())
+            if relative.startswith("compare/") or source.name == "malformed.png":
+                shutil.copyfile(source, working / source.name)
+        digest = evidence.write_fixture_checksums(fixtures)
+        args = ["check-ratings", str(fixtures), digest, str(working)]
+
+        # APP1 captured from the Rust writer on a synthetic four-star JPEG.
+        segment = (
+            b"\xff\xe1\x00\xf1http://ns.adobe.com/xap/1.0/\x00"
+            b'<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF '
+            b'xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+            b'<rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" '
+            b'xmp:Rating="4"/></rdf:RDF></x:xmpmeta>'
+        )
+
+        def rate(name: str, value: int) -> None:
+            original = (fixtures / "compare" / name).read_bytes()
+            packet = segment.replace(b'"4"', f'"{value}"'.encode())
+            (working / name).write_bytes(header + packet + original[len(header) :])
+
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(evidence.main([*args, "blocked"]), 0)
+            rate("2-moon.jpg", 4)
+            self.assertEqual(evidence.main([*args, "first"]), 0)
+            rate("3-star.jpg", 2)
+            self.assertEqual(evidence.main([*args, "second"]), 0)
+            rate("1-sun.jpg", 5)
+            self.assertEqual(evidence.main([*args, "recovered"]), 0)
+        self.assertIn("2-moon.jpg XMP Rating=4", output.getvalue())
+        with contextlib.redirect_stderr(io.StringIO()) as error:
+            self.assertEqual(evidence.main([*args, "blocked"]), 1)
+            self.assertEqual(evidence.main([*args, "second"]), 1)
+        self.assertIn("1-sun.jpg: expected unchanged", error.getvalue())
+        with self.assertRaisesRegex(evidence.EvidenceError, "manifest"):
+            evidence.check_ratings(fixtures, "a" * 64, working, "recovered")
+        with self.assertRaisesRegex(evidence.EvidenceError, "disposable"):
+            evidence.check_ratings(fixtures, digest, fixtures / "compare", "first")
+        rate("1-sun.jpg", 3)
+        with self.assertRaisesRegex(evidence.EvidenceError, "expected XMP Rating=5"):
+            evidence.check_ratings(fixtures, digest, working, "recovered")
+        rate("1-sun.jpg", 5)
+        sun = working / "1-sun.jpg"
+        sun.write_bytes(sun.read_bytes()[:-1])
+        with self.assertRaisesRegex(evidence.EvidenceError, "1-sun.jpg"):
+            evidence.check_ratings(fixtures, digest, working, "recovered")
+        rate("1-sun.jpg", 5)
+        (working / "malformed.png").write_bytes(b"changed")
+        with self.assertRaisesRegex(evidence.EvidenceError, "malformed.png"):
+            evidence.check_ratings(fixtures, digest, working, "recovered")
 
     def test_fixture_manifest_command_is_canonical_and_refuses_overwrite(self) -> None:
         fixture_root = self.directory / "standalone-fixtures"

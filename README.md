@@ -94,11 +94,13 @@ migration, or building from source, see [Installing viewr](docs/INSTALL.md).
 - **Light editing, printing, and privacy:** Non-destructive in-memory rotate,
   flip, crop with composition guides and horizon straighten, resize, and Spot
   Heal; actual-size Print preview with exact-point PDF export and session-only
-  ICC soft-proofing with gamut warning; Save As strips supported metadata by
-  default (losslessly removing JPEG APP1/XMP/IPTC/COM/thumbnail segments when no
-  pixel edit, ICC profile, DCF Adobe RGB tag, or non-identity orientation
-  prevents it) and accepts clipboard images via `Ctrl/Cmd+V` while showing a
-  presence-only Source Privacy summary.
+  ICC soft-proofing with gamut warning. Windows can also send a job to a
+  printer. On macOS and Linux, export the PDF and print it from a PDF viewer.
+  Save As strips supported metadata by default. It can remove JPEG
+  APP1/XMP/IPTC/COM/thumbnail segments without recompression when no pixel
+  edit, ICC profile, DCF Adobe RGB tag, or non-identity orientation prevents
+  it. Paste clipboard images with `Ctrl/Cmd+V`. Source Privacy shows which
+  kinds of metadata are present without displaying their values.
 - **Localization and accessibility:** Follows OS language by default (English,
   Spanish, French, German in File > Preferences), supports OS text scaling, and
   exposes keyboard-first controls with AccessKit names. See

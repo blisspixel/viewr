@@ -200,6 +200,13 @@ pub(crate) fn directory_stamp_for_watch(
         let _ = entry;
         child_count = child_count.saturating_add(1);
     }
+    let after = DirectorySource::open(path).ok()?;
+    let after_meta = after.file.metadata().ok()?;
+    metadata_is_plain_directory(&after_meta).then_some(())?;
+    let after_version = file_version(&after.file, &after_meta).ok()?;
+    if after.identity != source.identity || after_version != version {
+        return None;
+    }
     Some(DirectoryStamp {
         identity: source.identity,
         version,
@@ -462,9 +469,22 @@ fn cng_status_error(status: i32) -> io::Error {
 /// cached, or prepared for a guarded action. Identity values and paths are deliberately never exposed.
 /// An accepted source may also retain an in-memory SHA-256 of its bytes. That
 /// digest is not an identifier and is never logged or written.
+#[cfg(unix)]
+fn file_version_matches_for_rename(left: FileVersion, right: FileVersion) -> bool {
+    left.length == right.length
+        && left.modified_seconds == right.modified_seconds
+        && left.modified_nanoseconds == right.modified_nanoseconds
+}
+
+#[cfg(target_os = "windows")]
+fn file_version_matches_for_rename(left: FileVersion, right: FileVersion) -> bool {
+    left.length == right.length && left.last_write_time == right.last_write_time
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RangedContentWitness {
     ranges: Vec<(u64, u64)>,
+    expected_total_len: u64,
     digest: [u8; SHA256_BYTES],
 }
 
@@ -755,7 +775,30 @@ impl ImageSource {
                     "restored path does not name the retained source object",
                 ));
             }
-            let current_digest = sha256_ranges_while(&refreshed.file, &witness.ranges, || true)?;
+            let Some(expected_version) = self.version else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "retained source has no version metadata",
+                ));
+            };
+            let Some(refreshed_version) = refreshed.version else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "renamed source has no version metadata",
+                ));
+            };
+            if !file_version_matches_for_rename(expected_version, refreshed_version) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "renamed path length or modification time changed from the retained source",
+                ));
+            }
+            let current_digest = sha256_ranges_while(
+                &refreshed.file,
+                &witness.ranges,
+                witness.expected_total_len,
+                || true,
+            )?;
             if current_digest == witness.digest {
                 refreshed.ranged_witness = Some(witness.clone());
                 return Ok(refreshed);
@@ -782,14 +825,76 @@ impl ImageSource {
         self.ranged_witness = None;
     }
 
-    /// Attach a ranged SHA-256 witness over the exact `(offset, len)` ranges read for a RAW preview.
+    /// Attach a validated ranged SHA-256 witness over the exact `(offset, len)` ranges read for a RAW preview.
     pub(crate) fn set_ranged_witness(
         &mut self,
         ranges: Vec<(u64, u64)>,
+        expected_total_len: u64,
         digest: [u8; SHA256_BYTES],
-    ) {
+    ) -> io::Result<()> {
+        let max_ranges = 1_usize.saturating_add(
+            viewr_protocol::MAX_RANGE_ROUNDS * viewr_protocol::MAX_RANGES_PER_ROUND,
+        );
+        let max_witness_bytes = u64::try_from(viewr_protocol::MAX_RAW_PREFIX_BYTES)
+            .unwrap_or(u64::MAX)
+            .saturating_add(viewr_protocol::MAX_TOTAL_RANGE_BYTES);
+        if expected_total_len == 0 || expected_total_len > MAX_ACCEPTED_SOURCE_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "ranged content witness total length is out of bounds",
+            ));
+        }
+        if ranges.is_empty() || ranges.len() > max_ranges {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "ranged content witness range count is out of bounds",
+            ));
+        }
+        let mut sorted = Vec::with_capacity(ranges.len());
+        let mut total_bytes = 0_u64;
+        for &(offset, len) in &ranges {
+            if len == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "ranged content witness contains an empty range",
+                ));
+            }
+            let end = offset
+                .checked_add(len)
+                .filter(|&end| end <= expected_total_len)
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "ranged content witness range exceeds container bounds",
+                    )
+                })?;
+            total_bytes = total_bytes
+                .checked_add(len)
+                .filter(|&sum| sum <= max_witness_bytes)
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "ranged content witness exceeds byte safety limit",
+                    )
+                })?;
+            sorted.push((offset, end));
+        }
+        sorted.sort_unstable();
+        for pair in sorted.windows(2) {
+            if pair[1].0 < pair[0].1 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "ranged content witness contains overlapping ranges",
+                ));
+            }
+        }
         self.content_digest = None;
-        self.ranged_witness = Some(Box::new(RangedContentWitness { ranges, digest }));
+        self.ranged_witness = Some(Box::new(RangedContentWitness {
+            ranges,
+            expected_total_len,
+            digest,
+        }));
+        Ok(())
     }
 
     /// Duplicate the underlying file handle for scoped single-owner ranged preview reads.
@@ -897,6 +1002,25 @@ impl ImageSource {
             })
     }
 
+    /// Whether an error-producing source is still current for error reporting.
+    ///
+    /// If a content or ranged witness was already attached before the error,
+    /// verifies the full witness; otherwise falls back to the native version
+    /// and pathname check so genuine worker/format errors (such as
+    /// `FormatRefusal::Raw` on previewless RAW files > 1 MiB) are not
+    /// swallowed as source changes.
+    #[must_use]
+    pub(crate) fn error_source_is_current_while(
+        &self,
+        mut keep_going: impl FnMut() -> bool,
+    ) -> bool {
+        if self.content_digest.is_some() || self.ranged_witness.is_some() {
+            self.version_is_current_while(&mut keep_going)
+        } else {
+            self.native_version_and_path_current_while(&mut keep_going)
+        }
+    }
+
     fn native_version_is_current_while(&self, keep_going: &mut impl FnMut() -> bool) -> bool {
         let Some(expected_version) = self.version else {
             return false;
@@ -935,8 +1059,13 @@ impl ImageSource {
             sha256_file_while(&self.file, MAX_ACCEPTED_SOURCE_BYTES, &mut *keep_going)
                 .is_ok_and(|digest| digest == expected_digest)
         } else if let Some(witness) = &self.ranged_witness {
-            sha256_ranges_while(&self.file, &witness.ranges, &mut *keep_going)
-                .is_ok_and(|digest| digest == witness.digest)
+            sha256_ranges_while(
+                &self.file,
+                &witness.ranges,
+                witness.expected_total_len,
+                &mut *keep_going,
+            )
+            .is_ok_and(|digest| digest == witness.digest)
         } else {
             false
         };
@@ -1243,8 +1372,13 @@ impl ImageSource {
                 .map(|digest| digest == expected_digest);
         }
         if let Some(witness) = &self.ranged_witness {
-            return sha256_ranges_while(file, &witness.ranges, keep_going)
-                .map(|digest| digest == witness.digest);
+            return sha256_ranges_while(
+                file,
+                &witness.ranges,
+                witness.expected_total_len,
+                keep_going,
+            )
+            .map(|digest| digest == witness.digest);
         }
         Err(io::Error::other("accepted source has no content witness"))
     }
@@ -2961,47 +3095,94 @@ fn digest_witness(
     }
 }
 
+/// Incremental streaming SHA-256 hasher using the platform witness backend.
+#[cfg(target_os = "windows")]
+pub(crate) struct WitnessHasher {
+    // Field order matters: `hash` must be dropped before `_algorithm`.
+    hash: Sha256Hash,
+    _algorithm: Sha256Algorithm,
+}
+
+#[cfg(target_os = "windows")]
+impl WitnessHasher {
+    pub(crate) fn new() -> io::Result<Self> {
+        let algorithm = Sha256Algorithm::open()?;
+        let hash = Sha256Hash::new(&algorithm)?;
+        Ok(Self {
+            hash,
+            _algorithm: algorithm,
+        })
+    }
+
+    pub(crate) fn update(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.hash.absorb(bytes)
+    }
+
+    pub(crate) fn finish(mut self) -> io::Result<[u8; SHA256_BYTES]> {
+        self.hash.finalize_digest()
+    }
+}
+
+/// Incremental streaming SHA-256 hasher using the platform witness backend.
+#[cfg(not(target_os = "windows"))]
+pub(crate) struct WitnessHasher(ContentSha256);
+
+#[cfg(not(target_os = "windows"))]
+impl WitnessHasher {
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "Windows CNG provider initialization is fallible and callers share one Result contract"
+    )]
+    pub(crate) fn new() -> io::Result<Self> {
+        Ok(Self(ContentSha256::new()))
+    }
+
+    pub(crate) fn update(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.0.absorb(bytes)
+    }
+
+    pub(crate) fn finish(mut self) -> io::Result<[u8; SHA256_BYTES]> {
+        self.0.finalize_digest()
+    }
+}
+
 /// Hash a slice sequence with the platform's hardware-accelerated SHA-256 witness.
 pub(crate) fn sha256_slices(slices: &[&[u8]]) -> io::Result<[u8; SHA256_BYTES]> {
-    #[cfg(target_os = "windows")]
-    {
-        let algorithm = Sha256Algorithm::open()?;
-        let mut hash = Sha256Hash::new(&algorithm)?;
-        for slice in slices {
-            hash.absorb(slice)?;
-        }
-        hash.finalize_digest()
+    let mut hash = WitnessHasher::new()?;
+    for slice in slices {
+        hash.update(slice)?;
     }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let mut hash = ContentSha256::new();
-        for slice in slices {
-            hash.absorb(slice)?;
-        }
-        hash.finalize_digest()
-    }
+    hash.finish()
 }
 
 fn sha256_ranges_while(
     file: &std::fs::File,
     ranges: &[(u64, u64)],
+    expected_total_len: u64,
     mut keep_going: impl FnMut() -> bool,
 ) -> io::Result<[u8; SHA256_BYTES]> {
     #[cfg(target_os = "windows")]
     {
         let algorithm = Sha256Algorithm::open()?;
         let hash = Sha256Hash::new(&algorithm)?;
-        digest_ranges_witness(file, ranges, &mut keep_going, hash)
+        digest_ranges_witness(file, ranges, expected_total_len, &mut keep_going, hash)
     }
     #[cfg(not(target_os = "windows"))]
     {
-        digest_ranges_witness(file, ranges, &mut keep_going, ContentSha256::new())
+        digest_ranges_witness(
+            file,
+            ranges,
+            expected_total_len,
+            &mut keep_going,
+            ContentSha256::new(),
+        )
     }
 }
 
 fn digest_ranges_witness(
     file: &std::fs::File,
     ranges: &[(u64, u64)],
+    expected_total_len: u64,
     keep_going: &mut impl FnMut() -> bool,
     mut hash: impl WitnessDigest,
 ) -> io::Result<[u8; SHA256_BYTES]> {
@@ -3011,6 +3192,12 @@ fn digest_ranges_witness(
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "image source exceeds the content-witness limit",
+        ));
+    }
+    if declared_bytes != expected_total_len {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "image source length changed from the ranged content witness",
         ));
     }
     let mut reader = file.try_clone()?;
@@ -5177,7 +5364,9 @@ mod tests {
 
         let ranges = vec![(0_u64, 128_u64), (2048_u64, 16_u64)];
         let digest = super::sha256_slices(&[&payload[..128], &payload[2048..2064]]).unwrap();
-        source.set_ranged_witness(ranges, digest);
+        source
+            .set_ranged_witness(ranges, payload.len() as u64, digest)
+            .unwrap();
         assert!(source.version_is_current());
         assert_eq!(source.matches_path(&path), super::ImageSourceMatch::Same);
 
@@ -5222,5 +5411,61 @@ mod tests {
         let periodic =
             super::directory_stamp_for_watch(workspace.path(), Some(simulated_large), 8).unwrap();
         assert_eq!(periodic.child_count, 2);
+    }
+
+    #[test]
+    fn ranged_witness_validates_bounds_and_rejects_append_truncate_or_mtime_change() {
+        let workspace = TempWorkspace::new("ranged_witness_bounds").unwrap();
+        let path = workspace.path().join("shot.cr3");
+        let payload = vec![0x42_u8; 4096];
+        fs::write(&path, &payload).unwrap();
+        let digest = super::sha256_slices(&[&payload[..128], &payload[2048..2064]]).unwrap();
+        let mut source = super::ImageSource::open_preview_while(&path, || true).unwrap();
+
+        // Validation rejections.
+        assert!(source.set_ranged_witness(vec![], 4096, digest).is_err());
+        assert!(
+            source
+                .set_ranged_witness(vec![(0, 0)], 4096, digest)
+                .is_err()
+        );
+        assert!(
+            source
+                .set_ranged_witness(vec![(4090, 16)], 4096, digest)
+                .is_err()
+        );
+        assert!(
+            source
+                .set_ranged_witness(vec![(0, 128), (64, 128)], 4096, digest)
+                .is_err()
+        );
+        assert!(
+            source
+                .set_ranged_witness(vec![(0, 128)], 0, digest)
+                .is_err()
+        );
+
+        // Attach valid witness.
+        source
+            .set_ranged_witness(vec![(0, 128), (2048, 16)], 4096, digest)
+            .unwrap();
+        let mut hasher = super::WitnessHasher::new().unwrap();
+        hasher.update(&payload[..128]).unwrap();
+        hasher.update(&payload[2048..2064]).unwrap();
+        assert_eq!(hasher.finish().unwrap(), digest);
+
+        // Appending bytes to a renamed file must fail verification.
+        let appended_path = workspace.path().join("appended.cr3");
+        let mut appended = payload.clone();
+        appended.extend_from_slice(&[0x99; 512]);
+        fs::write(&path, &appended).unwrap();
+        fs::rename(&path, &appended_path).unwrap();
+        assert!(source.reopen_renamed_same_content(&appended_path).is_err());
+
+        // Tail-truncating bytes must also fail verification.
+        let trunc_path = workspace.path().join("truncated.cr3");
+        fs::write(&appended_path, &payload[..3000]).unwrap();
+        fs::rename(&appended_path, &trunc_path).unwrap();
+        assert!(source.reopen_renamed_same_content(&trunc_path).is_err());
     }
 }

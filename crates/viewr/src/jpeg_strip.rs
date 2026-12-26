@@ -171,8 +171,14 @@ fn classify_segment(
                 if has_non_identity_exif_orientation(tiff) {
                     return Err(LosslessStripSkipReason::NonIdentityOrientation);
                 }
-                if exif_is_dcf_adobe_rgb(tiff) {
-                    return Err(LosslessStripSkipReason::DcfAdobeRgbColorSpace);
+                match exif_dcf_adobe_rgb_status(tiff) {
+                    DcfAdobeRgbStatus::AdobeRgb => {
+                        return Err(LosslessStripSkipReason::DcfAdobeRgbColorSpace);
+                    }
+                    DcfAdobeRgbStatus::MalformedOrTruncated => {
+                        return Err(LosslessStripSkipReason::MalformedStructure);
+                    }
+                    DcfAdobeRgbStatus::NotAdobeRgb => {}
                 }
             }
             Ok(SegmentDisposition::Strip)
@@ -341,16 +347,30 @@ fn has_non_identity_exif_orientation(tiff: &[u8]) -> bool {
     false
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DcfAdobeRgbStatus {
+    AdobeRgb,
+    NotAdobeRgb,
+    MalformedOrTruncated,
+}
+
 /// Return `true` when bounded EXIF TIFF metadata declares DCF 2.0 Adobe RGB:
 /// `ExifIFD` `ColorSpace (0xA001) == 0xFFFF` (Uncalibrated) together with
-/// Interoperability IFD `InteropIndex (0x0001)` beginning with `"R03"`.
+/// Interoperability IFD `InteropIndex (0x0001)` matching `"R03"` or `"R03\0"`.
 ///
 /// Accepts either raw TIFF bytes (`II`/`MM`...) or an APP1 payload prefixed
 /// with `Exif\0\0`. Any malformed, truncated, or oversized structure returns
-/// `false` cleanly without panicking.
+/// `false` here while lossless stripping fails closed.
 #[must_use]
 pub fn exif_is_dcf_adobe_rgb(exif_or_tiff: &[u8]) -> bool {
-    const MAX_IFD_ENTRIES: usize = 64;
+    matches!(
+        exif_dcf_adobe_rgb_status(exif_or_tiff),
+        DcfAdobeRgbStatus::AdobeRgb
+    )
+}
+
+fn exif_dcf_adobe_rgb_status(exif_or_tiff: &[u8]) -> DcfAdobeRgbStatus {
+    const MAX_IFD_ENTRIES: usize = 4096;
     const TAG_EXIF_IFD: u16 = 0x8769;
     const TAG_COLOR_SPACE: u16 = 0xA001;
     const TAG_INTEROP_IFD: u16 = 0xA005;
@@ -362,27 +382,30 @@ pub fn exif_is_dcf_adobe_rgb(exif_or_tiff: &[u8]) -> bool {
     let order = match tiff.get(0..2) {
         Some(b"II") => ByteOrder::Little,
         Some(b"MM") => ByteOrder::Big,
-        _ => return false,
+        _ => return DcfAdobeRgbStatus::MalformedOrTruncated,
     };
     if order.u16(tiff, 2) != Some(42) {
-        return false;
+        return DcfAdobeRgbStatus::MalformedOrTruncated;
     }
     let Some(ifd0_offset) = order.u32(tiff, 4).and_then(|v| usize::try_from(v).ok()) else {
-        return false;
+        return DcfAdobeRgbStatus::MalformedOrTruncated;
     };
-    let Some(exif_ifd_offset) = find_ifd_u32_tag(tiff, order, ifd0_offset, TAG_EXIF_IFD)
-        .and_then(|v| usize::try_from(v).ok())
-    else {
-        return false;
+    let exif_ifd_offset = match find_ifd_u32_tag(tiff, order, ifd0_offset, TAG_EXIF_IFD) {
+        Ok(Some(v)) => match usize::try_from(v) {
+            Ok(offset) => offset,
+            Err(_) => return DcfAdobeRgbStatus::MalformedOrTruncated,
+        },
+        Ok(None) => return DcfAdobeRgbStatus::NotAdobeRgb,
+        Err(()) => return DcfAdobeRgbStatus::MalformedOrTruncated,
     };
-    let Some(exif_count) = order
-        .u16(tiff, exif_ifd_offset)
-        .map(|c| usize::from(c).min(MAX_IFD_ENTRIES))
-    else {
-        return false;
+    let Some(exif_count) = order.u16(tiff, exif_ifd_offset).map(usize::from) else {
+        return DcfAdobeRgbStatus::MalformedOrTruncated;
     };
+    if exif_count > MAX_IFD_ENTRIES {
+        return DcfAdobeRgbStatus::MalformedOrTruncated;
+    }
     let Some(exif_entries_start) = exif_ifd_offset.checked_add(2) else {
-        return false;
+        return DcfAdobeRgbStatus::MalformedOrTruncated;
     };
 
     let mut color_space_uncalibrated = false;
@@ -392,33 +415,47 @@ pub fn exif_is_dcf_adobe_rgb(exif_or_tiff: &[u8]) -> bool {
             .checked_mul(12)
             .and_then(|off| exif_entries_start.checked_add(off))
         else {
-            return false;
+            return DcfAdobeRgbStatus::MalformedOrTruncated;
         };
         let Some(tag) = order.u16(tiff, entry) else {
-            return false;
+            return DcfAdobeRgbStatus::MalformedOrTruncated;
         };
         match tag {
-            TAG_COLOR_SPACE
+            TAG_COLOR_SPACE => {
                 if order.u16(tiff, entry + 2) == Some(3)
                     && order.u32(tiff, entry + 4) == Some(1)
-                    && order.u16(tiff, entry + 8) == Some(COLOR_SPACE_UNCALIBRATED) =>
-            {
-                color_space_uncalibrated = true;
+                    && let Some(val) = order.u16(tiff, entry + 8)
+                {
+                    color_space_uncalibrated = val == COLOR_SPACE_UNCALIBRATED;
+                } else {
+                    return DcfAdobeRgbStatus::MalformedOrTruncated;
+                }
             }
-            TAG_INTEROP_IFD
+            TAG_INTEROP_IFD => {
                 if matches!(order.u16(tiff, entry + 2), Some(4 | 13))
-                    && order.u32(tiff, entry + 4) == Some(1) =>
-            {
-                interop_ifd_offset = order
-                    .u32(tiff, entry + 8)
-                    .and_then(|v| usize::try_from(v).ok());
+                    && order.u32(tiff, entry + 4) == Some(1)
+                {
+                    let Some(offset) = order
+                        .u32(tiff, entry + 8)
+                        .and_then(|v| usize::try_from(v).ok())
+                    else {
+                        return DcfAdobeRgbStatus::MalformedOrTruncated;
+                    };
+                    interop_ifd_offset = Some(offset);
+                } else {
+                    return DcfAdobeRgbStatus::MalformedOrTruncated;
+                }
             }
             _ => {}
         }
     }
-    color_space_uncalibrated
-        && interop_ifd_offset
-            .is_some_and(|offset| interop_ifd_declares_r03(tiff, order, offset, MAX_IFD_ENTRIES))
+    if !color_space_uncalibrated {
+        return DcfAdobeRgbStatus::NotAdobeRgb;
+    }
+    match interop_ifd_offset {
+        Some(offset) => interop_ifd_declares_r03(tiff, order, offset, MAX_IFD_ENTRIES),
+        None => DcfAdobeRgbStatus::NotAdobeRgb,
+    }
 }
 
 fn find_ifd_u32_tag(
@@ -426,21 +463,27 @@ fn find_ifd_u32_tag(
     order: ByteOrder,
     ifd_offset: usize,
     wanted_tag: u16,
-) -> Option<u32> {
-    const MAX_IFD_ENTRIES: usize = 64;
-    let count = usize::from(order.u16(tiff, ifd_offset)?).min(MAX_IFD_ENTRIES);
-    let entries_start = ifd_offset.checked_add(2)?;
+) -> Result<Option<u32>, ()> {
+    const MAX_IFD_ENTRIES: usize = 4096;
+    let count = usize::from(order.u16(tiff, ifd_offset).ok_or(())?);
+    if count > MAX_IFD_ENTRIES {
+        return Err(());
+    }
+    let entries_start = ifd_offset.checked_add(2).ok_or(())?;
     for index in 0..count {
-        let entry = entries_start.checked_add(index.checked_mul(12)?)?;
-        if order.u16(tiff, entry)? == wanted_tag {
-            let ty = order.u16(tiff, entry + 2)?;
-            let value_count = order.u32(tiff, entry + 4)?;
+        let entry = entries_start
+            .checked_add(index.checked_mul(12).ok_or(())?)
+            .ok_or(())?;
+        if order.u16(tiff, entry).ok_or(())? == wanted_tag {
+            let ty = order.u16(tiff, entry + 2).ok_or(())?;
+            let value_count = order.u32(tiff, entry + 4).ok_or(())?;
             if value_count == 1 && (ty == 4 || ty == 13) {
-                return order.u32(tiff, entry + 8);
+                return order.u32(tiff, entry + 8).ok_or(()).map(Some);
             }
+            return Err(());
         }
     }
-    None
+    Ok(None)
 }
 
 fn interop_ifd_declares_r03(
@@ -448,55 +491,67 @@ fn interop_ifd_declares_r03(
     order: ByteOrder,
     interop_offset: usize,
     max_entries: usize,
-) -> bool {
+) -> DcfAdobeRgbStatus {
     const TAG_INTEROP_INDEX: u16 = 0x0001;
-    let Some(interop_count) = order
-        .u16(tiff, interop_offset)
-        .map(|c| usize::from(c).min(max_entries))
-    else {
-        return false;
+    let Some(interop_count) = order.u16(tiff, interop_offset).map(usize::from) else {
+        return DcfAdobeRgbStatus::MalformedOrTruncated;
     };
+    if interop_count > max_entries {
+        return DcfAdobeRgbStatus::MalformedOrTruncated;
+    }
     let Some(interop_entries_start) = interop_offset.checked_add(2) else {
-        return false;
+        return DcfAdobeRgbStatus::MalformedOrTruncated;
     };
+    let mut status = DcfAdobeRgbStatus::NotAdobeRgb;
     for index in 0..interop_count {
         let Some(entry) = index
             .checked_mul(12)
             .and_then(|off| interop_entries_start.checked_add(off))
         else {
-            return false;
+            return DcfAdobeRgbStatus::MalformedOrTruncated;
         };
-        if order.u16(tiff, entry) != Some(TAG_INTEROP_INDEX) {
+        let Some(tag) = order.u16(tiff, entry) else {
+            return DcfAdobeRgbStatus::MalformedOrTruncated;
+        };
+        if tag != TAG_INTEROP_INDEX {
             continue;
         }
         if order.u16(tiff, entry + 2) != Some(2) {
-            return false;
+            return DcfAdobeRgbStatus::MalformedOrTruncated;
         }
         let Some(len) = order
             .u32(tiff, entry + 4)
             .and_then(|v| usize::try_from(v).ok())
         else {
-            return false;
+            return DcfAdobeRgbStatus::MalformedOrTruncated;
         };
         if len < 3 {
-            return false;
+            status = DcfAdobeRgbStatus::NotAdobeRgb;
+            continue;
         }
         let value_bytes = if len <= 4 {
-            tiff.get(entry + 8..entry + 12)
+            tiff.get(entry + 8..entry + 8 + len)
         } else {
             let Some(val_offset) = order
                 .u32(tiff, entry + 8)
                 .and_then(|v| usize::try_from(v).ok())
             else {
-                return false;
+                return DcfAdobeRgbStatus::MalformedOrTruncated;
             };
             val_offset
                 .checked_add(len)
                 .and_then(|end| tiff.get(val_offset..end))
         };
-        return value_bytes.is_some_and(|bytes| bytes.starts_with(b"R03"));
+        let Some(bytes) = value_bytes else {
+            return DcfAdobeRgbStatus::MalformedOrTruncated;
+        };
+        status = if bytes == b"R03" || bytes.starts_with(b"R03\0") {
+            DcfAdobeRgbStatus::AdobeRgb
+        } else {
+            DcfAdobeRgbStatus::NotAdobeRgb
+        };
     }
-    false
+    status
 }
 
 #[cfg(test)]
@@ -802,5 +857,119 @@ mod tests {
             try_strip_jpeg_metadata(&jpeg),
             LosslessStripOutcome::Ineligible(LosslessStripSkipReason::DcfAdobeRgbColorSpace)
         );
+    }
+
+    #[test]
+    fn dcf_adobe_rgb_handles_large_exif_ifd_exact_r03_and_duplicate_color_space() {
+        let put16 = |buf: &mut Vec<u8>, v: u16| buf.extend_from_slice(&v.to_le_bytes());
+        let put32 = |buf: &mut Vec<u8>, v: u32| buf.extend_from_slice(&v.to_le_bytes());
+
+        // Exact "R03" check rejects "R031".
+        let bad_r03 = build_dcf_exif(true, 0xFFFF, *b"R031");
+        assert!(!super::exif_is_dcf_adobe_rgb(&bad_r03));
+
+        // 64 dummy tags before ColorSpace (0xA001) and InteropIFD (0xA005) at indices 64 & 65.
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"II");
+        put16(&mut tiff, 42);
+        put32(&mut tiff, 8);
+        put16(&mut tiff, 1);
+        put16(&mut tiff, 0x8769);
+        put16(&mut tiff, 4);
+        put32(&mut tiff, 1);
+        put32(&mut tiff, 26);
+        put32(&mut tiff, 0);
+
+        let exif_entries = 66_u16;
+        let interop_at = 26_u32 + 2 + u32::from(exif_entries) * 12 + 4;
+        put16(&mut tiff, exif_entries);
+        for i in 0..64_u16 {
+            put16(&mut tiff, 0x0100 + i);
+            put16(&mut tiff, 3);
+            put32(&mut tiff, 1);
+            put32(&mut tiff, 0);
+        }
+        put16(&mut tiff, 0xA001);
+        put16(&mut tiff, 3);
+        put32(&mut tiff, 1);
+        put16(&mut tiff, 0xFFFF);
+        put16(&mut tiff, 0);
+        put16(&mut tiff, 0xA005);
+        put16(&mut tiff, 4);
+        put32(&mut tiff, 1);
+        put32(&mut tiff, interop_at);
+        put32(&mut tiff, 0);
+        // InteropIFD: R03\0
+        put16(&mut tiff, 1);
+        put16(&mut tiff, 0x0001);
+        put16(&mut tiff, 2);
+        put32(&mut tiff, 4);
+        tiff.extend_from_slice(b"R03\0");
+        put32(&mut tiff, 0);
+        let mut app1 = b"Exif\0\0".to_vec();
+        app1.extend_from_slice(&tiff);
+        assert!(super::exif_is_dcf_adobe_rgb(&app1));
+
+        let mut jpeg = vec![0xFF, 0xD8];
+        jpeg.extend_from_slice(&make_segment(0xE1, &app1));
+        jpeg.extend_from_slice(&minimal_sof0());
+        jpeg.extend_from_slice(&minimal_sos());
+        jpeg.extend_from_slice(&[0x12, 0xFF, 0xD9]);
+        assert_eq!(
+            try_strip_jpeg_metadata(&jpeg),
+            LosslessStripOutcome::Ineligible(LosslessStripSkipReason::DcfAdobeRgbColorSpace)
+        );
+
+        // Duplicate ColorSpace where a later sRGB (1) overrides 0xFFFF must not report Adobe RGB.
+        let mut dup = Vec::new();
+        dup.extend_from_slice(b"II");
+        put16(&mut dup, 42);
+        put32(&mut dup, 8);
+        put16(&mut dup, 1);
+        put16(&mut dup, 0x8769);
+        put16(&mut dup, 4);
+        put32(&mut dup, 1);
+        put32(&mut dup, 26);
+        put32(&mut dup, 0);
+        let interop_dup = 26_u32 + 2 + 3 * 12 + 4;
+        put16(&mut dup, 3);
+        put16(&mut dup, 0xA001);
+        put16(&mut dup, 3);
+        put32(&mut dup, 1);
+        put16(&mut dup, 0xFFFF);
+        put16(&mut dup, 0);
+        put16(&mut dup, 0xA001);
+        put16(&mut dup, 3);
+        put32(&mut dup, 1);
+        put16(&mut dup, 1);
+        put16(&mut dup, 0);
+        put16(&mut dup, 0xA005);
+        put16(&mut dup, 4);
+        put32(&mut dup, 1);
+        put32(&mut dup, interop_dup);
+        put32(&mut dup, 0);
+        put16(&mut dup, 1);
+        put16(&mut dup, 0x0001);
+        put16(&mut dup, 2);
+        put32(&mut dup, 4);
+        dup.extend_from_slice(b"R03\0");
+        put32(&mut dup, 0);
+        let mut dup_app1 = b"Exif\0\0".to_vec();
+        dup_app1.extend_from_slice(&dup);
+        assert!(!super::exif_is_dcf_adobe_rgb(&dup_app1));
+
+        // Truncated EXIF must fail closed in lossless strip.
+        let mut bad_jpeg = vec![0xFF, 0xD8];
+        bad_jpeg.extend_from_slice(&make_segment(0xE1, b"Exif\0\0II*\0"));
+        bad_jpeg.extend_from_slice(&minimal_sof0());
+        bad_jpeg.extend_from_slice(&minimal_sos());
+        bad_jpeg.extend_from_slice(&[0x12, 0xFF, 0xD9]);
+        assert!(matches!(
+            try_strip_jpeg_metadata(&bad_jpeg),
+            LosslessStripOutcome::Ineligible(
+                LosslessStripSkipReason::NonIdentityOrientation
+                    | LosslessStripSkipReason::MalformedStructure
+            )
+        ));
     }
 }

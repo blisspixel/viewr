@@ -43,17 +43,17 @@ composition guides and straighten, and Print Preview with soft-proofing, see
 
 ## Install
 
-v0.8.11 is the preview described here. Its portable archives are checksummed and
+v0.8.12 is the preview described here. Its portable archives are checksummed and
 attested, but they are not Authenticode-signed on Windows or notarized on macOS.
 Normal operating-system trust warnings may appear; do not disable platform
 security controls to launch viewr. The representative-hardware and
 assistive-technology matrices remain open and are recorded in the
-[v0.8.11 release notes](docs/releases/v0.8.11.md).
+[v0.8.12 release notes](docs/releases/v0.8.12.md).
 
 ### Windows 10 or 11 (x64)
 
 ```powershell
-irm https://github.com/blisspixel/viewr/releases/download/v0.8.11/install.ps1 | iex
+irm https://github.com/blisspixel/viewr/releases/download/v0.8.12/install.ps1 | iex
 ```
 
 Installs per-user under `%LOCALAPPDATA%\Programs\viewr`, adds it to your user
@@ -63,16 +63,17 @@ services.
 ### macOS or Linux
 
 ```sh
-curl -fsSL https://github.com/blisspixel/viewr/releases/download/v0.8.11/install.sh | sh
+curl -fsSL https://github.com/blisspixel/viewr/releases/download/v0.8.12/install.sh | sh
 ```
 
 Installs under `~/.local` on Apple Silicon macOS, Intel macOS, and x86-64 and
 ARM64 glibc Linux (built on Ubuntu 24.04; measured GLIBC floor is 2.39, using
 desktop ID `io.github.blisspixel.viewr`).
 
-Both scripts fetch the immutable v0.8.11 installer, verify its SHA-256 sidecar
-and internal per-file manifest, and install the newest stable release (pin with
-`VIEWR_VERSION=0.8.11` or `-Version 0.8.11`). For review-first install, manual
+Each command uses an immutable v0.8.12 installer. It verifies the archive's
+SHA-256 sidecar and internal per-file manifest before installing the newest
+stable release (pin with
+`VIEWR_VERSION=0.8.12` or `-Version 0.8.12`). For review-first install, manual
 verification, `viewr update`, file associations, uninstall, Linux identity
 migration, or building from source, see [Installing viewr](docs/INSTALL.md).
 
@@ -150,11 +151,16 @@ sockets and network activity on Linux, macOS, and Windows are in
 
 ## Project status
 
-v0.8.11 is the current preview. It hardens XMP rating parsing, installers,
-updater, and release ZIP verification (#455), crop/edit/heal/print, Windows
-DEVMODE/DEVNAMES, and Unix handle-relative commits (#456), and GPU viewport
-math, pure-Rust RGBA16F premultiplied transparency, loupe unwind, X11 ICC
-screen probing, and Compare reduced-IDCT upgrades (#457).
+v0.8.12 is the tag-ready preview. Two-Up Compare keeps ratings visible beside
+long filenames and exposes JPEG rating states to screen readers. Large folders
+take less work to redraw. JPEG prefetch avoids a redundant read when the
+header rules out reduced decoding. Histograms sample repeating patterns more
+evenly, and Exact size rejects layouts that would clip at the printable edge.
+[Opt-in Trash timings](docs/PERFORMANCE.md#local-curation-timing-evidence)
+report queue waits and outcomes without filenames.
+
+See the [v0.8.11 notes](docs/releases/v0.8.11.md) for earlier hardening.
+
 Open acceptance gaps (representative hardware, screen readers, original-M1
 receipt, and native catalog review) live in [Roadmap](docs/ROADMAP.md),
 [Product quality](docs/PRODUCT-QUALITY.md), and

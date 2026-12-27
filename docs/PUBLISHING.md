@@ -184,7 +184,7 @@ Four version states must not be conflated:
    currently v0.8.11.
 2. **Workspace version:** the semantic version compiled into `viewr`, used in
    archive names, and recorded in `Cargo.toml` and `Cargo.lock`. It is currently
-   `0.8.12`, the culling and print candidate.
+   `0.8.12`, verified candidate and tag-ready.
    The previous workspace version was `0.8.11`, the published XMP ratings, installers, updater, ZIP verification, crop/edit/heal/print, handle-relative commits, GPU RGBA16F, loupe, X11 ICC, and Compare-upgrade hardening update.
    Before that came `0.8.10`, the published ranged RAW IPC, witness, DCF Adobe RGB, opacity, directory watch, reduced preview upgrade, Print soft-proofing, and RAW+JPEG pair redirect hardening update.
 3. **Candidate identity:** the full commit SHA plus one non-publishing
@@ -440,8 +440,8 @@ change.
 This patch corrects misleading clipping percentages, missing Compare rating
 states and exact print bounds. It also removes repeated JPEG reads and
 large-folder redraw work. The [release notes](releases/v0.8.12.md) describe
-the unsigned preview and remaining acceptance work. Installer links stay on
-the previous immutable release through candidate verification.
+the unsigned preview and remaining acceptance work. Installer links target v0.8.12 for the tag build. Use the previous
+release until publication finishes.
 
 ## Pre-1.0 release procedure
 
@@ -1988,6 +1988,29 @@ Linux desktop print/PDF receipts, sandbox print confinement,
 representative-hardware rows, screen readers, and original M1 remain open. Git
 tag annotations and artifact attestations do not provide Authenticode or Apple
 notarization.
+
+### v0.8.12 candidate
+
+[Main CI](https://github.com/blisspixel/viewr/actions/runs/52053947624), [fuzz](https://github.com/blisspixel/viewr/actions/runs/52053947521)
+and [CodeQL](https://github.com/blisspixel/viewr/actions/runs/52053947504) passed on
+`d7b4787a6e80761b7ba653786a3219a26087cf23`.
+The non-publishing [candidate run 52058502956](https://github.com/blisspixel/viewr/actions/runs/52058502956)
+built all five portable archives and the synthetic corpus. Local verification
+checked each archive, the complete set, the fixture manifest and all 44 files.
+Both Linux targets passed the glibc 2.39 ceiling (2.39 on each).
+
+| Target | SHA-256 |
+| --- | --- |
+| aarch64-apple-darwin | `30c7358d62589d007adb8d1964f273361dcb8328f52847065cc0947b64a3c3b9` |
+| aarch64-unknown-linux-gnu | `1aeeafc9e6716cc2757abc034b3b18b346f440069f2cfe8f1f5c6f93fa0c9ed1` |
+| x86_64-apple-darwin | `4da1fc8c0f36074d45b0cda27225ec4cc8b32f1cd4786cefca52fc9db92f1c34` |
+| x86_64-pc-windows-msvc | `b7d50fc9f5e1248da53a0b4f072a0ebdfa2f30aa2584009da0dc45b0e059724b` |
+| x86_64-unknown-linux-gnu | `405844388992b07b0c3d0edcd96d99d8bf239ad381849e495d465221f7324569` |
+| fixtures | `da30ff646d030092c4f1e31ce28933ee1a25925e330b51ffd4fb1d9ddb83e2a6` |
+
+The extracted Linux x86-64 viewer reported `viewr 0.8.12` and passed
+`viewr doctor`, including bounded worker IPC and the in-memory 64x48 PNG
+decode (0.30 ms). The hardware, speech and physical print rows remain open.
 
 ## Current limits
 

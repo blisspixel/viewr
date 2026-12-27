@@ -73,7 +73,13 @@ pipeline instead of inheriting one.
   requires that line and rejects 0.50. egui-wgpu 0.38 still requires wgpu 30.
 - **AccessKit** nodes describe custom controls and crop state. A direct,
   default-feature-disabled `accesskit_winit` adapter delivers them to native
-  assistive technology on all three targets. On Linux, cargo-deny confines the
+  assistive technology on all three targets. The Linux adapter currently
+  goes through a local re-export of `nexaccess_unix::Adapter`. This keeps
+  AT-SPI cache support and the two portal clients on one patched zbus 6
+  runtime. Remove the bridge when [upstream](https://github.com/AccessKit/accesskit/issues/881)
+  supports the patched runtime and [cache interface](https://github.com/AccessKit/accesskit/issues/927)
+  together. The adapter fork is confined to Linux. The Windows and macOS
+  adapters are unchanged. On Linux, cargo-deny confines the
   generic D-Bus implementation to the AccessKit/AT-SPI path and viewr's reviewed
   desktop-portal OpenURI Open With chooser and read-only Settings calls,
   environment validation accepts only Unix transports, and startup seccomp

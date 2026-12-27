@@ -121,13 +121,15 @@ A promise you can verify beats a promise you have to trust.
 1. **Remote clients are absent and local Linux IPC is confined.** A CI dependency
    audit **fails the build** if an HTTP, TLS, websocket, QUIC, or remote-service
    client appears. Windows and macOS use AccessKit's platform adapters with default
-   features disabled. Linux's upstream AccessKit/AT-SPI adapter needs a generic
-   D-Bus implementation; cargo-deny permits that implementation and its process
-   helper only behind the reviewed AccessKit dependency path, viewr's
+   features disabled. The Linux [AT-SPI adapter](STACK.md) needs D-Bus.
+   cargo-deny confines zbus and its runtime and socket support to that adapter,
+   viewr's
    OpenURI Open With chooser, and viewr's read-only desktop-portal Settings
    query for the high-contrast and text-size settings. Before logging,
    workers, GUI initialization, or application threads, Linux rejects configured
-   D-Bus addresses that are not `unix:` transports. Every command except
+   D-Bus addresses that are not `unix:` transports. Both portal clients also
+   check the parsed Unix transport and use that same address to connect.
+   Every command except
    `viewr update` then installs `no_new_privs`, denies non-Unix socket families
    and io_uring with seccomp, mirrors those denials onto x32 syscall aliases on
    x86-64, and verifies that an Internet socket fails with `EPERM`.

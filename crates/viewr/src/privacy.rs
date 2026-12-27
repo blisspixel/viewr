@@ -30,6 +30,20 @@ fn validate_local_dbus_environment() -> Result<(), Error> {
     Ok(())
 }
 
+/// Check the actual transport selected by zbus as well as the startup
+/// environment. Pass the admitted address directly to the connection so
+/// there is no second lookup between validation and use.
+#[cfg(target_os = "linux")]
+pub(crate) fn portal_connection_builder() -> Option<zbus::connection::Builder<'static>> {
+    unix_bus_builder(zbus::Address::session().ok()?)
+}
+
+#[cfg(target_os = "linux")]
+fn unix_bus_builder(address: zbus::Address) -> Option<zbus::connection::Builder<'static>> {
+    matches!(address.transport(), zbus::address::Transport::Unix(_))
+        .then(|| zbus::connection::Builder::address(address))
+}
+
 /// Which Internet-socket boundary the process installs before it does work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartupBoundary {
@@ -119,6 +133,16 @@ mod tests {
         ] {
             assert!(!dbus_address_is_local(OsStr::new(rejected)), "{rejected}");
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn portal_clients_only_build_from_parsed_unix_addresses() {
+        for address in ["unix:path=/tmp/test-bus", "unix:abstract=viewr-tests"] {
+            assert!(super::unix_bus_builder(address.parse().unwrap()).is_some());
+        }
+        let tcp = "tcp:host=localhost,port=1234".parse().unwrap();
+        assert!(super::unix_bus_builder(tcp).is_none());
     }
 
     #[test]

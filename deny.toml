@@ -39,17 +39,6 @@ ignore = [
     # either dependency removes it; runtime vulnerabilities are never ignored.
     "RUSTSEC-2024-0436",
 
-    # zbus 6 merged the standalone zvariant, zvariant_derive, and zbus_names
-    # crates and left those names unmaintained. This is not a vulnerability.
-    # accesskit_unix 0.24 still links zbus 5, and viewr's reviewed Linux portal
-    # client is zbus 5.19 on that same line. Moving only the direct client to
-    # zbus 6 would duplicate the major version, which the ban above rejects, and
-    # no patched standalone upgrade exists. Reassess when AccessKit publishes a
-    # zbus 6 adapter and the portal calls move with it.
-    "RUSTSEC-2026-0370",
-    "RUSTSEC-2026-0371",
-    "RUSTSEC-2026-0372",
-
 ]
 
 [licenses]
@@ -125,7 +114,7 @@ skip = [
 ]
 # The dependency half of the privacy invariant. HTTP clients/servers, websocket,
 # QUIC, and TLS stacks fail the build. Linux accessibility requires upstream's
-# generic D-Bus implementation, so zbus and its process helper may occur only
+# generic D-Bus implementation, so zbus and its runtime and socket support may occur only
 # behind the reviewed AccessKit/AT-SPI path; startup seccomp then permits only
 # Unix-domain socket creation and denies io_uring before that adapter starts.
 deny = [
@@ -150,8 +139,10 @@ deny = [
     { crate = "native-tls" },
     { crate = "openssl" },
     { crate = "openssl-sys" },
-    { crate = "zbus", wrappers = ["accesskit_unix", "atspi-common", "atspi-proxies", "viewr"], reason = "generic D-Bus transport is allowed only for Linux AccessKit/AT-SPI, the reviewed OpenURI Open With chooser, and the reviewed portal Settings read of high contrast and text size" },
-    { crate = "async-process", wrappers = ["zbus"], reason = "process helper is allowed only inside the confined D-Bus transport" },
+    { crate = "zbus", wrappers = ["nexaccess-unix", "nexaccess-atspi-adapter", "nexaccess-atspi-common", "nexaccess-atspi-proxies", "viewr"], reason = "generic D-Bus transport is allowed only for Linux AccessKit/AT-SPI, the reviewed OpenURI Open With chooser, and the reviewed portal Settings read of high contrast and text size" },
+    { crate = "zruntime", wrappers = ["zbus"], reason = "the bus runtime belongs only to the confined D-Bus transport" },
+    { crate = "zocket", wrappers = ["zbus", "zruntime"], reason = "socket support belongs only to the confined D-Bus transport" },
+    { crate = "async-process", reason = "the Linux D-Bus stack no longer requires this process helper" },
 ]
 
 [sources]

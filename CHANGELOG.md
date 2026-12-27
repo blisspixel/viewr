@@ -5,6 +5,11 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+- Update Linux accessibility and desktop portal communication to zbus 6.9.0
+  for [RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724).
+  An unfamiliar message header could interrupt local D-Bus communication.
+  The Open With chooser and display settings query accept only Unix sockets.
+
 ## 0.8.12 - 2026-12-26
 
 - Keep Two-Up Compare responsive in large folders by borrowing the filtered

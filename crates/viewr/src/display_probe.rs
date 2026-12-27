@@ -531,41 +531,45 @@ fn windows_text_scale_percent() -> Option<u32> {
 /// exposes it, the GNOME text scaling factor. The session bus is local IPC.
 #[cfg(target_os = "linux")]
 fn linux_portal_accessibility() -> Option<SystemAccessibilityReading> {
-    use zbus::zvariant::OwnedValue;
+    use zbus::{OwnedVariant, Proxy, Variant};
 
-    let connection = zbus::blocking::connection::Builder::session()
-        .ok()?
-        .method_timeout(std::time::Duration::from_secs(2))
-        .build()
+    async fn read(proxy: &Proxy<'_>, namespace: &str, key: &str) -> Option<OwnedVariant> {
+        if let Ok(value) = proxy.call("ReadOne", &(namespace, key)).await {
+            return Some(value);
+        }
+        // Portal versions before ReadOne wrap the value in a variant.
+        let outer: OwnedVariant = proxy.call("Read", &(namespace, key)).await.ok()?;
+        match Variant::from(outer) {
+            Variant::Variant(inner) => OwnedVariant::try_from(*inner).ok(),
+            value => OwnedVariant::try_from(value).ok(),
+        }
+    }
+
+    zbus::block_on(async {
+        let connection = crate::privacy::portal_connection_builder()?
+            .method_timeout(std::time::Duration::from_secs(2))
+            .build()
+            .await
+            .ok()?;
+        let proxy = Proxy::new(
+            &connection,
+            "org.freedesktop.portal.Desktop",
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Settings",
+        )
+        .await
         .ok()?;
-    let proxy = zbus::blocking::Proxy::new(
-        &connection,
-        "org.freedesktop.portal.Desktop",
-        "/org/freedesktop/portal/desktop",
-        "org.freedesktop.portal.Settings",
-    )
-    .ok()?;
-    let read = |namespace: &str, key: &str| -> Option<OwnedValue> {
-        proxy
-            .call::<_, _, OwnedValue>("ReadOne", &(namespace, key))
-            .ok()
-            .or_else(|| {
-                // Portal versions before ReadOne wrap the value in a variant.
-                let outer: OwnedValue = proxy.call("Read", &(namespace, key)).ok()?;
-                match zbus::zvariant::Value::from(outer) {
-                    zbus::zvariant::Value::Value(inner) => OwnedValue::try_from(*inner).ok(),
-                    value => OwnedValue::try_from(value).ok(),
-                }
-            })
-    };
-    let high_contrast = read("org.freedesktop.appearance", "contrast")
-        .and_then(|value| u32::try_from(value).ok())
-        .map(crate::system_accessibility::portal_contrast_is_high);
-    let text_scale = read("org.gnome.desktop.interface", "text-scaling-factor")
-        .and_then(|value| f64::try_from(value).ok());
-    Some(SystemAccessibilityReading {
-        high_contrast,
-        text_scale,
+        let high_contrast = read(&proxy, "org.freedesktop.appearance", "contrast")
+            .await
+            .and_then(|value| u32::try_from(value).ok())
+            .map(crate::system_accessibility::portal_contrast_is_high);
+        let text_scale = read(&proxy, "org.gnome.desktop.interface", "text-scaling-factor")
+            .await
+            .and_then(|value| f64::try_from(value).ok());
+        Some(SystemAccessibilityReading {
+            high_contrast,
+            text_scale,
+        })
     })
 }
 

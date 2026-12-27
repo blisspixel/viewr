@@ -7513,7 +7513,20 @@ impl App {
         self.go_to_index(index);
     }
 
+    fn install_renderer(&mut self, renderer: Renderer) {
+        self.renderer = Some(renderer);
+        // A replacement renderer starts with identity, even on the same screen.
+        self.display_monitor = None;
+        self.display_profile_usable = false;
+        self.refresh_system_accessibility();
+        self.refresh_display(true);
+    }
+
     fn observe_current_display(&mut self) {
+        self.refresh_display(false);
+    }
+
+    fn refresh_display(&mut self, recheck_profile: bool) {
         let Some(renderer) = self.renderer.as_ref() else {
             return;
         };
@@ -7527,77 +7540,82 @@ impl App {
         });
         let observation =
             crate::display_state::observe_display(self.display_monitor.as_ref(), current.as_ref());
-        if !crate::display_state::should_refresh_profile(observation) {
+        let moved = crate::display_state::should_refresh_profile(observation);
+        if !moved && !recheck_profile {
             return;
         }
-        self.display_monitor = current;
-        self.display_hints = crate::display_probe::refresh_display_hints(
-            self.display_hints,
-            self.display_monitor.as_ref(),
-        );
-        let output = if crate::display_state::should_fetch_profile(
-            self.display_hints,
-            self.display_monitor.as_ref(),
-        ) {
+        let hints =
+            crate::display_probe::refresh_display_hints(self.display_hints, current.as_ref());
+        let bytes = if crate::display_state::should_fetch_profile(hints, current.as_ref()) {
             crate::display_probe::fetch_display_profile_bytes(
-                self.display_monitor
+                current
                     .as_ref()
                     .and_then(crate::display_state::MonitorIdentity::name),
-                self.renderer
-                    .as_ref()
-                    .map(|renderer| renderer.window().as_ref()),
+                Some(renderer.window().as_ref()),
             )
-            .and_then(|bytes| {
-                crate::display_output::DisplayOutputNormalizer::from_profile_bytes(&bytes)
-            })
-            .unwrap_or_else(crate::display_output::DisplayOutputNormalizer::identity)
         } else {
-            crate::display_output::DisplayOutputNormalizer::identity()
+            None
         };
-        self.display_profile_usable = output.is_applied();
-        let had_image = self
-            .renderer
-            .as_ref()
-            .is_some_and(|renderer| renderer.image_size().is_some());
-        if let Some(renderer) = self.renderer.as_mut() {
-            renderer.set_display_output(output);
-            if self.mosaic.is_active() {
-                renderer.set_mosaic_slot_count(self.mosaic.uploaded_paths.len());
-                self.mosaic.uploaded_paths.fill(None);
-            } else if self.compare.is_active() {
-                renderer.set_mosaic_slot_count(2);
-                self.compare.uploaded_paths = [None, None];
+        let replacement = renderer.display_output().replacement(bytes.as_deref());
+        log::debug!(
+            "display observation: event={observation:?}, session={:?}, advanced_color={:?}, encoding_changed={}",
+            hints.session,
+            hints.advanced_color,
+            replacement.is_some(),
+        );
+        let Some(output) = replacement else {
+            let status_changed = moved || hints != self.display_hints;
+            self.display_monitor = current;
+            self.display_hints = hints;
+            if status_changed {
+                self.request_redraw();
+            }
+            return;
+        };
+        let previous = renderer.display_output().clone();
+        let had_image = renderer.image_size().is_some();
+        let Some(renderer) = self.renderer.as_mut() else {
+            return;
+        };
+        renderer.set_display_output(output);
+        // set_image keeps the prior texture on failure. Keep its matching
+        // transform too, including for later Spot Heal patch uploads.
+        if had_image && let Some(image) = self.current_image.as_ref() {
+            let preview = self.current_preview.as_ref();
+            if renderer.required_preview(image).is_some() && preview.is_none() {
+                renderer.set_display_output(previous);
+                return;
+            }
+            if let Err(error) = renderer.set_image(image, preview) {
+                renderer.set_display_output(previous);
+                log::error!("failed to refresh display color: {error}");
+                self.show_toast(self.language.fill(
+                    tr!("Could not update display color: {error}"),
+                    &[("error", &error.to_string())],
+                ));
+                return;
             }
         }
-        if had_image {
-            self.refresh_presented_display_pixels();
+        self.display_profile_usable = renderer.display_output().is_applied();
+        // In-flight thumbnails are still working sRGB. Only the uploaded
+        // textures contain a display conversion and need replacement.
+        self.thumb_textures.clear();
+        self.display_monitor = current;
+        self.display_hints = hints;
+        if self.mosaic.is_active() {
+            renderer.set_mosaic_slot_count(self.mosaic.uploaded_paths.len());
+            self.mosaic.uploaded_paths.fill(None);
+        } else if self.compare.is_active() {
+            renderer.set_mosaic_slot_count(2);
+            self.compare.uploaded_paths = [None, None];
         }
+        self.refresh_print_slot_textures();
         if self.mosaic.is_active() {
             self.sync_mosaic_gpu();
         } else if self.compare.is_active() {
             self.sync_compare_gpu();
         }
         self.request_redraw();
-    }
-
-    fn refresh_presented_display_pixels(&mut self) {
-        let Some(image) = self.current_image.clone() else {
-            return;
-        };
-        let Some(renderer) = self.renderer.as_mut() else {
-            return;
-        };
-        let preview = self.current_preview.as_ref();
-        if renderer.required_preview(&image).is_some() && preview.is_none() {
-            return;
-        }
-        if let Err(error) = renderer.set_image(&image, preview) {
-            log::error!("failed to refresh display color: {error}");
-            self.show_toast(self.language.fill(
-                tr!("Could not update display color: {error}"),
-                &[("error", &error.to_string())],
-            ));
-        }
     }
 
     fn request_redraw(&self) {
@@ -9975,9 +9993,13 @@ impl App {
             match completion {
                 ThumbnailCompletion::Ready { path, thumbnail } => {
                     if let Some(renderer) = &self.renderer {
+                        let pixels = renderer
+                            .display_output()
+                            .apply(thumbnail.rgba())
+                            .unwrap_or_else(|_| std::borrow::Cow::Borrowed(thumbnail.rgba()));
                         let image = egui::ColorImage::from_rgba_unmultiplied(
                             thumbnail.dimensions(),
-                            thumbnail.rgba(),
+                            pixels.as_ref(),
                         );
                         // Texture names stay path-free so debug dumps and inspector
                         // surfaces cannot retain full filesystem paths.
@@ -11390,14 +11412,9 @@ impl App {
             None
         };
         let src = preview_pixels.as_ref().unwrap_or(image);
-        let (rgba_slice, out_of_gamut_percent) =
-            if let (Some(profile), Some(options)) = (soft_proof, soft_proof_options) {
-                let proofed = crate::color::soft_proof_srgb_rgba8(&src.rgba, profile, options)?;
-                let pct = proofed.out_of_gamut_percent();
-                (std::borrow::Cow::Owned(proofed.rgba), Some(pct))
-            } else {
-                (std::borrow::Cow::Borrowed(src.rgba.as_slice()), None)
-            };
+        let (rgba_slice, out_of_gamut_percent) = renderer
+            .display_output()
+            .print_preview(&src.rgba, soft_proof.zip(soft_proof_options))?;
         let color_image = egui::ColorImage::from_rgba_unmultiplied(
             [src.width as usize, src.height as usize],
             rgba_slice.as_ref(),
@@ -13764,9 +13781,7 @@ impl ApplicationHandler<UserEvent> for App {
                 let mut renderer = renderer;
                 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
                 renderer.init_accessibility(event_loop, self.event_proxy.clone());
-                self.renderer = Some(renderer);
-                self.refresh_system_accessibility();
-                self.observe_current_display();
+                self.install_renderer(renderer);
                 if let Some(image) = self.current_image.as_ref() {
                     let image = Arc::clone(image);
                     let source = self.current_source.clone();
@@ -14047,7 +14062,11 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::ModifiersChanged(mods) => {
                 self.modifiers = mods.state();
             }
-            WindowEvent::Focused(true) => self.refresh_system_accessibility(),
+            WindowEvent::Focused(true) => {
+                self.refresh_system_accessibility();
+                // The OS can change ICC or Advanced Color without a move.
+                self.refresh_display(true);
+            }
             WindowEvent::Focused(false) => {
                 self.last_click = None;
                 self.mouse_left_down = false;

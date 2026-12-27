@@ -218,9 +218,15 @@ Shipped:
   `_ICC_PROFILE` atom through libX11. `display_output` then converts working
   sRGB into that admitted encoding at GPU upload. Managed compositors stay
   tagged sRGB, unmanaged X11 without an admitted profile reports the
-  deterministic sRGB fallback, and moving the window between unmanaged
-  displays rebuilds the transform and re-uploads the current picture.
-  Export, edits, and thumbnails stay in working sRGB.
+  deterministic sRGB fallback. A Windows source must identify just one
+  active target. The X11 screen property is used only with one reported
+  logical monitor. This cannot distinguish cloned physical outputs. Focus regain checks for changes even without a window move.
+  The renderer keeps the admitted profile bytes in memory for exact
+  comparison. When the encoding changes, viewr rebuilds image, Compare,
+  collage, filmstrip and Print Preview textures from working pixels. The print proof
+  and gamut count precede display conversion. A failed main upload retains
+  the prior texture and matching transform for subsequent patches.
+  Export, edits and decoded thumbnail buffers stay in working sRGB.
 - **`file_coherence`**: covered session policy for external file and folder
   changes. It maps source identity observations and directory stamps onto
   reload, F5 reminder, current-gone, and folder-rescan actions, coalesces

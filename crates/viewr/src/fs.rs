@@ -2495,23 +2495,88 @@ fn directory_is_case_sensitive(directory: &std::fs::File) -> bool {
 }
 
 #[cfg(target_os = "windows")]
-#[allow(unsafe_code)] // one audited handle-relative, no-follow folder-entry open
 fn open_regular_at(directory: &std::fs::File, name: &OsStr) -> io::Result<std::fs::File> {
+    open_entry_at(directory, name, EntryAccess::Metadata)
+}
+
+/// Open an automatically selected profile one component at a time. Each
+/// checked directory handle anchors the next lookup even if a parent moves.
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)] // read-only drive type check before automatic profile lookup
+pub(crate) fn open_local_display_profile(path: &Path) -> Option<std::fs::File> {
+    use std::path::{Component, Prefix};
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+
+    const DRIVE_FIXED: u32 = 3;
+    let mut components = path.components();
+    let Component::Prefix(prefix) = components.next()? else {
+        return None;
+    };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
+        return None;
+    };
+    if components.next()? != Component::RootDir {
+        return None;
+    }
+    let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
+    // SAFETY: root is a live NUL-terminated UTF-16 drive root.
+    if unsafe { GetDriveTypeW(root.as_ptr()) } != DRIVE_FIXED {
+        return None;
+    }
+    let Component::Normal(file_name) = components.next_back()? else {
+        return None;
+    };
+    let mut root_path = PathBuf::from(prefix.as_os_str());
+    root_path.push(r"\");
+    let mut dir = open_directory_no_follow(&root_path).ok()?;
+    for component in components {
+        let Component::Normal(name) = component else {
+            return None;
+        };
+        dir = open_entry_at(&dir, name, EntryAccess::Directory).ok()?;
+        if !metadata_is_plain_directory(&dir.metadata().ok()?) {
+            return None;
+        }
+    }
+    let file = open_entry_at(&dir, file_name, EntryAccess::Read).ok()?;
+    metadata_is_markable_regular(&file.metadata().ok()?).then_some(file)
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Clone, Copy)]
+enum EntryAccess {
+    Metadata,
+    Directory,
+    Read,
+}
+
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)] // one audited handle-relative, no-follow folder-entry open
+fn open_entry_at(
+    directory: &std::fs::File,
+    name: &OsStr,
+    access: EntryAccess,
+) -> io::Result<std::fs::File> {
     use std::mem::{MaybeUninit, size_of};
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::{AsRawHandle, FromRawHandle};
     use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
     use windows_sys::Wdk::Storage::FileSystem::{
-        FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT,
-        NtCreateFile,
+        FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT,
+        FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile,
     };
     use windows_sys::Win32::Foundation::{HANDLE, RtlNtStatusToDosError, UNICODE_STRING};
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ATTRIBUTE_NORMAL, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-        FILE_SHARE_WRITE, SYNCHRONIZE,
+        FILE_ATTRIBUTE_NORMAL, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, SYNCHRONIZE,
     };
     use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
+    let (rights, kind) = match access {
+        EntryAccess::Metadata => (0, FILE_NON_DIRECTORY_FILE),
+        EntryAccess::Directory => (FILE_TRAVERSE, FILE_DIRECTORY_FILE),
+        EntryAccess::Read => (FILE_READ_DATA, FILE_NON_DIRECTORY_FILE),
+    };
     validate_single_entry_name(name)?;
     let mut name = name.encode_wide().collect::<Vec<_>>();
     let byte_length = name
@@ -2545,18 +2610,18 @@ fn open_regular_at(directory: &std::fs::File, name: &OsStr) -> io::Result<std::f
     // SAFETY: The directory handle, UTF-16 name, object attributes, output
     // handle, and status storage remain valid for the synchronous call. The
     // root handle scopes resolution to the enumerated directory object, and
-    // the create options open neither directories nor reparse targets.
+    // the create options require the selected entry kind and never follow reparse points.
     let status = unsafe {
         NtCreateFile(
             &raw mut handle,
-            FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            rights | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
             &raw const attributes,
             status_block.as_mut_ptr(),
             std::ptr::null(),
             FILE_ATTRIBUTE_NORMAL,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             FILE_OPEN,
-            FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+            kind | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
             std::ptr::null(),
             0,
         )

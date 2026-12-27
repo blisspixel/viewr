@@ -331,6 +331,61 @@ records.
 | PQ-VS-03 | Move the window repeatedly between the differently scaled displays or sessions named in the platform metadata, then cite `profile_refresh_follows_monitor_identity_changes` and `returning_to_a_prior_monitor_is_a_new_identity` from the candidate workflow | Text, focus rings, and panels stay usable throughout the required platform scale coverage. The manual result records every move. The named automated checks prove display-profile refresh on monitor identity changes without pretending a portable archive exposes internal ICC-refresh state. |
 | PQ-VS-04 | Run the candidate-binary performance procedure below | Window-ready, first-pixel, navigation, idle-redraw, memory, 50,000-file, and decoded-cache numbers meet [PERFORMANCE.md](PERFORMANCE.md). The observation records every required rollup value and both tested executable SHA-256 values. |
 
+## Display fidelity
+
+For [#406](https://github.com/blisspixel/viewr/issues/406), use a separate
+synthetic folder. Leave the 44 release fixtures unchanged. Record the checkout,
+binary hashes, OS, window system, monitor settings and display profile changes
+with each run. Generate once and reuse the same files for both builds.
+
+```text
+cargo run --locked -p viewr --example gen_display_fixtures -- <new-directory>
+```
+
+Start the viewer with `VIEWR_LOG=debug` for the diagnostic pass. Check Image
+Information and record these stages separately.
+
+| Stage | Evidence to record |
+| --- | --- |
+| Source and working pixels | File hash, embedded ICC, conversion status, working format. Current SDR decoding converts supported RGB profiles to sRGB and quantizes to RGBA8. |
+| Sampling | Upload format, premultiplication, full or reduced texture, zoom and background. A linear RGBA16F alpha texture alone says nothing about monitor depth. |
+| Display conversion | Display ICC applied by viewr, OS policy or sRGB fallback. Record the observed Advanced Color flag separately from the format. |
+| Presentation | Actual surface format from the upload log, then independent native evidence for the color space declared by the presenter and accepted by the compositor. Leave unavailable facts unknown. |
+| Physical output | Display model, active mode, profile, available headroom or bit depth where verifiable, visible artifacts and measurement method. Screenshots cannot establish final gamut, bit depth or headroom. |
+
+1. Compare `01-ramps.png` at 100% and Fit. Its 16-bit top ramp spans the full
+   range. The bottom spans codes 0 through 4092. Record banding, crushed shadow
+   steps and neutral casts, including expected SDR quantization.
+2. Compare `02-display-p3.png` with `03-srgb-reference.png`. The upper row
+   exceeds sRGB and the lower row fits. The reference shows clipped SDR.
+   The fixture test checks the decoded patches within one code value per
+   channel. Independent D65 XYZ tests check the linear conversion before
+   clipping. Matching the clipped reference does not qualify P3 output.
+3. Zoom `04-alpha.png` and `05-texture.png` to 75%, 100% and 125% over the
+   checkerboard. Look for magenta bleed on the green diagonal, dark fringes,
+   uneven gradients or shimmer in the 1, 2, 4 and 8 pixel checks.
+4. In Print Preview, enable Grayscale (2.2) with Relative Colorimetric intent
+   and gamut warning on `06-proof.png`. Repeat with Perceptual. Only the red
+   square should be marked. It covers 25% of source pixels. Record the measured
+   preview percentage and intent. Disable proofing and check the original.
+5. Move the same image A to B to A between differently profiled displays.
+   Repeat with Print Preview open, then change the profile on one monitor
+   and refocus viewr. Check attribution, unchanged UI colors, canvas and
+   preview agreement, no doubled conversion and no unexpected edit. Recheck
+   file hashes. An unchanged encoding should reuse the current texture.
+
+Qualify Windows Advanced Color on and off with the actual DXGI color space,
+macOS with the layer color space and display headroom, and each Wayland
+compositor separately. Include X11 and an unsupported path. Expect sRGB
+fallback on ambiguous shared X11 roots and unknown Windows capability.
+The current build does not request live P3, HDR or EDR presentation.
+
+Repeat without diagnostic logging for timing. Against the same baseline,
+record sample counts, p95 navigation and zoom latency, peak decoded cache
+bytes and measured output differences. Leave missing measurements open.
+The GUI budget probe covers navigation and memory, not physical display
+fidelity or interactive zoom latency.
+
 ## Candidate-binary performance procedure
 
 Use the extracted, archive-verified candidate binary, not a local build. Run the

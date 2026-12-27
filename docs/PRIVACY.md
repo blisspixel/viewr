@@ -89,6 +89,13 @@ RUST_LOG=viewr=debug
 VIEWR_LOG=info
 ```
 
+At debug level, display observations report the session class, Advanced
+Color state when available and whether the pixel encoding changed. Image
+uploads report source profile status, working and texture formats, alpha
+handling, display conversion, resolution mode and surface format. These
+records omit monitor names, profile contents, paths and image pixels.
+The active display profile stays in memory only.
+
 Even when logging is on, viewr avoids writing full filesystem paths into log
 lines. Display chrome, filmstrip labels, Image Information basenames, status
 text, and in-process texture debug names use the same privacy-safe filename

@@ -99,7 +99,13 @@ pub(crate) fn fetch_display_profile_bytes(
     #[cfg(target_os = "linux")]
     {
         let _ = monitor_name;
-        x11_root_icc_profile(window)
+        // The root property identifies an X screen, not an individual
+        // output. Never assign it to an arbitrary monitor in a shared root.
+        let window = window?;
+        if window.available_monitors().count() != 1 {
+            return None;
+        }
+        x11_root_icc_profile(Some(window))
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {
@@ -112,17 +118,21 @@ pub(crate) fn fetch_display_profile_bytes(
 #[cfg(any(windows, test))]
 #[must_use]
 pub(crate) fn read_bounded_profile_file(path: &std::path::Path) -> Option<Vec<u8>> {
-    let metadata = std::fs::metadata(path).ok()?;
-    if !metadata.is_file() {
-        return None;
-    }
-    let length = usize::try_from(metadata.len()).ok()?;
+    use std::io::Read;
+    #[cfg(windows)]
+    let file = crate::fs::open_local_display_profile(path)?;
+    #[cfg(not(windows))]
+    let file = crate::fs::open_regular_file_no_follow(path).ok()?;
+    let length = usize::try_from(file.metadata().ok()?.len()).ok()?;
     if length == 0 || length > viewr_protocol::MAX_COLOR_PROFILE_BYTES {
         return None;
     }
-    let bytes = std::fs::read(path).ok()?;
-    (bytes.len() == length && bytes.len() <= viewr_protocol::MAX_COLOR_PROFILE_BYTES)
-        .then_some(bytes)
+    // A changing profile cannot extend the read beyond the admitted length.
+    let mut bytes = Vec::with_capacity(length + 1);
+    file.take((length + 1) as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() == length).then_some(bytes)
 }
 
 /// Copy an X11 `_ICC_PROFILE` property only when it is a complete 8-bit blob.
@@ -200,7 +210,7 @@ fn windows_advanced_color(monitor_name: Option<&str>) -> Option<bool> {
         return None;
     }
     paths.truncate(path_count as usize);
-    let wanted = monitor_name.and_then(wide_nul);
+    let wanted = wide_nul(monitor_name.filter(|name| !name.is_empty())?)?;
     let mut matched = None;
     for path in &paths {
         let mut source = unsafe { std::mem::zeroed::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() };
@@ -212,14 +222,15 @@ fn windows_advanced_color(monitor_name: Option<&str>) -> Option<bool> {
         // ids come from QueryDisplayConfig.
         let named = unsafe { DisplayConfigGetDeviceInfo(&raw mut source.header) };
         if named != 0 {
-            continue;
+            return None;
         }
         let gdi_name = utf16_z(&source.viewGdiDeviceName);
-        let is_match = wanted
-            .as_ref()
-            .is_none_or(|want| gdi_name.as_slice() == utf16_z(want));
-        if !is_match {
+        if gdi_name != utf16_z(&wanted) {
             continue;
+        }
+        // Cloned targets can share a GDI source but differ in capability.
+        if matched.is_some() {
+            return None;
         }
         let mut info = unsafe { std::mem::zeroed::<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>() };
         info.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO;
@@ -230,12 +241,9 @@ fn windows_advanced_color(monitor_name: Option<&str>) -> Option<bool> {
         // ids come from QueryDisplayConfig.
         let got = unsafe { DisplayConfigGetDeviceInfo(&raw mut info.header) };
         if got != 0 {
-            continue;
+            return None;
         }
         let enabled = (unsafe { info.Anonymous.value } & 0b10) != 0;
-        if wanted.is_some() {
-            return Some(enabled);
-        }
         matched = Some(enabled);
     }
     matched
@@ -616,6 +624,31 @@ mod tests {
         )
         .expect("write oversized profile");
         assert!(read_bounded_profile_file(&oversized).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn automatic_profile_lookups_reject_network_and_device_names() {
+        for path in [
+            r"\\nas\share\photo.icc",
+            r"\\?\UNC\nas\share\photo.icc",
+            r"\\.\device",
+            r"relative.icc",
+            r"C:\Windows\..\test.icc",
+        ] {
+            assert!(crate::fs::open_local_display_profile(std::path::Path::new(path)).is_none());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bounded_profile_read_rejects_links() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("display.icc");
+        let link = directory.path().join("link.icc");
+        std::fs::write(&path, b"profile").unwrap();
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(read_bounded_profile_file(&link).is_none());
     }
 
     #[test]

@@ -5,6 +5,11 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+- Keep Print Preview, the filmstrip and the canvas on the same display
+  profile, including after soft-proofing. Changing monitors or returning
+  to viewr refreshes the display policy. Unchanged profiles reuse uploaded
+  images. Ambiguous Windows targets and multiple logical X11 monitors fall
+  back to sRGB. Source files and exported PDFs keep their color handling.
 - Update Linux accessibility and desktop portal communication to zbus 6.9.0
   for [RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724).
   An unfamiliar message header could interrupt local D-Bus communication.

@@ -901,6 +901,134 @@ mod tests {
     }
 
     #[test]
+    fn linear_conversions_preserve_independent_d65_xyz_references() {
+        // Two mutually inverse matrices can still map the wrong primaries.
+        // Compare tristimulus values using the D65 matrices from CSS Color 4,
+        // https://www.w3.org/TR/css-color-4/#color-conversion-code
+        const SRGB: [[f64; 3]; 3] = [
+            [0.412_390_799, 0.357_584_339, 0.180_480_788],
+            [0.212_639_006, 0.715_168_679, 0.072_192_315],
+            [0.019_330_819, 0.119_194_780, 0.950_532_152],
+        ];
+        const P3: [[f64; 3]; 3] = [
+            [0.486_570_949, 0.265_667_693, 0.198_217_285],
+            [0.228_974_564, 0.691_738_522, 0.079_286_914],
+            [0.0, 0.045_113_382, 1.043_944_369],
+        ];
+        fn xyz(matrix: [[f64; 3]; 3], rgb: [f32; 3]) -> [f64; 3] {
+            let [r, g, b] = rgb.map(f64::from);
+            matrix.map(|[x, y, z]| x * r + y * g + z * b)
+        }
+        let decode = srgb_decode_table();
+        for rgb in [
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            // Mixed patches from the synthetic display fixture.
+            [decode[210], decode[120], decode[35]],
+            [decode[75], decode[160], decode[150]],
+            [decode[207], decode[112], decode[185]],
+            [decode[87], decode[146], decode[209]],
+            [1.0; 3],
+        ] {
+            // The P3 primaries require out-of-range sRGB components. Clamping
+            // them before the output transform must fail this comparison.
+            for (reference, actual) in [
+                (
+                    xyz(SRGB, rgb),
+                    xyz(P3, super::srgb_linear_to_display_p3_linear(rgb)),
+                ),
+                (
+                    xyz(P3, rgb),
+                    xyz(SRGB, super::display_p3_linear_to_srgb_linear(rgb)),
+                ),
+            ] {
+                for (a, b) in reference.into_iter().zip(actual) {
+                    assert!((a - b).abs() < 2e-7, "{rgb:?}: {reference:?} vs {actual:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn neutral_ramp_matches_linear_light_before_and_after_premultiplication() {
+        // Read positive binary16 values directly, independent of the upload encoder.
+        fn unpack(bits: u16) -> f64 {
+            assert!(bits <= 0x3c00, "expected a channel in [0, 1]");
+            let exponent = i32::from(bits >> 10);
+            let fraction = f64::from(bits & 1023);
+            if exponent == 0 {
+                fraction * 2_f64.powi(-24)
+            } else {
+                (1024.0 + fraction) * 2_f64.powi(exponent - 25)
+            }
+        }
+        for alpha in [0_u8, 1, 128, 255] {
+            let ramp: Vec<_> = (0..=255_u8).flat_map(|v| [v, v, v, alpha]).collect();
+            let half = crate::gpu_image::premultiply_linear_rgba16f(&ramp).unwrap();
+            let fallback = crate::gpu_image::premultiply_linear_rgba8(&ramp).unwrap();
+            for code in 0..=255_u8 {
+                let encoded = f64::from(code) / 255.0;
+                let linear = if code <= 10 {
+                    encoded / 12.92
+                } else {
+                    ((encoded + 0.055) / 1.055).powf(2.4)
+                };
+                let i = usize::from(code);
+                assert!((f64::from(srgb_decode_table()[i]) - linear).abs() < 3e-7);
+                let a = f64::from(alpha) / 255.0;
+                for (channel, expected) in [linear * a, linear * a, linear * a, a]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let j = i * 4 + channel;
+                    let actual = unpack(u16::from_le_bytes([half[2 * j], half[2 * j + 1]]));
+                    // Half a binary16 step, including the subnormal range, plus f32 rounding.
+                    let tolerance = (expected / 2048.0).max(2_f64.powi(-25)) + expected * 1e-6;
+                    assert!(
+                        (actual - expected).abs() <= tolerance,
+                        "code {code}, alpha {alpha}"
+                    );
+                    assert!((f64::from(fallback[j]) - expected * 255.0).abs() <= 0.5001);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn soft_proof_marks_only_the_visible_saturated_patch_for_each_intent() {
+        let profile = super::SoftProofProfile::grayscale_gamma_2_2();
+        let pixels = [
+            128, 128, 128, 255, 255, 0, 0, 128, 255, 0, 0, 0, 255, 255, 255, 255,
+        ];
+        for intent in [
+            super::SoftProofIntent::RelativeColorimetric,
+            super::SoftProofIntent::Perceptual,
+        ] {
+            let proof = |gamut_warning| {
+                super::soft_proof_srgb_rgba8(
+                    &pixels,
+                    &profile,
+                    super::SoftProofOptions {
+                        intent,
+                        gamut_warning,
+                    },
+                )
+                .unwrap()
+            };
+            let mut plain = proof(false);
+            let marked = proof(true);
+            assert_eq!(plain.out_of_gamut_pixels, 1);
+            assert_eq!(marked.out_of_gamut_pixels, 1);
+            assert!((marked.out_of_gamut_percent() - 25.0).abs() < f32::EPSILON);
+            plain.rgba[4..7].copy_from_slice(&[224, 32, 208]);
+            assert_eq!(marked.rgba, plain.rgba);
+            assert_eq!(marked.rgba[7], 128);
+            assert_eq!(marked.rgba[11], 0);
+        }
+    }
+
+    #[test]
     fn soft_proof_roundtrips_srgb_flags_grayscale_gamut_and_rejects_bad_icc() {
         // sRGB through sRGB has zero out-of-gamut pixels and preserves alpha.
         let srgb_bytes = moxcms::ColorProfile::new_srgb().encode().unwrap();

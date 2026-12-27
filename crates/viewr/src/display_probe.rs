@@ -119,6 +119,9 @@ pub(crate) fn fetch_display_profile_bytes(
 #[must_use]
 pub(crate) fn read_bounded_profile_file(path: &std::path::Path) -> Option<Vec<u8>> {
     use std::io::Read;
+    #[cfg(windows)]
+    let file = crate::fs::open_local_display_profile(path)?;
+    #[cfg(not(windows))]
     let file = crate::fs::open_regular_file_no_follow(path).ok()?;
     let length = usize::try_from(file.metadata().ok()?.len()).ok()?;
     if length == 0 || length > viewr_protocol::MAX_COLOR_PROFILE_BYTES {
@@ -154,51 +157,7 @@ fn copy_x11_icc_property(
 #[cfg(windows)]
 fn windows_icm_profile_bytes(monitor_name: Option<&str>) -> Option<Vec<u8>> {
     let path = windows_icm_profile_path(monitor_name)?;
-    if !local_profile_path(&path) {
-        return None;
-    }
     read_bounded_profile_file(&path)
-}
-
-#[cfg(windows)]
-fn local_profile_path(path: &std::path::Path) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    use std::path::{Component, Prefix};
-    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, GetDriveTypeW};
-
-    const DRIVE_FIXED: u32 = 3;
-    let mut components = path.components();
-    let Some(Component::Prefix(prefix)) = components.next() else {
-        return false;
-    };
-    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
-        return false;
-    };
-    if components.next() != Some(Component::RootDir) || path.file_name().is_none() {
-        return false;
-    }
-    let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
-    // SAFETY: root is a live NUL-terminated UTF-16 drive root.
-    if unsafe { GetDriveTypeW(root.as_ptr()) } != DRIVE_FIXED {
-        return false;
-    }
-    // Check from the root down. A junction in a local path may lead to a
-    // share, even when the final filename is an ordinary file.
-    let mut dir = std::path::PathBuf::from(prefix.as_os_str());
-    dir.push(r"\");
-    let _ = components.next_back();
-    for part in components {
-        let Component::Normal(name) = part else {
-            return false;
-        };
-        dir.push(name);
-        if !std::fs::symlink_metadata(&dir)
-            .is_ok_and(|m| m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
-        {
-            return false;
-        }
-    }
-    true
 }
 
 /// Ask Windows whether Advanced Color / auto color management is enabled.
@@ -677,9 +636,8 @@ mod tests {
             r"relative.icc",
             r"C:\Windows\..\test.icc",
         ] {
-            assert!(!local_profile_path(std::path::Path::new(path)));
+            assert!(crate::fs::open_local_display_profile(std::path::Path::new(path)).is_none());
         }
-        assert!(local_profile_path(&std::env::temp_dir().join("test.icc")));
     }
 
     #[cfg(unix)]

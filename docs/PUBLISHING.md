@@ -184,8 +184,9 @@ Four version states must not be conflated:
    currently v0.8.11.
 2. **Workspace version:** the semantic version compiled into `viewr`, used in
    archive names, and recorded in `Cargo.toml` and `Cargo.lock`. It is currently
-   `0.8.11`, the published XMP ratings, installers, updater, ZIP verification, crop/edit/heal/print, handle-relative commits, GPU RGBA16F, loupe, X11 ICC, and Compare-upgrade hardening update.
-   The previous workspace version was `0.8.10`, the published ranged RAW IPC, witness, DCF Adobe RGB, opacity, directory watch, reduced preview upgrade, Print soft-proofing, and RAW+JPEG pair redirect hardening update.
+   `0.8.12`, the culling and print candidate.
+   The previous workspace version was `0.8.11`, the published XMP ratings, installers, updater, ZIP verification, crop/edit/heal/print, handle-relative commits, GPU RGBA16F, loupe, X11 ICC, and Compare-upgrade hardening update.
+   Before that came `0.8.10`, the published ranged RAW IPC, witness, DCF Adobe RGB, opacity, directory watch, reduced preview upgrade, Print soft-proofing, and RAW+JPEG pair redirect hardening update.
 3. **Candidate identity:** the full commit SHA plus one non-publishing
    `Release artifacts` workflow run. A candidate is not a public release, even
    when its workspace version matches the public version. Never identify it by
@@ -434,6 +435,14 @@ clamping, off-pane Compare zoom, and reduced-IDCT Compare upgrades (#457).
 receipts. Public links advance to the immutable v0.8.11 targets in the tag-ready
 change.
 
+### v0.8.12 patch scope
+
+This patch corrects misleading clipping percentages, missing Compare rating
+states and exact print bounds. It also removes repeated JPEG reads and
+large-folder redraw work. The [release notes](releases/v0.8.12.md) describe
+the unsigned preview and remaining acceptance work. Installer links stay on
+the previous immutable release through candidate verification.
+
 ## Pre-1.0 release procedure
 
 This is the procedure used for `v0.1.0` and repeated for each later tag. The
@@ -451,7 +460,7 @@ production environment.
    validator when the required platform records are available:
 
    ```text
-   python -B scripts/product_quality_evidence.py gate docs/release-evidence/product-quality/v0.8.11
+   python -B scripts/product_quality_evidence.py gate docs/release-evidence/product-quality/v0.8.12
    ```
 
 2. On a feature branch, make the single version transition described in

@@ -417,6 +417,29 @@ The CI software-GL presentation probe also parses the exact performance report
 schema and accepts success only when viewr's measured adapter is an identified
 OpenGL software renderer, rather than trusting the ambient environment alone.
 
+### Large-folder Compare lookups
+
+A local Linux release-build microbenchmark on a Ryzen 7 7840U measured the
+playlist operations used by Compare before and after [#463](https://github.com/blisspixel/viewr/pull/463).
+The test used 25,000 alternating JPEG and RAF pairs with matching stems,
+no ratings, no filter and the selection at index 49,998.
+
+| Pair RAW + JPEG | Before (830340a) | After (#463) |
+| --- | ---: | ---: |
+| Off | 18.49 ms | 72 ns |
+| On | 22.00 ms | 150 ns |
+
+Each value is the median of 11 batches of 100 iterations divided by 100.
+Each iteration queried catalog position, rated count and the selected file's
+RAW twin, then located indices 49,996 and 49,998 in the visible list and
+read their ratings. The old path copied the list and searched for ratings
+by path. The new path borrows the list, reads ratings by index and uses
+counts and pairing information prepared when the list changes.
+
+Repeated lookups use warm data. These numbers exclude building and updating
+the list, disk I/O, decoding, UI layout and rendering. Use the performance
+probe and whole-loop rehearsal above to measure interactive behavior.
+
 ## Decode reference
 
 Historical release measurements on the same development class of machine used

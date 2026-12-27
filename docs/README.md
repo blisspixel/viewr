@@ -38,6 +38,8 @@ Start with the document that matches the task.
 
 - [Roadmap](ROADMAP.md): the current release dashboard, version update points,
   ordered next steps, completed phases, and explicit non-goals.
+- [v0.8.12 release notes](releases/v0.8.12.md) describe the culling and print
+  candidate, histogram sampling, JPEG prefetch and local timing diagnostics.
 - [v0.8.11 release notes](releases/v0.8.11.md) cover the XMP ratings,
   installer, updater, ZIP verification, crop/edit/heal/print, handle-relative
   commit, GPU RGBA16F, loupe, X11 ICC, and Compare-upgrade hardening patch

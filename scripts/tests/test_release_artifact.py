@@ -797,8 +797,9 @@ class ReleaseArtifactTests(unittest.TestCase):
         self.assertNotIn("/releases/download/v0.8.3/", public_commands)
         self.assertNotIn("/releases/download/v0.8.5/", public_commands)
         self.assertNotIn("/releases/download/v0.8.6/", public_commands)
-        self.assertIn("/releases/download/v0.8.11/install.ps1", compiled_commands)
-        self.assertIn("/releases/download/v0.8.11/install.sh", compiled_commands)
+        self.assertIn("/releases/download/v0.8.12/install.ps1", compiled_commands)
+        self.assertIn("/releases/download/v0.8.12/install.sh", compiled_commands)
+        self.assertNotIn("/releases/download/v0.8.11/", compiled_commands)
         self.assertNotIn("/releases/download/v0.8.10/", compiled_commands)
         self.assertNotIn("/releases/download/v0.8.9/", compiled_commands)
         self.assertNotIn("/releases/download/v0.8.8/", compiled_commands)
@@ -824,7 +825,8 @@ class ReleaseArtifactTests(unittest.TestCase):
         windows = (PROJECT_ROOT / "scripts" / "ci-update-from-v0.7.4.ps1").read_text(
             encoding="utf-8"
         )
-        self.assertEqual(workflow.count("--expected-tag v0.8.11"), 3)
+        self.assertEqual(workflow.count("--expected-tag v0.8.12"), 3)
+        self.assertNotIn("--expected-tag v0.8.11", workflow)
         self.assertNotIn("--expected-tag v0.8.10", workflow)
         self.assertNotIn("--expected-tag v0.8.9", workflow)
         self.assertNotIn("--expected-tag v0.8.8", workflow)
@@ -849,22 +851,22 @@ class ReleaseArtifactTests(unittest.TestCase):
 
         self.assertEqual(linux.count("gh release download v0.7.4"), 1)
         self.assertEqual(linux.count("viewr-0.7.4-x86_64-unknown-linux-gnu.zip"), 3)
-        self.assertEqual(linux.count("viewr-0.8.11-x86_64-unknown-linux-gnu.zip"), 1)
+        self.assertEqual(linux.count("viewr-0.8.12-x86_64-unknown-linux-gnu.zip"), 1)
         self.assertEqual(linux.count("VIEWR_VERSION=0.7.4"), 2)
-        self.assertEqual(linux.count("VIEWR_VERSION=0.8.11"), 3)
+        self.assertEqual(linux.count("VIEWR_VERSION=0.8.12"), 3)
         self.assertLess(
             linux.index("VIEWR_VERSION=0.7.4"),
-            linux.index("VIEWR_VERSION=0.8.11"),
+            linux.index("VIEWR_VERSION=0.8.12"),
         )
         self.assertEqual(linux.count("releases/v0.7.4/viewr"), 1)
-        self.assertEqual(linux.count("releases/v0.8.11/viewr"), 5)
+        self.assertEqual(linux.count("releases/v0.8.12/viewr"), 5)
         self.assertLess(
             linux.index("releases/v0.7.4/viewr"),
-            linux.index("releases/v0.8.11/viewr"),
+            linux.index("releases/v0.8.12/viewr"),
         )
         self.assertEqual(linux.count('"viewr 0.7.4"'), 3)
-        self.assertIn('"viewr 0.8.11"', linux)
-        self.assertLess(linux.index('"viewr 0.7.4"'), linux.index('"viewr 0.8.11"'))
+        self.assertIn('"viewr 0.8.12"', linux)
+        self.assertLess(linux.index('"viewr 0.7.4"'), linux.index('"viewr 0.8.12"'))
         self.assertEqual(linux.count("--source-ref refs/tags/v0.7.4"), 2)
         self.assertIn('"$VIEWR_BIN_DIR/viewr" doctor', linux)
         self.assertIn(
@@ -880,21 +882,21 @@ class ReleaseArtifactTests(unittest.TestCase):
         )
         self.assertEqual(macos.count("gh release download v0.7.4"), 1)
         self.assertEqual(macos.count("viewr-0.7.4-aarch64-apple-darwin.zip"), 3)
-        self.assertEqual(macos.count("viewr-0.8.11-aarch64-apple-darwin.zip"), 1)
+        self.assertEqual(macos.count("viewr-0.8.12-aarch64-apple-darwin.zip"), 1)
         self.assertNotIn("x86_64-apple-darwin", macos)
         self.assertNotIn("xdg-mime", macos)
         self.assertNotIn("image/png", macos)
         self.assertEqual(macos.count("VIEWR_VERSION=0.7.4"), 2)
-        self.assertEqual(macos.count("VIEWR_VERSION=0.8.11"), 3)
+        self.assertEqual(macos.count("VIEWR_VERSION=0.8.12"), 3)
         self.assertLess(
             macos.index("VIEWR_VERSION=0.7.4"),
-            macos.index("VIEWR_VERSION=0.8.11"),
+            macos.index("VIEWR_VERSION=0.8.12"),
         )
         self.assertEqual(macos.count("releases/v0.7.4/viewr"), 1)
-        self.assertEqual(macos.count("releases/v0.8.11/viewr"), 1)
+        self.assertEqual(macos.count("releases/v0.8.12/viewr"), 1)
         self.assertEqual(macos.count('"viewr 0.7.4"'), 3)
-        self.assertIn('"viewr 0.8.11"', macos)
-        self.assertLess(macos.index('"viewr 0.7.4"'), macos.index('"viewr 0.8.11"'))
+        self.assertIn('"viewr 0.8.12"', macos)
+        self.assertLess(macos.index('"viewr 0.7.4"'), macos.index('"viewr 0.8.12"'))
         self.assertEqual(macos.count("--source-ref refs/tags/v0.7.4"), 2)
         self.assertIn("Application Support/viewr", macos)
         self.assertIn("this update check runs on Apple Silicon", macos)
@@ -907,12 +909,12 @@ class ReleaseArtifactTests(unittest.TestCase):
             3,
         )
         self.assertEqual(
-            windows.count("viewr-0.8.11-x86_64-pc-windows-msvc.zip"),
+            windows.count("viewr-0.8.12-x86_64-pc-windows-msvc.zip"),
             1,
         )
         self.assertEqual(windows.count("-Version 0.7.4"), 2)
-        self.assertEqual(windows.count("-Version 0.8.11"), 3)
-        self.assertIn('"viewr 0.8.11"', windows)
+        self.assertEqual(windows.count("-Version 0.8.12"), 3)
+        self.assertIn('"viewr 0.8.12"', windows)
         self.assertIn('"viewr 0.7.4"', windows)
         self.assertEqual(windows.count("--source-ref refs/tags/v0.7.4"), 2)
         self.assertIn('Invoke-InstalledViewr $installed "doctor"', windows)
@@ -936,11 +938,11 @@ class ReleaseArtifactTests(unittest.TestCase):
         )
         self.assertLess(
             windows.index("published v0.7.4 installer did not finish"),
-            windows.index("-Version 0.8.11"),
+            windows.index("-Version 0.8.12"),
         )
         self.assertEqual(
             windows.count(
-                '& "$PSScriptRoot\\..\\install.ps1" -Version 0.8.11 '
+                '& "$PSScriptRoot\\..\\install.ps1" -Version 0.8.12 '
                 "-InstallDir $installDir -LocalRelease $candidateDir"
             ),
             3,
@@ -1042,9 +1044,9 @@ class ReleaseArtifactTests(unittest.TestCase):
         concurrency_patch = release_artifact._archive_documentation_paths("0.8.2")
         quality_patch = release_artifact._archive_documentation_paths("0.8.3")
         previous_patch = release_artifact._archive_documentation_paths("0.8.10")
-        candidate = release_artifact._archive_documentation_paths("0.8.11")
+        published_0811 = release_artifact._archive_documentation_paths("0.8.11")
         self.assertEqual(
-            candidate,
+            published_0811,
             (
                 *previous_patch,
                 "docs/releases/v0.8.11.md",
@@ -1053,6 +1055,17 @@ class ReleaseArtifactTests(unittest.TestCase):
         self.assertNotIn("docs/releases/v0.8.11.md", previous_patch)
         self.assertIn("docs/releases/v0.8.10.md", previous_patch)
         self.assertTrue((PROJECT_ROOT / "docs" / "releases" / "v0.8.11.md").is_file())
+        candidate = release_artifact._archive_documentation_paths("0.8.12")
+        self.assertEqual(
+            candidate,
+            (
+                *published_0811,
+                "docs/releases/v0.8.12.md",
+            ),
+        )
+        self.assertNotIn("docs/releases/v0.8.12.md", published_0811)
+        self.assertIn("docs/releases/v0.8.11.md", published_0811)
+        self.assertTrue((PROJECT_ROOT / "docs" / "releases" / "v0.8.12.md").is_file())
         self.assertIn("docs/releases/v0.7.4.md", published)
         self.assertNotIn("docs/releases/v0.7.5.md", published)
         self.assertNotIn("docs/releases/v0.7.6.md", published)

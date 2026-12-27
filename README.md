@@ -151,7 +151,7 @@ sockets and network activity on Linux, macOS, and Windows are in
 
 ## Project status
 
-v0.8.12 is the tag-ready preview. Two-Up Compare keeps ratings visible beside
+v0.8.12 is the current preview. Two-Up Compare keeps ratings visible beside
 long filenames and exposes JPEG rating states to screen readers. Large folders
 take less work to redraw. JPEG prefetch avoids a redundant read when the
 header rules out reduced decoding. Histograms sample repeating patterns more
@@ -177,19 +177,18 @@ receipt, and native catalog review) live in [Roadmap](docs/ROADMAP.md),
   physical print and PDF receipts in
   [#397](https://github.com/blisspixel/viewr/issues/397), the original-M1
   runtime floor in [#202](https://github.com/blisspixel/viewr/issues/202), and
-  native catalog review). **Why:** core viewing, culling, editing, printing,
-  and hardening scope is already built and fuzzed in CI; proving native
-  platform trust and real hardware and assistive-technology behavior comes next
-  so `v1.0.0` can be recommended without OS trust warnings or unverified
-  hardware assumptions.
+  native catalog review). CI exercises the viewer and fuzzes image decoding,
+  worker protocol frames, JPEG metadata stripping and XMP ratings. Only
+  native tests can tell us what a screen reader announces, how a print
+  measures or whether the app launches on the oldest supported hardware.
 - **Isolated parallel and post-1.0 tracks:** kept separate from the `v0.9.0`
   freeze unless explicitly scoped: true 10-bit and Display P3 wide-gamut
   presentation ([#406](https://github.com/blisspixel/viewr/issues/406)),
-  whole-culling-loop qualification
+  [whole-loop culling measurements](docs/PERFORMANCE.md#whole-loop-rehearsal)
   ([#447](https://github.com/blisspixel/viewr/issues/447)), algorithm-agile
   long-horizon update trust
-  ([#446](https://github.com/blisspixel/viewr/issues/446)), display-size JPEG
-  decode ([#416](https://github.com/blisspixel/viewr/issues/416)),
+  ([#446](https://github.com/blisspixel/viewr/issues/446)), scaled JPEG
+  quality and latency measurements ([#416](https://github.com/blisspixel/viewr/issues/416)),
   system-decoder HEIC evaluation
   ([#419](https://github.com/blisspixel/viewr/issues/419)), upstream GPU/UI
   crate alignment ([#235](https://github.com/blisspixel/viewr/issues/235)), and

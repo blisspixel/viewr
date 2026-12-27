@@ -83,14 +83,14 @@ class DocumentationTests(unittest.TestCase):
                 "ID-signed or notarized",
             ),
             "docs/ROADMAP.md": (
-                "Published install target | Immutable [v0.8.11]",
+                "Published install target | Immutable [v0.8.12]",
                 "Public foundation, released",
                 "immutable checksummed archives",
                 "attestations",
                 "explicit unsigned-preview limits",
             ),
             "docs/PUBLISHING.md": (
-                "v0.8.11 is public, immutable, checksummed, and attested",
+                "v0.8.12 is public, immutable, checksummed, and attested",
                 "explicitly unsigned pre-1.0 preview",
             ),
             "docs/releases/v0.1.0.md": (
@@ -445,7 +445,7 @@ class DocumentationTests(unittest.TestCase):
         sandbox = (REPOSITORY_ROOT / "docs/SANDBOX_PLAN.md").read_text(encoding="utf-8")
         index = (REPOSITORY_ROOT / "docs/README.md").read_text(encoding="utf-8")
         self.assertIn("v0.8.12 is the preview described here", readme)
-        self.assertIn("v0.8.12 is the tag-ready preview", readme)
+        self.assertIn("v0.8.12 is the current preview", readme)
         self.assertNotIn("/releases/download/v0.8.11/", readme)
         self.assertNotIn("/releases/download/v0.8.10/", readme)
         self.assertNotIn("/releases/download/v0.8.9/", readme)
@@ -509,7 +509,8 @@ class DocumentationTests(unittest.TestCase):
             publishing,
         )
         self.assertNotIn("`0.8.11`, verified candidate and tag-ready", publishing)
-        self.assertIn("`0.8.12`, verified candidate and tag-ready", publishing)
+        self.assertNotIn("`0.8.12`, verified candidate and tag-ready", publishing)
+        self.assertIn("`0.8.12`, published culling and print patch", publishing)
         self.assertIn(
             "`0.8.11`, the published XMP ratings, installers, updater, ZIP verification, crop/edit/heal/print, handle-relative commits, GPU RGBA16F, loupe, X11 ICC, and Compare-upgrade hardening update",
             publishing,
@@ -541,6 +542,31 @@ class DocumentationTests(unittest.TestCase):
         )
         self.assertIn(
             "da30ff646d030092c4f1e31ce28933ee1a25925e330b51ffd4fb1d9ddb83e2a6",
+            publishing,
+        )
+        self.assertIn("Tag release run 52074512375", publishing)
+        self.assertIn(
+            "09babb2949339f46b3ecb74bcd718c17d5b43429",
+            publishing,
+        )
+        self.assertIn(
+            "0b4c23494fd7d4c8de078a2bb7d56107b7ed2c10f6d6c0744f20e1d29e11114f",
+            publishing,
+        )
+        self.assertIn(
+            "4467fd883984f089f5b1f1c75addb4921eed8b50413ccb47b782c06215677bbc",
+            publishing,
+        )
+        self.assertIn(
+            "e194deabf6b6f078334085fdb7039df1fa0aa221a915b3e36f3ef65132dd67e9",
+            publishing,
+        )
+        self.assertIn(
+            "de812c260e436bd9035c1c9f5e61b9cd928b28ca877cdca75ba6c631fece6e57",
+            publishing,
+        )
+        self.assertIn(
+            "5e0303ba789bfd32282264d467733a819edc223fedd24ee5b28c3bbfc7ac6218",
             publishing,
         )
         self.assertIn("Tag release run 51999063566", publishing)
@@ -899,7 +925,7 @@ class DocumentationTests(unittest.TestCase):
         self.assertIn("or a published preview", index)
         install = (REPOSITORY_ROOT / "docs/INSTALL.md").read_text(encoding="utf-8")
         self.assertIn(
-            "The v0.8.12 tag is prepared for publication.",
+            "The v0.8.12 tag is the published preview.",
             install,
         )
         self.assertIn("still needs glibc 2.43", install)

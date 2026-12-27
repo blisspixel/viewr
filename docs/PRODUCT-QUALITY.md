@@ -262,7 +262,21 @@ Run the same workflow on every platform.
 | PQ-PW-11 | Open a copy of `compare/1-sun.jpg` and press Ctrl/Cmd+P. Compare Fit and Fill. Set 4 x 6 inch landscape stock and a centered 1.8 inch square crop in Exact size. Cancel the export, then explicitly export a fresh local PDF. | Cancel creates no file. Record the observed PDF page and image bounds in points (432 x 288 and 129.6 x 129.6), crop position and spooler job count (zero). On Windows also cancel the native dialog. On macOS and Linux verify the PDF-only notice. Keep physical output and sandbox checks separate. |
 
 For [#397](https://github.com/blisspixel/viewr/issues/397), inspect the
-exported PDF independently at PQ-PW-11. With symmetric margins, the image
+exported PDF independently at PQ-PW-11. Use symmetric margins, unlock the
+aspect ratio and leave trim marks off. Run this read-only check on the
+original export before sending it to a driver or another PDF editor.
+
+```text
+python -B scripts/check_print_pdf.py <exported.pdf>
+```
+
+Record the printed SHA-256 with the result. The checker accepts only this
+single-photo viewr export layout, up to 2 MiB. It checks the page tree,
+image placement, 640 x 640 RGB raster size, print scaling preference and
+object offsets. Inspect the crop visually against the source. The checker
+cannot establish source identity, spooler activity or actual print scale.
+
+With symmetric margins, the image
 starts at (151.2, 79.2) points from the bottom left. Check the page size,
 image transform and `/PrintScaling /None` separately. For a physical receipt,
 record printer model, driver, effective stock, printable offsets, scaling and

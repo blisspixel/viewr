@@ -4980,6 +4980,8 @@ pub(crate) fn positive_f32_to_px(v: f32) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    mod jpeg_benchmark;
+
     use super::{
         CloseLatestJobQueueOnLastExit, ColorNormalizer, ColorProfileStatus, DecodeGate,
         DecodeGeneration, DecodePriority, DecodeRoute, DecodedImage, GenerationReader,

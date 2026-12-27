@@ -137,7 +137,11 @@ disappears. This spec is the converged result of two rounds of design critique
   and pan inside the existing 640 MiB transient cache budget with no new disk
   storage. Identical dimensions stay pixel-aligned at 100% and all zoom levels;
   different dimensions align by relative normalized position and state that in
-  the bottom status bar. `Tab` and `Shift+Tab` switch focus between left and
+  the bottom status bar. Each JPEG pane reports its rating or the reason a
+  rating is unavailable. When the badge is too wide, the filename moves to
+  a separate line. The accessible name retains the filename and the rating
+  description uses the selected language.
+  `Tab` and `Shift+Tab` switch focus between left and
   right panes, `Left`/`Right`/`Page Up`/`Page Down`/`Home`/`End` and mouse
   Back/Forward step the focused side, `1`-`5`/`0` rate the focused side through
   the fail-closed XMP write path, `Delete`/`Shift+Delete`/`U` trash,
@@ -154,7 +158,11 @@ disappears. This spec is the converged result of two rounds of design critique
 ![viewr displaying Two-Up Compare side by side at linked pixel-aligned zoom](screenshots/viewr-compare-example.png)
 - Image Information: an optional 304px panel contains file facts, an RGB and
   Rec. 709 luminance histogram with clipped shadow/highlight percentages, and
-  the explicit export-privacy checkbox. Its Source Privacy section reports
+  the explicit export-privacy checkbox. Above 262,144 pixels the histogram
+  estimates the distribution from 262,144 evenly spaced intervals. Varying
+  the sample position within each interval avoids repeatedly measuring the
+  same stripe of a regular pattern. Fully transparent samples are excluded.
+  Its Source Privacy section reports
   bounded EXIF tag and
   risk-category presence without displaying raw sensitive values, and states that
   the limited scan cannot prove other metadata or hidden pixel data is absent.
@@ -719,10 +727,12 @@ generative fill, and an unbounded Poisson solve are outside this focused tool.
 - On Windows, clicking Print seeds `DEVMODEW` via `PD_RETURNDEFAULT` for the
   selected stock and orientation before opening `PrintDlgExW`, preserves printer
   and device selection (`DEVNAMES` and `DEVMODEW`) across Apply and
-  reconfirmation loops unless paper stock or orientation changes in viewr, runs
+  reconfirmation loops unless paper stock or orientation changes in viewr, and runs
   strict post-dialog `recheck_printer_settings` (blocking unknown or non-100%
   scaling, N-up, borderless auto-expand, and clipping margins with zero spooled
-  jobs), pairs `SetStretchBltMode(HALFTONE)` with `SetBrushOrgEx`, prescales
+  jobs). Even a change smaller than the driver's half-point rounding tolerance
+  requires a new check that every tile and trim mark fits. Windows pairs
+  `SetStretchBltMode(HALFTONE)` with `SetBrushOrgEx`, prescales
   tiles exceeding 2x printer device dimensions in linear `Lanczos3`, and streams
   one GDI DIB tile at a time via `StretchDIBits`. Non-Windows hosts show an
   explicit PDF-export-ready notice with zero spooler calls until macOS and

@@ -133,6 +133,9 @@ pub(crate) struct Playlist {
     pair_raw_jpeg: bool,
     pairing: RawJpegPairing,
     visible_indices: Vec<usize>,
+    // Rebuilt with the projection, independent of the active rating filter.
+    hidden_indices: Vec<usize>,
+    rated_count: usize,
     empty_anchor: usize,
     outside_filter: bool,
 }
@@ -217,6 +220,8 @@ impl Playlist {
             pair_raw_jpeg: false,
             pairing,
             visible_indices,
+            hidden_indices: Vec::new(),
+            rated_count: 0,
             empty_anchor: index,
             outside_filter: false,
         }
@@ -245,7 +250,19 @@ impl Playlist {
     /// Return the paired camera RAW path for `path` when pairing is active.
     #[must_use]
     pub(crate) fn raw_twin_for_path(&self, path: &Path) -> Option<&Path> {
-        let index = self.catalog_index_of(path)?;
+        if self.hidden_raw_twin_count() == 0 {
+            return None;
+        }
+        // During a load the previous photo can still be on screen.
+        let index = if self
+            .files
+            .get(self.index)
+            .is_some_and(|selected| selected == path)
+        {
+            self.index
+        } else {
+            self.catalog_index_of(path)?
+        };
         self.raw_twin_for_catalog_index(index)
     }
 
@@ -405,8 +422,12 @@ impl Playlist {
     }
 
     pub(crate) fn current_rating(&self) -> RatingState {
+        self.rating_at(self.index)
+    }
+
+    pub(crate) fn rating_at(&self, index: usize) -> RatingState {
         self.ratings
-            .get(self.index)
+            .get(index)
             .copied()
             .unwrap_or(RatingState::Loading)
     }
@@ -432,10 +453,8 @@ impl Playlist {
         if total == 0 {
             return None;
         }
-        let position = (0..=index)
-            .filter(|candidate| !self.is_hidden_raw_twin(*candidate))
-            .count()
-            .clamp(1, total);
+        let hidden_through_selection = self.hidden_indices.partition_point(|&raw| raw <= index);
+        let position = (index + 1 - hidden_through_selection).clamp(1, total);
         Some((position, total))
     }
 
@@ -461,14 +480,8 @@ impl Playlist {
     /// Numeric 1-to-5 ratings already read. Loading, rejected, conflict, and
     /// unrated entries are not counted.
     #[must_use]
-    pub(crate) fn rated_count(&self) -> usize {
-        self.ratings
-            .iter()
-            .enumerate()
-            .filter(|(index, state)| {
-                !self.is_hidden_raw_twin(*index) && matches!(state, RatingState::Rated(_))
-            })
-            .count()
+    pub(crate) const fn rated_count(&self) -> usize {
+        self.rated_count
     }
 
     /// Canonical catalog indices in the active rating-filter projection.
@@ -736,7 +749,7 @@ impl Playlist {
             self.provenance.clear();
             self.ratings.clear();
             self.pairing = RawJpegPairing::default();
-            self.visible_indices.clear();
+            self.rebuild_visible();
             self.index = 0;
             self.empty_anchor = 0;
             self.outside_filter = false;
@@ -981,19 +994,18 @@ impl Playlist {
 
     fn rebuild_visible(&mut self) {
         self.visible_indices.clear();
-        let pair_raw_jpeg = self.pair_raw_jpeg;
-        let pairing = &self.pairing;
-        let filter = self.filter;
-        self.visible_indices
-            .extend(
-                self.ratings
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, state)| {
-                        let hidden = pair_raw_jpeg && pairing.is_hidden_raw(index);
-                        (!hidden && state.matches(filter)).then_some(index)
-                    }),
-            );
+        self.hidden_indices.clear();
+        self.rated_count = 0;
+        for (index, &state) in self.ratings.iter().enumerate() {
+            if self.pair_raw_jpeg && self.pairing.is_hidden_raw(index) {
+                self.hidden_indices.push(index);
+                continue;
+            }
+            self.rated_count += usize::from(matches!(state, RatingState::Rated(_)));
+            if state.matches(self.filter) {
+                self.visible_indices.push(index);
+            }
+        }
     }
 }
 
@@ -1951,6 +1963,48 @@ mod tests {
         let insensitive = compute_raw_jpeg_pairs_with_case(&files, true);
         assert_eq!(insensitive.hidden_count(), 3);
         assert_eq!(insensitive.paired_raw_index(12), Some(13));
+    }
+
+    #[test]
+    fn redraw_metadata_follows_pairing_filters_and_membership_changes() {
+        let paths = ["a.raf", "a.jpg", "b.raf", "b.jpg"].map(PathBuf::from);
+        let mut playlist = Playlist::new(paths.to_vec(), 3);
+        let stars = RatingState::Rated(Rating::new(4).unwrap());
+        playlist.set_discovered_ratings(&[
+            (paths[1].clone(), stars),
+            (paths[3].clone(), RatingState::Unrated),
+        ]);
+        assert_eq!(playlist.raw_twin_for_path(&paths[3]), None);
+        playlist.set_pair_raw_jpeg(true);
+        assert_eq!(
+            playlist.set_filter(RatingFilter::Unrated),
+            FilterSelection::Stay
+        );
+        assert_eq!(playlist.visible_projection(), &[3]);
+        assert_eq!(playlist.catalog_position(), Some((2, 2)));
+        assert_eq!(playlist.rated_count(), 1);
+        assert_eq!(playlist.rating_at(1), stars);
+        assert_eq!(playlist.rating_at(3), RatingState::Unrated);
+        assert_eq!(playlist.rating_at(4), RatingState::Loading);
+        assert_eq!(
+            playlist.raw_twin_for_path(&paths[3]),
+            Some(paths[2].as_path())
+        );
+        assert_eq!(
+            playlist.raw_twin_for_path(&paths[1]),
+            Some(paths[0].as_path())
+        );
+        playlist.remove_paths(&paths[1..2], 3);
+        assert_eq!(playlist.rated_count(), 0);
+        assert_eq!(playlist.catalog_position(), Some((2, 2)));
+        playlist.insert_path(1, paths[1].clone(), stars, None);
+        assert_eq!(playlist.rated_count(), 1);
+        assert_eq!(playlist.catalog_position(), Some((2, 2)));
+        playlist.set_pair_raw_jpeg(false);
+        assert_eq!(playlist.catalog_position(), Some((4, 4)));
+        let _ = playlist.reconcile(Vec::new(), Vec::new(), None, 0);
+        assert_eq!(playlist.rated_count(), 0);
+        assert_eq!(playlist.catalog_position(), None);
     }
 
     #[test]

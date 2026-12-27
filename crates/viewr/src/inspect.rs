@@ -13,8 +13,7 @@ use crate::view::{
 /// Default normalized Sobel gradient threshold for GPU focus peaking.
 pub const DEFAULT_PEAKING_THRESHOLD: f32 = 0.32;
 
-/// Maximum pixel samples examined per histogram so high-megapixel photos stay
-/// sub-millisecond without allocating a downsampled intermediate image.
+/// Maximum pixels examined without allocating an intermediate image.
 pub const MAX_HISTOGRAM_SAMPLES: u64 = 262_144;
 
 /// RGB channel and luminance selection for normalized histogram plotting.
@@ -65,11 +64,21 @@ impl ImageHistogram {
         }
 
         let total_pixels = u64::from(width) * u64::from(height);
-        #[allow(
-            clippy::cast_possible_truncation,
-            reason = "stride is bounded by MAX_HISTOGRAM_SAMPLES divisor and clamped >= 1"
-        )]
-        let stride = (total_pixels / MAX_HISTOGRAM_SAMPLES).max(1) as usize;
+        let pixels = rgba.as_chunks::<4>().0;
+        // One deterministic sample per equal-area interval. Vary its offset
+        // by a golden-ratio step to avoid always reading the same stripe
+        // of a repeating pattern. Validated dimensions bound all products.
+        let samples = (0..total_pixels.min(MAX_HISTOGRAM_SAMPLES)).map(|i| {
+            let index = if total_pixels <= MAX_HISTOGRAM_SAMPLES {
+                i
+            } else {
+                let start = i * total_pixels / MAX_HISTOGRAM_SAMPLES;
+                let end = (i + 1) * total_pixels / MAX_HISTOGRAM_SAMPLES;
+                let phase = (i as u32).wrapping_mul(0x9E37_79B9);
+                start + ((u64::from(phase) * (end - start)) >> 32)
+            };
+            pixels[index as usize]
+        });
 
         let mut red = [0_u32; 256];
         let mut green = [0_u32; 256];
@@ -79,7 +88,7 @@ impl ImageHistogram {
         let mut highlight_clipped_pixels = 0_u64;
         let mut shadow_clipped_pixels = 0_u64;
 
-        for &[r, g, b, a] in rgba.as_chunks::<4>().0.iter().step_by(stride) {
+        for [r, g, b, a] in samples {
             if a == 0 {
                 continue;
             }
@@ -367,7 +376,7 @@ mod tests {
 
     #[test]
     fn histogram_subsamples_large_images_deterministically() {
-        // 1024x1024 = 1,048,576 pixels -> stride 4 -> 262,144 samples.
+        // 1024x1024 = 1,048,576 pixels -> groups of 4 -> 262,144 samples.
         let count = 1024_usize * 1024;
         let mut rgba = Vec::with_capacity(count * 4);
         for _ in 0..count {
@@ -377,6 +386,23 @@ mod tests {
         assert_eq!(hist.sampled_pixels, MAX_HISTOGRAM_SAMPLES);
         assert_eq!(hist.highlight_clipped_pixels, 0);
         assert_eq!(hist.shadow_clipped_pixels, 0);
+    }
+
+    #[test]
+    fn histogram_respects_the_cap_just_above_it_and_does_not_alias_stripes() {
+        let solid = vec![255; 513 * 512 * 4];
+        let hist = ImageHistogram::from_rgba8(513, 512, &solid).unwrap();
+        assert_eq!(hist.sampled_pixels, MAX_HISTOGRAM_SAMPLES);
+
+        // A fixed stride of four hits only white, reporting 100% clipped.
+        let stripes = [
+            255, 255, 255, 255, 0, 0, 0, 255, 128, 128, 128, 255, 128, 128, 128, 255,
+        ]
+        .repeat(1024 * 1024 / 4);
+        let hist = ImageHistogram::from_rgba8(1024, 1024, &stripes).unwrap();
+        assert!((hist.highlight_clipped_percent() - 25.0).abs() < 0.1);
+        assert!((hist.shadow_clipped_percent() - 25.0).abs() < 0.1);
+        assert_eq!(Some(hist), ImageHistogram::from_rgba8(1024, 1024, &stripes));
     }
 
     #[test]

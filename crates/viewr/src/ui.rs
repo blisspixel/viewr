@@ -1578,11 +1578,11 @@ fn render_compare_overlay(
                 response.widget_info(|| {
                     WidgetInfo::labeled(Role::Button, ui.is_enabled(), label.clone())
                 });
-                if let Some(description) =
-                    compare_pane_rating_description(pane.rating, pane.rating_applicable, language)
-                {
+                let rating =
+                    compare_pane_rating_description(pane.rating, pane.rating_applicable, language);
+                if let Some(description) = &rating {
                     response.ctx.accesskit_node_builder(response.id, |node| {
-                        node.set_description(description);
+                        node.set_description(description.clone());
                     });
                 }
                 mark_as_list_item(&response, pane.selected);
@@ -1621,7 +1621,7 @@ fn render_compare_overlay(
                     );
                 }
                 painter.rect_stroke(rect, 2.0, stroke, egui::StrokeKind::Inside);
-                render_compare_pane_badge(ui, pane, rect, colors, language);
+                render_compare_pane_badge(ui, pane, rect, colors, language, rating.as_deref());
             }
         },
     );
@@ -1731,6 +1731,7 @@ fn compare_pane_rating_description(
         crate::ratings::RatingState::Unrated if rating_applicable => {
             Some(language.text(tr!("Unrated")).to_owned())
         }
+        _ if rating_applicable => Some(crate::chrome::rating_status_label(language, rating)),
         _ => None,
     }
 }
@@ -1741,77 +1742,77 @@ fn render_compare_pane_badge(
     rect: egui::Rect,
     colors: ChromeColors,
     language: Language,
+    rating_badge: Option<&str>,
 ) {
     let side_name = match pane.side {
         crate::compare::CompareSide::Left => language.text(tr!("Left")),
         crate::compare::CompareSide::Right => language.text(tr!("Right")),
     };
-    let rating_badge =
-        compare_pane_rating_description(pane.rating, pane.rating_applicable, language);
     let position = pane.projection_position.to_string();
     let total = pane.projection_total.to_string();
-    let badge = match (pane.file_name.is_empty(), rating_badge) {
-        (false, Some(rating)) => language
+    let badge = |show_name, show_rating| {
+        let template = match (show_name, show_rating) {
+            (true, true) => tr!("{side} · {name} · {position} / {total} · {rating}"),
+            (true, false) => tr!("{side} · {name} · {position} / {total}"),
+            (false, true) => tr!("{side} · {position} / {total} · {rating}"),
+            (false, false) => tr!("{side} · {position} / {total}"),
+        };
+        language
             .fill(
-                tr!("{side} · {name} · {position} / {total} · {rating}"),
+                template,
                 &[
                     ("side", side_name),
                     ("name", pane.file_name.as_str()),
                     ("position", &position),
                     ("total", &total),
-                    ("rating", &rating),
+                    ("rating", rating_badge.unwrap_or_default()),
                 ],
             )
-            .into_string(),
-        (false, None) => language
-            .fill(
-                tr!("{side} · {name} · {position} / {total}"),
-                &[
-                    ("side", side_name),
-                    ("name", pane.file_name.as_str()),
-                    ("position", &position),
-                    ("total", &total),
-                ],
-            )
-            .into_string(),
-        (true, Some(rating)) => language
-            .fill(
-                tr!("{side} · {position} / {total} · {rating}"),
-                &[
-                    ("side", side_name),
-                    ("position", &position),
-                    ("total", &total),
-                    ("rating", &rating),
-                ],
-            )
-            .into_string(),
-        (true, None) => language
-            .fill(
-                tr!("{side} · {position} / {total}"),
-                &[
-                    ("side", side_name),
-                    ("position", &position),
-                    ("total", &total),
-                ],
-            )
-            .into_string(),
+            .into_string()
     };
     // Paint the badge directly so the visual pill shows the filename and rating
     // without adding duplicate StaticText nodes beside the pane ListItem.
     let max_text_width = (rect.width() - 36.0).max(40.0);
-    let mut job =
-        egui::text::LayoutJob::simple_singleline(badge, ui_font_id(ui, 12.0), colors.text);
-    job.wrap = egui::text::TextWrapping {
-        max_width: max_text_width,
-        max_rows: 1,
-        break_anywhere: true,
-        overflow_character: Some('…'),
-    };
     let painter = ui.painter();
-    let galley = painter.layout_job(job);
+    let line = |text| {
+        let mut job =
+            egui::text::LayoutJob::simple_singleline(text, ui_font_id(ui, 12.0), colors.text);
+        job.wrap = egui::text::TextWrapping {
+            max_width: max_text_width,
+            max_rows: 1,
+            break_anywhere: true,
+            overflow_character: Some('…'),
+        };
+        painter.layout_job(job)
+    };
+    // A long name must not push the rating off the end of the pane. Give
+    // the filename its own elidable line only when the single line overflows.
+    let mut galley = line(badge(!pane.file_name.is_empty(), rating_badge.is_some()));
+    let name_line = if galley.elided && !pane.file_name.is_empty() {
+        galley = line(badge(false, rating_badge.is_some()));
+        Some(line(pane.file_name.clone()))
+    } else {
+        None
+    };
+    // A localized error plus two five-digit positions can overflow even
+    // without the filename. Keep the status together on its own line.
+    let rating_line = if galley.elided
+        && let Some(rating) = rating_badge
+    {
+        galley = line(badge(false, false));
+        Some(line(rating.to_owned()))
+    } else {
+        None
+    };
+    let lines = [Some(galley), rating_line, name_line];
+    let mut size = Vec2::ZERO;
+    for row in lines.iter().flatten() {
+        size.x = size.x.max(row.size().x);
+        size.y += row.size().y;
+    }
     let padding = Vec2::new(8.0, 4.0);
     let badge_pos = egui::pos2(rect.left() + 10.0, rect.top() + 10.0);
-    let badge_rect = egui::Rect::from_min_size(badge_pos, galley.size() + padding * 2.0);
+    let badge_rect = egui::Rect::from_min_size(badge_pos, size + padding * 2.0);
     let border_color = if pane.selected {
         colors.accent
     } else {
@@ -1824,7 +1825,12 @@ fn render_compare_pane_badge(
         egui::Stroke::new(1.0, border_color),
         egui::StrokeKind::Inside,
     );
-    painter.galley(badge_pos + padding, galley, colors.text);
+    let mut pos = badge_pos + padding;
+    for row in lines.into_iter().flatten() {
+        let height = row.size().y;
+        painter.galley(pos, row, colors.text);
+        pos.y += height;
+    }
 }
 
 fn compare_status(language: Language, compare: &CompareUiState) -> (String, String) {
@@ -17496,6 +17502,100 @@ mod tests {
             .find(|node| node.role() == egui::accesskit::Role::ListItem)
             .expect("compare pane list item");
         assert!(left_pane.is_disabled());
+    }
+
+    #[test]
+    fn two_up_compare_reports_each_jpeg_rating_state_in_the_selected_language() {
+        use crate::ratings::RatingState;
+        for language in [
+            Language::English,
+            Language::French,
+            Language::Spanish,
+            Language::German,
+        ] {
+            for state in [
+                RatingState::Loading,
+                RatingState::Rejected,
+                RatingState::Conflict,
+                RatingState::Unsupported,
+                RatingState::Unreadable,
+            ] {
+                assert_eq!(
+                    super::compare_pane_rating_description(state, true, language),
+                    Some(crate::chrome::rating_status_label(language, state)),
+                );
+                assert_eq!(
+                    super::compare_pane_rating_description(state, false, language),
+                    None,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn narrow_compare_preserves_rating_and_full_accessible_filename() {
+        assert_narrow_compare_status(
+            crate::ratings::RatingState::Conflict,
+            tr!("Rating: Conflict"),
+            2,
+        );
+        assert_narrow_compare_status(
+            crate::ratings::RatingState::Unsupported,
+            tr!("Rating: Unsupported"),
+            50_000,
+        );
+    }
+
+    fn assert_narrow_compare_status(
+        state: crate::ratings::RatingState,
+        message: &'static str,
+        total: usize,
+    ) {
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        context.set_fonts(crate::typography::font_definitions());
+        let mut frame = compare_accessibility_frame();
+        frame.language = Language::German;
+        let compare = frame.compare.as_mut().unwrap();
+        compare.panes[0].rect = [0.0, 0.0, 320.0, 480.0];
+        compare.panes[0].selected = false;
+        let right = &mut compare.panes[1];
+        right.rect = [320.0, 0.0, 640.0, 480.0];
+        right.selected = true;
+        right.file_name = format!("{}.jpg", "sunset-".repeat(20));
+        right.rating = state;
+        right.projection_position = total;
+        right.projection_total = total;
+        let label = super::compare_pane_accessible_label(right, Language::German);
+        let description = Language::German.text(message);
+        let mut input = accessibility_input();
+        input.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(640.0, 480.0),
+        ));
+        let output = run_frame(&context, input, |ui| {
+            let _ = render(ui, &frame);
+        });
+        let update = output.platform_output.accesskit_update.unwrap();
+        let (id, node) = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some(label.as_str()))
+            .expect("full name on the right pane");
+        assert_eq!(*id, update.focus);
+        assert_eq!(node.description(), Some(description));
+        assert!(
+            output.shapes.iter().any(|shape| {
+                let egui::epaint::Shape::Text(text) = &shape.shape else {
+                    return false;
+                };
+                !text.galley.elided
+                    && text.galley.job.text.ends_with(description)
+                    && text.pos.x >= 320.0
+                    && text.pos.x + text.galley.size().x <= 640.0
+            }),
+            "long filename hid the rating on the right pane"
+        );
     }
 
     #[test]

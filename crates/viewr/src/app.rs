@@ -4,6 +4,7 @@
 //! is borrowed without depending on a UI framework.
 #![allow(unsafe_code)]
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -356,7 +357,7 @@ fn run_internal(
         guide_orientation: crate::guides::GuideOrientation::default(),
         inspect: crate::inspect::InspectState::default(),
         loupe: crate::inspect::LoupeState::default(),
-        presented_histogram: None,
+        presented_histogram: OnceCell::new(),
         next_dialog_id: 1,
         print_slot_generation: Arc::new(std::sync::atomic::AtomicU64::new(1)),
         print_export_job: None,
@@ -1919,7 +1920,7 @@ struct App {
     /// Hold-to-inspect 100% loupe snapshot state.
     loupe: crate::inspect::LoupeState,
     /// Cached RGB/luminance histogram for the currently presented image.
-    presented_histogram: Option<Arc<crate::inspect::ImageHistogram>>,
+    presented_histogram: OnceCell<Option<Arc<crate::inspect::ImageHistogram>>>,
     /// Session-only path entry and recovery feedback, never persisted.
     open_path_text: String,
     open_path_error: Option<Localized>,
@@ -3725,14 +3726,15 @@ impl App {
         self.show_toast(message);
     }
 
-    fn ensure_presented_histogram(&mut self) {
+    fn ensure_presented_histogram(&self) {
         if self.show_image_info
             && !self.is_fullscreen
             && !self.mosaic.is_active()
             && !self.compare.is_active()
-            && self.presented_histogram.is_none()
+            && let Some(image) = self.current_image.as_deref()
         {
-            self.presented_histogram = self.current_image.as_deref().and_then(|image| {
+            // A fully transparent frame has no histogram. Cache that outcome too.
+            self.presented_histogram.get_or_init(|| {
                 crate::inspect::ImageHistogram::from_rgba8(image.width, image.height, &image.rgba)
                     .map(Arc::new)
             });
@@ -3756,7 +3758,7 @@ impl App {
             (None, _) => false,
         };
         self.presented_reduced_from = if image.is_some() { reduced_from } else { None };
-        self.presented_histogram = None;
+        self.presented_histogram = OnceCell::new();
         self.current_image = image;
     }
 
@@ -3765,7 +3767,7 @@ impl App {
             .current_image
             .as_ref()
             .is_some_and(|image| crate::image_info::rgba_has_transparency(&image.rgba));
-        self.presented_histogram = None;
+        self.presented_histogram = OnceCell::new();
     }
 
     #[allow(
@@ -7071,7 +7073,7 @@ impl App {
         let projection = self
             .playlist
             .as_ref()
-            .map_or_default(|playlist| playlist.visible_projection().to_vec());
+            .map_or_default(Playlist::visible_projection);
         let projection_total = projection.len();
 
         for side in crate::compare::CompareSide::BOTH {
@@ -7109,7 +7111,7 @@ impl App {
                 ui_panes.push(self.build_compare_pane_ui(
                     side,
                     catalog_index,
-                    &projection,
+                    projection,
                     projection_total,
                     rect,
                     pair.focused == side,
@@ -7167,11 +7169,12 @@ impl App {
             .as_ref()
             .and_then(|playlist| playlist.files.get(catalog_index));
         let file_name = path.map_or_default(|p| prefetch::privacy_safe_file_name(p));
-        let rating = path.map_or(RatingState::Loading, |p| {
-            self.playlist
-                .as_ref()
-                .map_or(RatingState::Loading, |pl| pl.rating_for_path(p))
-        });
+        let rating = self
+            .playlist
+            .as_ref()
+            .map_or(RatingState::Loading, |playlist| {
+                playlist.rating_at(catalog_index)
+            });
         let rating_applicable = path.is_some_and(|p| {
             if self.session.presented_path.as_deref() == Some(p.as_path()) {
                 self.current_rating_capability == RatingWriteCapability::WritableJpeg
@@ -14959,7 +14962,11 @@ impl ApplicationHandler<UserEvent> for App {
                     self.request_thumbs_for_filmstrip();
                 }
                 self.poll_thumbnails();
-                let filmstrip = self.filmstrip_entries();
+                let filmstrip = if self.filmstrip_is_visible_now() {
+                    self.filmstrip_entries()
+                } else {
+                    Vec::new()
+                };
                 let toast = self.toast.view();
                 let preview_kind = self.preview_job.as_ref().map(|job| job.context().kind);
                 let is_opening = image_open_in_progress(self.session.is_loading(), preview_kind);
@@ -15184,6 +15191,7 @@ impl ApplicationHandler<UserEvent> for App {
                 let paired_raw_twin_name = self
                     .playlist
                     .as_ref()
+                    .filter(|_| dock.show_image_info && !dock.immersive)
                     .and_then(|playlist| {
                         self.session
                             .presented_path
@@ -15298,7 +15306,7 @@ impl ApplicationHandler<UserEvent> for App {
                     crop_guide,
                     view_guide,
                     guide_orientation,
-                    histogram: self.presented_histogram.clone(),
+                    histogram: self.presented_histogram.get().cloned().flatten(),
                     clipping_zebras: self.inspect.clipping_zebras,
                     focus_peaking: self.inspect.focus_peaking,
                     loupe_active: self.loupe.is_active(),

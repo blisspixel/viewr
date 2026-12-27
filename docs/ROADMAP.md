@@ -20,7 +20,7 @@ Two rules hold across every phase:
 | --- | --- |
 | Published install target | Immutable [v0.8.12](https://github.com/blisspixel/viewr/releases/tag/v0.8.12) with Compare rating visibility, faster playlist queries, JPEG prefetch fixes, histogram sampling and tighter print bounds |
 | Workspace version | `0.8.12`, published culling and print patch |
-| Source after that tag | Read-only checks for synthetic culling and PDF output, plus JPEG preview benchmarks. Viewer behavior matches the tag. |
+| Source after that tag | Patched Linux D-Bus dependencies for accessibility and desktop portals. Synthetic culling, print and JPEG checks. |
 | Active milestone | **v0.9.0** publisher authentication (Windows Authenticode, macOS Developer ID signing and notarization, verified Linux package) plus remaining representative-hardware and assistive-technology acceptance rows |
 | Next version update | Advance to v0.9.0 only in a reviewed release-preparation change after signing credentials and acceptance gates are ready |
 | Next tag allowed | **v0.9.0** after publisher authentication and remaining acceptance gates close. Narrow patches for shipped defects follow the same verification process. |
@@ -765,7 +765,7 @@ makes the application feel unreliable even when the decoder technically succeede
   native accessibility evidence. Do not substitute a shell command or silently
   launch the default application. macOS uses an application picker plus
   NSWorkspace. Linux uses the desktop-portal OpenURI chooser with `ask`.
-  cargo-deny confines zbus to AccessKit plus that reviewed Open With path.
+  cargo-deny confines zbus to AT-SPI, Open With and read-only portal Settings.
 - [x] Add a session-scoped file watcher for the current image and folder. Coalesce
   noisy events, preserve the old frame until a successful refresh, update the
   playlist deterministically, and write no history or database. A covered

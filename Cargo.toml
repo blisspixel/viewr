@@ -10,6 +10,8 @@ members = [
 ]
 
 [patch.crates-io]
+# Keep the Unix accessibility adapter and the portal clients on one patched zbus.
+accesskit_unix = { path = "vendor/accesskit_unix" }
 # jxl-color 0.11 permits a single hostile embedded ICC stream to allocate up
 # to 256 MiB while JxlDecoder is still initializing. The reviewed local patch
 # lowers both encoded and decoded profile limits to viewr's 10 MiB ICC budget.

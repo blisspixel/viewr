@@ -48,6 +48,7 @@ members = ["."]
 resolver = "3"
 
 [patch.crates-io]
+accesskit_unix = { path = "../vendor/accesskit_unix" }
 jxl-color = { path = "../vendor/jxl-color" }
 jxl-render = { path = "../vendor/jxl-render" }
 

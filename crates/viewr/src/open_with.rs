@@ -38,9 +38,15 @@ pub(crate) fn show_open_with_dialog(
 #[cfg(target_os = "linux")]
 pub(crate) fn show_open_with_dialog(
     file: &std::fs::File,
-    _language: crate::locale::Language,
+    registration: futures_util::future::AbortRegistration,
 ) -> OpenWithOutcome {
-    show_linux_open_with_dialog(file)
+    zbus::block_on(futures_util::future::Abortable::new(
+        linux_open_file(file),
+        registration,
+    ))
+    .ok()
+    .flatten()
+    .unwrap_or(OpenWithOutcome::Failed)
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
@@ -98,8 +104,23 @@ const PORTAL_OPEN_URI_INTERFACE: &str = "org.freedesktop.portal.OpenURI";
 const PORTAL_OPEN_FILE_METHOD: &str = "OpenFile";
 
 #[cfg(target_os = "linux")]
-fn show_linux_open_with_dialog(file: &std::fs::File) -> OpenWithOutcome {
-    linux_open_file(file).unwrap_or(OpenWithOutcome::Failed)
+pub(crate) struct PortalWait(futures_util::future::AbortHandle);
+
+#[cfg(target_os = "linux")]
+impl PortalWait {
+    pub(crate) fn new() -> (Self, futures_util::future::AbortRegistration) {
+        let (handle, registration) = futures_util::future::AbortHandle::new_pair();
+        (Self(handle), registration)
+    }
+}
+
+// The user can take as long as needed in the chooser. Once the job is
+// replaced or dropped, wake the worker and release its verified file.
+#[cfg(target_os = "linux")]
+impl Drop for PortalWait {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -126,16 +147,20 @@ fn portal_request_path(unique_name: &str, handle_token: &str) -> Option<String> 
 }
 
 #[cfg(target_os = "linux")]
-fn linux_open_file(file: &std::fs::File) -> Option<OpenWithOutcome> {
+async fn linux_open_file(file: &std::fs::File) -> Option<OpenWithOutcome> {
+    use futures_util::StreamExt;
     use std::collections::HashMap;
     use std::os::fd::AsFd;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use zbus::blocking::Connection;
-    use zbus::zvariant::{Fd, OwnedObjectPath, Value};
+    use zbus::{Fd, OwnedObjectPath, Proxy, Variant};
 
     static TOKEN_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-    let connection = Connection::session().ok()?;
+    let connection = crate::privacy::portal_connection_builder()?
+        .method_timeout(std::time::Duration::from_secs(10))
+        .build()
+        .await
+        .ok()?;
     let handle_token = format!(
         "viewr_open_with_{}_{}",
         std::process::id(),
@@ -143,42 +168,41 @@ fn linux_open_file(file: &std::fs::File) -> Option<OpenWithOutcome> {
     );
     // Subscribe to the deterministic request path before calling OpenFile so an
     // immediate portal Response signal cannot be missed and hang the call.
-    let expected_path = connection
-        .unique_name()
-        .and_then(|name| portal_request_path(name.as_str(), &handle_token));
-    let expected_signal = expected_path.as_deref().and_then(|path| {
-        let request = zbus::blocking::Proxy::new(
-            &connection,
-            PORTAL_DESKTOP_DEST,
-            path,
-            "org.freedesktop.portal.Request",
-        )
-        .ok()?;
-        request.receive_signal("Response").ok()
-    });
+    let expected_path = portal_request_path(connection.unique_name()?.as_str(), &handle_token)?;
+    let request = Proxy::new(
+        &connection,
+        PORTAL_DESKTOP_DEST,
+        expected_path.as_str(),
+        "org.freedesktop.portal.Request",
+    )
+    .await
+    .ok()?;
+    let mut signal = request.receive_signal("Response").await.ok()?;
 
-    let proxy = zbus::blocking::Proxy::new(
+    let proxy = Proxy::new(
         &connection,
         PORTAL_DESKTOP_DEST,
         PORTAL_DESKTOP_PATH,
         PORTAL_OPEN_URI_INTERFACE,
     )
+    .await
     .ok()?;
     let mut options = HashMap::new();
-    options.insert("ask", Value::from(true));
-    options.insert("handle_token", Value::from(handle_token.as_str()));
+    options.insert("ask", Variant::from(true));
+    options.insert("handle_token", Variant::from(handle_token.as_str()));
     let handle: OwnedObjectPath = proxy
         .call(
             PORTAL_OPEN_FILE_METHOD,
             &("", Fd::Borrowed(file.as_fd()), options),
         )
+        .await
         .ok()?;
-    if expected_path.as_deref() != Some(handle.as_str()) {
+    if expected_path != handle.as_str() {
         return None;
     }
-    let signal = expected_signal?;
-    let message = signal.into_iter().next()?;
-    let (code, _results): (u32, HashMap<String, Value<'_>>) = message.body().deserialize().ok()?;
+    let message = signal.next().await?;
+    let (code, _results): (u32, HashMap<String, Variant<'_>>) =
+        message.body().deserialize().ok()?;
     Some(match code {
         0 => OpenWithOutcome::Launched,
         1 => OpenWithOutcome::Cancelled,
@@ -189,6 +213,20 @@ fn linux_open_file(file: &std::fs::File) -> Option<OpenWithOutcome> {
 #[cfg(test)]
 mod tests {
     use super::OpenWithOutcome;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dropping_a_replaced_portal_job_cancels_the_response_wait() {
+        let (owner, registration) = super::PortalWait::new();
+        let pending =
+            futures_util::future::Abortable::new(std::future::pending::<()>(), registration);
+        drop(owner);
+        assert!(
+            futures_util::FutureExt::now_or_never(pending)
+                .unwrap()
+                .is_err()
+        );
+    }
 
     #[cfg(target_os = "windows")]
     #[test]

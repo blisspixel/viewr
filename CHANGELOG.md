@@ -5,6 +5,8 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+## 0.8.12 - 2026-12-26
+
 - Keep Two-Up Compare responsive in large folders by borrowing the filtered
   list and reading ratings by pane index. Long filenames move below the rating
   when space is tight. JPEG panes report loading and rating errors in the

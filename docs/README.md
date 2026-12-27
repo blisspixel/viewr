@@ -38,6 +38,8 @@ Start with the document that matches the task.
 
 - [Roadmap](ROADMAP.md): the current release dashboard, version update points,
   ordered next steps, completed phases, and explicit non-goals.
+- [v0.8.13 release notes](releases/v0.8.13.md) cover the Linux D-Bus security
+  update and display profile fixes.
 - [v0.8.12 release notes](releases/v0.8.12.md) describe the culling and print
   preview, histogram sampling, JPEG prefetch and local timing diagnostics.
 - [v0.8.11 release notes](releases/v0.8.11.md) cover the XMP ratings,

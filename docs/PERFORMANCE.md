@@ -157,14 +157,17 @@ fixture artifact unchanged. Generate a separate local corpus once from the
 candidate checkout. Use an existing parent directory with a new child name.
 
 ```text
-cargo run --release --locked -p viewr --example gen_culling_fixtures -- <new-directory>
+cargo run --release --locked -p viewr --example gen_culling_fixtures -- <original>
+python -B scripts/check_culling.py baseline <original>
 ```
 
 The folder has 24 distinct 3600 by 2400 images. Every fourth file is a
 synthetic RAF with a baseline JPEG preview and no sensor samples. Each image
 has a different upper-left marker. At full RGBA size the JPEGs exceed the
-32 MiB neighbor threshold. Record file hashes outside the folder and make
+32 MiB neighbor threshold. Save the printed SHA-256 of the ordered file
+names and hashes outside the folder. Keep the originals untouched and make
 two independent disposable copies. Do not use links or personal photos.
+Capture stderr for each run in a separate UTF-8 log outside those folders.
 
 1. Record OS, session, storage type, candidate commit and executable hashes.
    Enable `VIEWR_LOG=info` for both runs. Start with Name order and All.
@@ -178,15 +181,35 @@ two independent disposable copies. Do not use links or personal photos.
    failure. Never use permanent delete. Record observed refusals and verify
    that pending work is distinct from a successful move.
 3. Wait for the queue to drain. Record every summary and the elapsed time
-   from first Delete to last drain across runs of the worker. Press U once
-   when available. Verify the restored filename and bytes against the
+   from first Delete to last drain across runs of the worker. Run the
+   first check below before Undo. Press U once when available.
+   Verify the restored filename and bytes against the
    latest recoverable move. Reopen and check remaining membership, the
    rating on 01 and the restored marker. Preserve missing receipts or
-   unavailable native Trash as outcomes. Restore prior preferences.
+   unavailable native Trash as outcomes. After a successful Undo, run the
+   second check below. Restore prior preferences.
 4. On a real desktop record key-to-next-frame and full-resolution readiness
    separately, plus peak decoded memory where measurable. Leave unobserved
    fields open. Process RSS is not decoded memory. Do not infer a native
    latency budget from this rehearsal or the virtual GUI gate.
+
+Use the same copy and its cumulative log at both checkpoints. For the
+second check, supply the number of the latest move with a known receipt.
+Use 23 only if that was the expected restore.
+
+```text
+python -B scripts/check_culling.py check <original> <baseline-sha256> <copy> <log>
+python -B scripts/check_culling.py check <original> <baseline-sha256> <copy> <log> --restored 23
+```
+
+The read-only checker requires 20 confirmed moves across one or more
+drains, then one successful restore for the second check. Expect zero
+queued moves in the serial run. It compares every surviving file with the
+originals, allowing only the four-star XMP insertion on 01. Missing
+summaries, failed or unknown moves, extra directory entries and unexpected
+bytes stop verification. Preserve the observed results even if a check
+cannot finish. Timing logs omit identity, so the checks cannot establish
+which native receipt was used or whether a frame was presented.
 
 ## CI budgets
 
@@ -472,6 +495,48 @@ Save As borrows RGBA pixels directly for alpha-capable encoders. Formats that
 require RGB allocate one fallible output buffer rather than cloning RGBA first.
 Animated images have independent 256 MiB and 1,000-frame caps and exist only for
 the current image.
+
+### JPEG preview tradeoffs
+
+To compare [display-size JPEG decoding](https://github.com/blisspixel/viewr/issues/416)
+with full decoding, run this test in a POSIX shell. It creates temporary synthetic JPEGs
+with gradients and a repeating blue-channel pattern. Ordinary test runs
+exercise 320x208 and 321x208. The opt-in run adds the three larger files.
+
+```sh
+VIEWR_TEST_JPEG_BENCH=1 cargo test --release --locked -p viewr --lib jpeg_background_paths -- --nocapture
+```
+
+On Linux x86-64 with a Ryzen 7 7840U, each cell below reports median load
+time and decoded RGBA size in decimal MB. Each loader ran once to warm up and
+five more times for timing. The thumbnail hint requests 144 px for a 72 px
+box, collage allows 4096 px and 4,194,304 pixels, and neighbor prefetch
+targets a 1920 px viewport.
+
+| Source | Full | Thumbnail | Collage | Neighbor |
+| --- | ---: | ---: | ---: | ---: |
+| 6000x4000 | 328 ms / 96 MB | 133 ms / 1.5 MB | 303 ms / 24 MB | 188 ms / 13.5 MB |
+| 9552x6368 | 878 ms / 243.31 MB | 363 ms / 3.80 MB | 615 ms / 34.22 MB | 563 ms / 15.21 MB |
+| 6001x4000 | 406 ms / 96.02 MB | 423 ms / 96.02 MB | 356 ms / 96.02 MB | 368 ms / 96.02 MB |
+
+The 6001x4000 source failed the 16-pixel alignment check. All 15 timed
+hinted loads of this file fell back to full resolution. The last output of
+each path matched the reference byte for byte. All 30 hinted loads of the
+two aligned files decoded at reduced resolution.
+
+For a consistent comparison, the test separately resizes both outputs to
+the same bounds using the viewer's linear-light area filter. Mean absolute
+RGB error in 8-bit levels for thumbnail, collage and neighbor was
+5.31, 2.68 and 2.96 at 6000x4000, and 5.27, 2.53 and 4.32 at 9552x6368.
+The differences on this repeating pattern warrant a visual check before
+extending reduced decoding to other views.
+
+These are warm background loads with no UI or competing decode jobs.
+Host load varies, so small timing differences are inconclusive. The sizes
+exclude temporary buffers, later resizing and GPU storage. The filter
+isolates decoder differences and does not reproduce the filmstrip or GPU
+renderer. Real storage latency, burst behavior and time to full-resolution
+detail still require a culling rehearsal.
 
 ## Known limits
 

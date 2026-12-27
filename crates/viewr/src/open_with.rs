@@ -38,9 +38,15 @@ pub(crate) fn show_open_with_dialog(
 #[cfg(target_os = "linux")]
 pub(crate) fn show_open_with_dialog(
     file: &std::fs::File,
-    _language: crate::locale::Language,
+    registration: futures_util::future::AbortRegistration,
 ) -> OpenWithOutcome {
-    show_linux_open_with_dialog(file)
+    zbus::block_on(futures_util::future::Abortable::new(
+        linux_open_file(file),
+        registration,
+    ))
+    .ok()
+    .flatten()
+    .unwrap_or(OpenWithOutcome::Failed)
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
@@ -98,8 +104,23 @@ const PORTAL_OPEN_URI_INTERFACE: &str = "org.freedesktop.portal.OpenURI";
 const PORTAL_OPEN_FILE_METHOD: &str = "OpenFile";
 
 #[cfg(target_os = "linux")]
-fn show_linux_open_with_dialog(file: &std::fs::File) -> OpenWithOutcome {
-    zbus::block_on(linux_open_file(file)).unwrap_or(OpenWithOutcome::Failed)
+pub(crate) struct PortalWait(futures_util::future::AbortHandle);
+
+#[cfg(target_os = "linux")]
+impl PortalWait {
+    pub(crate) fn new() -> (Self, futures_util::future::AbortRegistration) {
+        let (handle, registration) = futures_util::future::AbortHandle::new_pair();
+        (Self(handle), registration)
+    }
+}
+
+// The user can take as long as needed in the chooser. Once the job is
+// replaced or dropped, wake the worker and release its verified file.
+#[cfg(target_os = "linux")]
+impl Drop for PortalWait {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -136,6 +157,7 @@ async fn linux_open_file(file: &std::fs::File) -> Option<OpenWithOutcome> {
     static TOKEN_COUNTER: AtomicU64 = AtomicU64::new(1);
 
     let connection = crate::privacy::portal_connection_builder()?
+        .method_timeout(std::time::Duration::from_secs(10))
         .build()
         .await
         .ok()?;
@@ -191,6 +213,20 @@ async fn linux_open_file(file: &std::fs::File) -> Option<OpenWithOutcome> {
 #[cfg(test)]
 mod tests {
     use super::OpenWithOutcome;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dropping_a_replaced_portal_job_cancels_the_response_wait() {
+        let (owner, registration) = super::PortalWait::new();
+        let pending =
+            futures_util::future::Abortable::new(std::future::pending::<()>(), registration);
+        drop(owner);
+        assert!(
+            futures_util::FutureExt::now_or_never(pending)
+                .unwrap()
+                .is_err()
+        );
+    }
 
     #[cfg(target_os = "windows")]
     #[test]

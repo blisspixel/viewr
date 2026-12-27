@@ -115,6 +115,7 @@ jobs:
             crates/viewr-decode/Cargo.toml \
             crates/viewr-protocol/Cargo.toml \
             crates/viewr-seccomp/Cargo.toml \
+            vendor/accesskit_unix/Cargo.toml \
             vendor/jxl-color/Cargo.toml \
             vendor/jxl-render/Cargo.toml
           do

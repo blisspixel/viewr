@@ -1822,7 +1822,9 @@ struct App {
     open_with_job: Option<OneShotJob<OpenWithContext, OpenWithCheckOutput>>,
     #[cfg(target_os = "linux")]
     /// Non-blocking Linux desktop-portal `OpenFile` request.
-    open_with_dialog_job: Option<OneShotJob<PathBuf, crate::open_with::OpenWithOutcome>>,
+    open_with_dialog_job: Option<
+        OneShotJob<(PathBuf, crate::open_with::PortalWait), crate::open_with::OpenWithOutcome>,
+    >,
     coherence_watch: Option<CoherenceWatch>,
     /// A crop has been applied to the presented pixels and is not on disk.
     unsaved_crop: bool,
@@ -5443,15 +5445,15 @@ impl App {
     #[cfg(target_os = "linux")]
     fn start_linux_open_with_dialog(&mut self, path: PathBuf, file: std::fs::File) {
         self.context_menu_pos = None;
-        let language = self.language;
+        let (wait, registration) = crate::open_with::PortalWait::new();
         let event_proxy = self.event_proxy.clone();
-        let (completion, job) = OneShotJob::new(path, move || {
+        let (completion, job) = OneShotJob::new((path, wait), move || {
             let _ = event_proxy.send_event(UserEvent::Wake);
         });
         let spawn = std::thread::Builder::new()
             .name("viewr-open-with-portal".into())
             .spawn(move || {
-                let outcome = crate::open_with::show_open_with_dialog(&file, language);
+                let outcome = crate::open_with::show_open_with_dialog(&file, registration);
                 let _ = completion.complete(outcome);
             });
         if spawn.is_err() {
@@ -5472,7 +5474,7 @@ impl App {
         if matches!(polled, JobPoll::Pending) {
             return;
         }
-        let path = self
+        let (path, _) = self
             .open_with_dialog_job
             .take()
             .expect("Open With portal job exists after terminal poll")

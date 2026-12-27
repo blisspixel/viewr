@@ -40,11 +40,11 @@ use crate::crop_state::{
 use crate::curate::{GuardedActionError, TrashRestoreDisposition, TrashedFile};
 use crate::curation_state::{
     CurationCloseDisposition, CurationKind, CurationRecovery, CurationTerminalState,
-    GuardedSourceAction, RestoreOutcomeCounts, TrashQueueProgress, curation_close_disposition,
-    curation_recovery_message, curation_status, guarded_source_action_failure_message,
-    permanent_delete_action, permanent_delete_confirmed, permanent_delete_description,
-    permanent_delete_success_message, removal_unready_message, restore_result_message,
-    single_trash_result_message,
+    GuardedSourceAction, RestoreOutcomeCounts, TrashDrain, TrashQueueProgress, TrashTiming,
+    curation_close_disposition, curation_recovery_message, curation_status,
+    guarded_source_action_failure_message, permanent_delete_action, permanent_delete_confirmed,
+    permanent_delete_description, permanent_delete_success_message, removal_unready_message,
+    restore_result_message, single_trash_result_message,
 };
 use crate::current_work::{
     ActiveModeAllowance, BlockedAction, BrowseTarget, CurrentWork, blocked_action_message,
@@ -322,6 +322,7 @@ fn run_internal(
         preview_load_retry_blocked: false,
         curation_worker: None,
         pending_trash: VecDeque::new(),
+        trash_timing: None,
         close_after_curation: false,
         curation_recovery: CurationRecovery::default(),
         show_image_info: false,
@@ -814,6 +815,7 @@ impl CurationWorker {
 }
 
 struct PendingTrash {
+    queued_at: Option<Instant>,
     context: RemovalContext,
     source: Arc<crate::fs::ImageSource>,
 }
@@ -1860,6 +1862,7 @@ struct App {
     curation_worker: Option<CurationWorker>,
     /// Fully presented sources accepted behind the serialized Trash worker.
     pending_trash: VecDeque<PendingTrash>,
+    trash_timing: Option<TrashTiming>,
     /// A normal close request waiting for destructive work to reconcile.
     close_after_curation: bool,
     /// Durable, operation-bound guidance after indeterminate worker loss.
@@ -8376,7 +8379,8 @@ impl App {
             self.show_toast(Localized::from_translated_seam(message));
             return;
         }
-        let pending = PendingTrash {
+        let mut pending = PendingTrash {
+            queued_at: None,
             context: self.removal_context_for_path(path),
             source,
         };
@@ -8386,6 +8390,10 @@ impl App {
             .map(|worker| worker.context.kind());
         match trash_admission(active, self.pending_trash.len()) {
             TrashAdmission::Queue => {
+                if let Some(timing) = &mut self.trash_timing {
+                    pending.queued_at = Some(Instant::now());
+                    timing.queued(self.pending_trash.len() + 1);
+                }
                 self.commit_submitted_removal(&pending.context);
                 self.pending_trash.push_back(pending);
                 self.request_redraw();
@@ -8397,6 +8405,8 @@ impl App {
                 self.refuse_blocked_action(BlockedAction::Trash, curation_work(kind));
             }
             TrashAdmission::Start => {
+                self.trash_timing =
+                    log::log_enabled!(log::Level::Info).then(|| TrashTiming::start(Instant::now()));
                 // Drop speculative handles and advance the catalog before the
                 // platform move starts, matching the queued-Trash order.
                 let submitted = pending.context.clone();
@@ -8406,8 +8416,15 @@ impl App {
                     tr!("Could not start the move to Trash. Nothing was moved."),
                 ) {
                     self.revert_submitted_removal(&submitted);
+                    self.finish_trash_timing(TrashDrain::SpawnFailed);
                 }
             }
+        }
+    }
+
+    fn finish_trash_timing(&mut self, end: TrashDrain) {
+        if let Some(timing) = self.trash_timing.take() {
+            log::info!("{}", timing.report(end, Instant::now()));
         }
     }
 
@@ -8444,6 +8461,9 @@ impl App {
         let Some(pending) = self.pending_trash.pop_front() else {
             return TrashQueueProgress::Finished;
         };
+        if let (Some(timing), Some(since)) = (&mut self.trash_timing, pending.queued_at) {
+            timing.waited(since, Instant::now());
+        }
         let submitted = pending.context.clone();
         if self.start_trash_worker(
             pending,
@@ -8451,6 +8471,7 @@ impl App {
         ) {
             return TrashQueueProgress::Running;
         }
+        self.observe_abandoned_trash_wait();
         let abandoned = std::mem::take(&mut self.pending_trash);
         for queued in abandoned.iter().rev() {
             self.revert_submitted_removal(&queued.context);
@@ -8476,7 +8497,18 @@ impl App {
         TrashQueueProgress::Failed
     }
 
+    fn observe_abandoned_trash_wait(&mut self) {
+        // FIFO means the front has waited longest among discarded requests.
+        if let (Some(timing), Some(since)) = (
+            &mut self.trash_timing,
+            self.pending_trash.front().and_then(|entry| entry.queued_at),
+        ) {
+            timing.waited(since, Instant::now());
+        }
+    }
+
     fn revert_abandoned_trash_queue(&mut self) -> usize {
+        self.observe_abandoned_trash_wait();
         let abandoned = std::mem::take(&mut self.pending_trash);
         let count = abandoned.len();
         for queued in abandoned.iter().rev() {
@@ -8494,9 +8526,19 @@ impl App {
             return Some(terminal);
         }
         if matches!(terminal, CurationTerminalState::Succeeded) {
-            return self.start_next_pending_trash().terminal_after(terminal);
+            if let Some(timing) = &mut self.trash_timing {
+                timing.moved();
+            }
+            let progress = self.start_next_pending_trash();
+            match progress {
+                TrashQueueProgress::Running => {}
+                TrashQueueProgress::Finished => self.finish_trash_timing(TrashDrain::Complete),
+                TrashQueueProgress::Failed => self.finish_trash_timing(TrashDrain::SpawnFailed),
+            }
+            return progress.terminal_after(terminal);
         }
         if self.pending_trash.is_empty() {
+            self.finish_trash_timing(TrashDrain::MoveFailed);
             return Some(terminal);
         }
         let abandoned = self.revert_abandoned_trash_queue();
@@ -8513,6 +8555,7 @@ impl App {
             &failure,
             abandoned,
         ));
+        self.finish_trash_timing(TrashDrain::MoveFailed);
         Some(terminal)
     }
 
@@ -12254,6 +12297,7 @@ impl App {
                         );
                         let message = curation_recovery_message(self.language, kind);
                         self.curation_recovery.record(kind);
+                        self.finish_trash_timing(TrashDrain::Unknown);
                         self.show_toast(Localized::from_translated_seam(message));
                         self.record_file_work_result(false);
                         return;
@@ -12282,6 +12326,7 @@ impl App {
             WorkerPoll::Disconnected => {
                 self.record_file_work_result(false);
                 self.finish_disconnected_curation(&worker.context, submitted);
+                self.finish_trash_timing(TrashDrain::Unknown);
             }
             WorkerPoll::Pending => unreachable!("pending workers return before being taken"),
         }

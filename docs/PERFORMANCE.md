@@ -133,6 +133,61 @@ or a cross-platform latency claim. The active restore state makes no percentage,
 estimate, or cancellation claim. No Trash or restore latency release budget is
 currently claimed.
 
+With the same explicit log setting, one `trash drain` line covers the first
+accepted move through reconciliation of the last result and any queue rollback.
+An idle queue starts a new run. The log contains only counts and monotonic
+elapsed milliseconds. Normal launches collect no timings for this queue.
+
+| Field | Meaning |
+| --- | --- |
+| `accepted`, `queued`, `peak_pending` | All admitted requests, those admitted behind another move, and the most waiting at once. The active worker is excluded from the last count. |
+| `moved`, `failed` | Successful platform results and explicit errors. Success does not guarantee an in-app Undo receipt. |
+| `spawn_failed`, `unknown`, `abandoned` | Worker could not start, result missing or mismatched, and waiting requests withdrawn without a worker. An unknown move needs manual inspection. |
+| `max_wait_ms`, `total_ms` | Longest wait until dequeue or withdrawal, and elapsed time from first admission through drain, including user pauses. |
+
+The five outcome counts sum to `accepted`. Refusals during loading or at the
+queue limit stay outside these counts. A missing terminal line leaves the
+outcome unresolved. This measures when the application has reconciled the
+platform result. It cannot prove disk flush, frame presentation or Undo identity.
+
+### Whole-loop rehearsal
+
+For [#447](https://github.com/blisspixel/viewr/issues/447), keep the candidate
+fixture artifact unchanged. Generate a separate local corpus once from the
+candidate checkout. Use an existing parent directory with a new child name.
+
+```text
+cargo run --release --locked -p viewr --example gen_culling_fixtures -- <new-directory>
+```
+
+The folder has 24 distinct 3600 by 2400 images. Every fourth file is a
+synthetic RAF with a baseline JPEG preview and no sensor samples. Each image
+has a different upper-left marker. At full RGBA size the JPEGs exceed the
+32 MiB neighbor threshold. Record file hashes outside the folder and make
+two independent disposable copies. Do not use links or personal photos.
+
+1. Record OS, session, storage type, candidate commit and executable hashes.
+   Enable `VIEWR_LOG=info` for both runs. Start with Name order and All.
+   Turn on Advance after rating, rate photo 01 four stars and verify 02
+   appears. Switch to Unrated and compare 02 and 03. Exit Compare, return
+   to All and verify 04 shows the RAF preview label.
+2. Start on 04. In the first copy, wait for each move to settle before
+   pressing Delete again. In the second copy, press Delete on each fully
+   presented photo as soon as eligible. Stop after submitting photo 23
+   (20 moves, photos 04 through 23 inclusive) or at the first
+   failure. Never use permanent delete. Record observed refusals and verify
+   that pending work is distinct from a successful move.
+3. Wait for the queue to drain. Record every summary and the elapsed time
+   from first Delete to last drain across runs of the worker. Press U once
+   when available. Verify the restored filename and bytes against the
+   latest recoverable move. Reopen and check remaining membership, the
+   rating on 01 and the restored marker. Preserve missing receipts or
+   unavailable native Trash as outcomes. Restore prior preferences.
+4. On a real desktop record key-to-next-frame and full-resolution readiness
+   separately, plus peak decoded memory where measurable. Leave unobserved
+   fields open. Process RSS is not decoded memory. Do not infer a native
+   latency budget from this rehearsal or the virtual GUI gate.
+
 ## CI budgets
 
 The Ubuntu 26.04 GUI performance job builds the locked release workspace and runs

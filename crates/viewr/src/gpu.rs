@@ -331,6 +331,10 @@ impl Renderer {
         }
     }
 
+    pub(crate) fn display_output(&self) -> &DisplayOutputNormalizer {
+        &self.display_output
+    }
+
     /// Install the CPU display transform used at the next image or patch upload.
     pub(crate) fn set_display_output(&mut self, output: DisplayOutputNormalizer) {
         self.display_output = output;
@@ -553,6 +557,15 @@ impl Renderer {
             },
         );
         self.regenerate_mipmaps(&texture, mip_level_count);
+        log::debug!(
+            "display upload: source={:?}, working={:?}, texture={format:?}, premultiplied={}, display_icc={}, surface={:?}, full_resolution={}",
+            image.color_profile,
+            image.working_color,
+            prepared.premultiplied,
+            self.display_output.is_applied(),
+            self.config.format,
+            upload.full_resolution,
+        );
 
         let placement = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("viewr image placement uniform"),

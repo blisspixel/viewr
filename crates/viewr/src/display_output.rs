@@ -14,13 +14,19 @@ use crate::error::Error;
 #[derive(Clone)]
 pub(crate) struct DisplayOutputNormalizer {
     transform: Option<Arc<moxcms::Transform8BitExecutor>>,
+    // Only the active, admitted display profile. Exact comparison on focus
+    // avoids rebuilding a transform and all textures for an unchanged ICC.
+    profile: Option<Arc<[u8]>>,
 }
 
 impl DisplayOutputNormalizer {
     /// Leave working sRGB pixels unchanged.
     #[must_use]
     pub(crate) const fn identity() -> Self {
-        Self { transform: None }
+        Self {
+            transform: None,
+            profile: None,
+        }
     }
 
     /// Build a display transform from admitted RGB ICC bytes.
@@ -45,7 +51,49 @@ impl DisplayOutputNormalizer {
             .ok()?;
         Some(Self {
             transform: Some(transform),
+            profile: Some(Arc::from(bytes)),
         })
+    }
+
+    /// None means the existing textures are already in the requested encoding.
+    /// Rejected profiles must also drop a previously active conversion.
+    pub(crate) fn replacement(&self, bytes: Option<&[u8]>) -> Option<Self> {
+        if self.profile.as_deref() == bytes {
+            return None;
+        }
+        bytes
+            .and_then(Self::from_profile_bytes)
+            .or_else(|| self.is_applied().then(Self::identity))
+    }
+
+    /// Proof the working copy first. The display ICC must never affect
+    /// the gamut measurement, exported image or the next preview rebuild.
+    pub(crate) fn print_preview<'a>(
+        &self,
+        rgba: &'a [u8],
+        proof: Option<(
+            &crate::color::SoftProofProfile,
+            crate::color::SoftProofOptions,
+        )>,
+    ) -> Result<(Cow<'a, [u8]>, Option<f32>), &'static str> {
+        if let Some((profile, options)) = proof {
+            let proofed = crate::color::soft_proof_srgb_rgba8(rgba, profile, options)?;
+            let percent = proofed.out_of_gamut_percent();
+            let pixels = if self.is_applied() {
+                self.apply(&proofed.rgba)
+                    .map_err(|_| "display color conversion failed")?
+                    .into_owned()
+            } else {
+                proofed.rgba
+            };
+            Ok((Cow::Owned(pixels), Some(percent)))
+        } else {
+            Ok((
+                self.apply(rgba)
+                    .map_err(|_| "display color conversion failed")?,
+                None,
+            ))
+        }
     }
 
     /// Whether presented pixels are converted for a display ICC.
@@ -226,5 +274,57 @@ mod tests {
             error.to_string().contains("packed RGBA"),
             "unexpected error: {error}"
         );
+    }
+
+    #[test]
+    fn reprobe_reuses_only_identical_display_encodings() {
+        let id = DisplayOutputNormalizer::identity();
+        let p3 = encode(&moxcms::ColorProfile::new_display_p3());
+        let adobe = encode(&moxcms::ColorProfile::new_adobe_rgb());
+        assert!(id.replacement(None).is_none());
+        assert!(id.replacement(Some(b"invalid")).is_none());
+        let first = id.replacement(Some(&p3)).unwrap();
+        assert!(first.replacement(Some(&p3.clone())).is_none());
+        let next = first.replacement(Some(&adobe)).unwrap();
+        assert!(next.is_applied());
+        assert!(next.replacement(Some(&adobe)).is_none());
+        assert!(!next.replacement(None).unwrap().is_applied());
+        assert!(!next.replacement(Some(b"invalid")).unwrap().is_applied());
+        let returned = next.replacement(Some(&p3)).unwrap();
+        let input = [210, 120, 35, 255];
+        assert_eq!(
+            returned.apply(&input).unwrap(),
+            first.apply(&input).unwrap()
+        );
+        assert_ne!(returned.apply(&input).unwrap(), next.apply(&input).unwrap());
+    }
+
+    #[test]
+    fn print_converts_once_after_proof_and_keeps_source_and_gamut_measurement() {
+        let profile = crate::color::SoftProofProfile::grayscale_gamma_2_2();
+        let options = crate::color::SoftProofOptions {
+            intent: crate::color::SoftProofIntent::RelativeColorimetric,
+            gamut_warning: true,
+        };
+        let input = [210, 120, 35, 255, 128, 128, 128, 255];
+        let source = input;
+        let display = DisplayOutputNormalizer::from_profile_bytes(&encode(
+            &moxcms::ColorProfile::new_display_p3(),
+        ))
+        .unwrap();
+        let (plain, percent) = display.print_preview(&input, None).unwrap();
+        assert_eq!(percent, None);
+        assert_channels("unproofed preview", &plain[..4], [198, 124, 56, 255]);
+        let proof = Some((&profile, options));
+        let (working, expected_percent) = DisplayOutputNormalizer::identity()
+            .print_preview(&input, proof)
+            .unwrap();
+        let (shown, actual_percent) = display.print_preview(&input, proof).unwrap();
+        assert_eq!(actual_percent, expected_percent);
+        assert!(actual_percent.unwrap() > 0.0);
+        assert_eq!(shown, display.apply(&working).unwrap());
+        assert_ne!(shown, working);
+        assert_eq!(display.print_preview(&input, None).unwrap().0, plain);
+        assert_eq!(source, input);
     }
 }

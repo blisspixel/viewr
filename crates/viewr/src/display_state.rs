@@ -303,15 +303,20 @@ pub(crate) const fn should_refresh_profile(observation: DisplayObservation) -> b
 
 /// Describe the tagged-sRGB swapchain from monitor identity and host facts.
 ///
-/// Unknown ACM or session facts still fail toward compositor-managed sRGB so
-/// this path cannot apply a display ICC. A known unmanaged X11 session without
-/// an admitted profile reports the deterministic fallback instead.
+/// An unknown capability keeps the no-ICC policy, but cannot substantiate
+/// an operating-system management claim in Image Information.
 #[must_use]
 pub(crate) fn output_status(
     current: Option<&MonitorIdentity>,
     hints: DisplayHints,
     profile_usable: bool,
 ) -> DisplayOutputStatus {
+    if matches!(hints.os, DisplayOs::Windows) && hints.advanced_color.is_none()
+        || matches!(hints.os, DisplayOs::Linux) && matches!(hints.session, DisplaySession::Unknown)
+        || matches!(hints.os, DisplayOs::Other)
+    {
+        return DisplayOutputStatus::SrgbFallback;
+    }
     status_for_policy(display_color_policy(hints, current, profile_usable))
 }
 
@@ -429,7 +434,20 @@ mod tests {
     #[test]
     fn output_status_follows_whether_a_monitor_is_identified() {
         let current = identity(Some("Desk"), (0, 0), (1920, 1080), 1.0);
-        let managed = hints(DisplayOs::Windows, None, DisplaySession::Native);
+        let managed = hints(DisplayOs::Windows, Some(true), DisplaySession::Native);
+        for unknown in [
+            hints(DisplayOs::Windows, None, DisplaySession::Native),
+            hints(DisplayOs::Linux, None, DisplaySession::Unknown),
+            hints(DisplayOs::Other, None, DisplaySession::Native),
+        ] {
+            assert!(!should_fetch_profile(unknown, Some(&current)));
+            for usable in [true, false] {
+                assert_eq!(
+                    output_status(Some(&current), unknown, usable),
+                    DisplayOutputStatus::SrgbFallback
+                );
+            }
+        }
         assert_eq!(
             output_status(Some(&current), managed, false),
             DisplayOutputStatus::SrgbOperatingSystem

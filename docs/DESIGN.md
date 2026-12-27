@@ -310,7 +310,8 @@ disappears. This spec is the converged result of two rounds of design critique
 - Opaque images use an sRGB GPU texture, replace blending, and the existing
   mip chain, so a fully opaque JPEG keeps today's display bytes. When any
   source alpha byte is below 255, a display-only buffer is premultiplied in
-  linear light, uploaded to a linear RGBA8 texture, and drawn with
+  linear light, uploaded to a linear RGBA16F texture where supported and
+  within budget (otherwise linear RGBA8), and drawn with
   premultiplied blending over that background. Stored pixels and Save As stay
   straight and unchanged. CPU tests prove the premultiply, a partial-edge
   linear reference, and that fully transparent RGB does not tint the preview
@@ -321,8 +322,10 @@ disappears. This spec is the converged result of two rounds of design critique
   conversion or fallback status. The window's display identity is tracked, and
   Image Information reports the sRGB swapchain as operating-system managed, as
   a display profile applied on an unmanaged path, or as a fallback. Unmanaged
-  X11 without an admitted profile uses the fallback rather than claiming
-  compositor management. A first-open decode failure uses the same sentence as
+  X11 without a unique screen assignment or admitted profile uses the
+  fallback. Unknown Windows Advanced Color state also reports fallback.
+  Returning focus checks for profile changes on the same display. Print
+  Preview applies the same display transform after any soft proof. A first-open decode failure uses the same sentence as
   the card. It names Retry only when a later try can succeed, and it does not
   claim a previous image remains visible when the canvas is empty.
   This is correct for the current SDR working path, not a claim of preserved

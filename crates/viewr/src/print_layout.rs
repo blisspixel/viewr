@@ -47,6 +47,10 @@ pub const MAX_PAPER_EDGE_PT: f64 = 14_400.0;
 /// stock dimensions, margins, or printable area.
 const GEOMETRY_TOLERANCE_PT: f64 = 0.5;
 
+/// Allow arithmetic roundoff only when fitting content. A half-point
+/// difference that looks like driver rounding can clip several device pixels.
+const LAYOUT_EPSILON_PT: f64 = 1e-6;
+
 /// User-facing unit for physical print dimensions.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MeasurementUnit {
@@ -336,6 +340,13 @@ impl PrintableRectPt {
         (page.height_pt - self.bottom_pt()).max(0.0)
     }
 
+    fn contains_point(self, x: f64, y: f64) -> bool {
+        x >= self.left_pt - LAYOUT_EPSILON_PT
+            && y >= self.top_pt - LAYOUT_EPSILON_PT
+            && x <= self.right_pt() + LAYOUT_EPSILON_PT
+            && y <= self.bottom_pt() + LAYOUT_EPSILON_PT
+    }
+
     /// Whether `self` matches `other` within printer tolerance.
     #[must_use]
     pub fn approx_eq(self, other: Self) -> bool {
@@ -561,8 +572,8 @@ fn validate_printable(
         || printable.top_pt < 0.0
         || printable.width_pt <= 0.0
         || printable.height_pt <= 0.0
-        || printable.right_pt() > page.width_pt + GEOMETRY_TOLERANCE_PT
-        || printable.bottom_pt() > page.height_pt + GEOMETRY_TOLERANCE_PT
+        || printable.right_pt() > page.width_pt + LAYOUT_EPSILON_PT
+        || printable.bottom_pt() > page.height_pt + LAYOUT_EPSILON_PT
     {
         return Err(PrintValidationError::InvalidPrintableArea);
     }
@@ -755,8 +766,8 @@ fn plan_exact_single_photo(
     if !effective_height_pt.is_finite() || effective_height_pt <= 0.0 {
         return Err(PrintValidationError::InvalidExactDimensions);
     }
-    if width_pt > printable_rect_pt.width_pt + GEOMETRY_TOLERANCE_PT
-        || effective_height_pt > printable_rect_pt.height_pt + GEOMETRY_TOLERANCE_PT
+    if width_pt > printable_rect_pt.width_pt + LAYOUT_EPSILON_PT
+        || effective_height_pt > printable_rect_pt.height_pt + LAYOUT_EPSILON_PT
     {
         return Err(PrintValidationError::ExceedsPrintableArea {
             needed_width_pt: width_pt,
@@ -807,8 +818,8 @@ fn select_multi_photo_grid(
         (w, h)
     };
     let fits_printable = |w: f64, h: f64| -> bool {
-        w <= config.printable_rect_pt.width_pt + GEOMETRY_TOLERANCE_PT
-            && h <= config.printable_rect_pt.height_pt + GEOMETRY_TOLERANCE_PT
+        w <= config.printable_rect_pt.width_pt + LAYOUT_EPSILON_PT
+            && h <= config.printable_rect_pt.height_pt + LAYOUT_EPSILON_PT
     };
 
     let (single_row_w, single_row_h) = grid_dims(count, 1);
@@ -856,7 +867,7 @@ fn resolve_trim_marks(
     let top_margin = origin_y - printable.top_pt;
     let right_margin = printable.right_pt() - (origin_x + group_w);
     let bottom_margin = printable.bottom_pt() - (origin_y + group_h);
-    let min_clearance = TRIM_MARK_CLEARANCE_PT - GEOMETRY_TOLERANCE_PT;
+    let min_clearance = TRIM_MARK_CLEARANCE_PT - LAYOUT_EPSILON_PT;
     if left_margin >= min_clearance
         && top_margin >= min_clearance
         && right_margin >= min_clearance
@@ -960,12 +971,10 @@ pub fn plan_multi_photo_sheet(
     })
 }
 
-const TRIM_EDGE_EPSILON_PT: f64 = 1e-6;
-
 fn push_unique_coord(coords: &mut Vec<f64>, value: f64) {
     if !coords
         .iter()
-        .any(|existing| (existing - value).abs() <= TRIM_EDGE_EPSILON_PT)
+        .any(|existing| (existing - value).abs() <= LAYOUT_EPSILON_PT)
     {
         coords.push(value);
     }
@@ -1072,15 +1081,26 @@ pub struct PrinterGeometrySnapshot {
 }
 
 impl PrinterGeometrySnapshot {
-    /// Whether physical paper, orientation, and printable area match `plan`.
+    /// Whether the printer still matches the preview and can print every edge.
     #[must_use]
     pub fn matches_plan(self, plan: &ResolvedPrintPlan) -> bool {
+        let area = self.printable_rect_pt;
         self.orientation == plan.orientation
             && (self.page_size_pt.width_pt - plan.page_size_pt.width_pt).abs()
                 <= GEOMETRY_TOLERANCE_PT
             && (self.page_size_pt.height_pt - plan.page_size_pt.height_pt).abs()
                 <= GEOMETRY_TOLERANCE_PT
-            && self.printable_rect_pt.approx_eq(plan.printable_rect_pt)
+            && area.approx_eq(plan.printable_rect_pt)
+            && validate_printable(self.page_size_pt, area).is_ok()
+            && plan.tiles.iter().all(|tile| {
+                let rect = tile.dest_pt;
+                area.contains_point(rect.x_pt, rect.y_pt)
+                    && area.contains_point(rect.x_pt + rect.width_pt, rect.y_pt + rect.height_pt)
+            })
+            && plan.trim_mark_lines.iter().all(|line| {
+                area.contains_point(line.x0_pt, line.y0_pt)
+                    && area.contains_point(line.x1_pt, line.y1_pt)
+            })
     }
 }
 
@@ -1501,6 +1521,119 @@ mod tests {
             err,
             PrintValidationError::ExceedsPrintableArea { .. }
         ));
+    }
+
+    #[test]
+    fn sub_point_driver_change_cannot_clip_a_previewed_exact_edge() {
+        let orientation = PageOrientation::Landscape;
+        let page = PaperStock::Photo4x6In.page_size(orientation);
+        let printable = PaperStock::Photo4x6In.default_printable_rect(orientation);
+        let plan = |area| {
+            plan_single_photo(
+                (3000, 2000),
+                page,
+                area,
+                orientation,
+                PrintSizingMode::ExactSize {
+                    width_pt: printable.width_pt,
+                    height_pt: 144.0,
+                    lock_aspect: false,
+                    offset_x: 0.0,
+                    offset_y: 0.0,
+                },
+            )
+        };
+        let preview = plan(printable).expect("exact fit");
+        // A two-pixel change at 600 dpi is below the driver tolerance.
+        let mut snapshot = PrinterGeometrySnapshot {
+            page_size_pt: page,
+            orientation,
+            printable_rect_pt: PrintableRectPt {
+                width_pt: printable.width_pt - 0.24,
+                ..printable
+            },
+            dpi_x: 600,
+            dpi_y: 600,
+            scaling: DriverScalingStatus::Exact100Percent,
+        };
+        assert!(matches!(
+            recheck_printer_settings(&preview, PrintDialogAction::Print, snapshot, |snap| {
+                plan(snap.printable_rect_pt)
+            }),
+            RecheckOutcome::BlockedMarginsClip {
+                error: PrintValidationError::ExceedsPrintableArea { .. },
+                ..
+            }
+        ));
+
+        // The same width with an inward left offset fits only after recentering.
+        snapshot.printable_rect_pt = PrintableRectPt {
+            left_pt: printable.left_pt + 0.24,
+            ..printable
+        };
+        assert_eq!(
+            recheck_printer_settings(&preview, PrintDialogAction::Print, snapshot, |snap| {
+                plan(snap.printable_rect_pt)
+            }),
+            RecheckOutcome::NeedsReconfirmation(snapshot)
+        );
+        snapshot.printable_rect_pt = PrintableRectPt {
+            top_pt: printable.top_pt + 0.24,
+            ..printable
+        };
+        assert!(snapshot.matches_plan(&preview), "ample vertical clearance");
+    }
+
+    #[test]
+    fn multi_photo_checks_actual_grid_and_trim_clearance_below_one_point() {
+        let orientation = PageOrientation::Landscape;
+        let stock = PaperStock::Photo4x6In;
+        let mut config = MultiPhotoSheetConfig {
+            page_size_pt: stock.page_size(orientation),
+            printable_rect_pt: stock.default_printable_rect(orientation),
+            orientation,
+            tile_width_pt: 207.12,
+            tile_height_pt: 100.0,
+            gap_pt: 0.0,
+            trim_marks: true,
+            slots: vec![
+                MultiPhotoSlotSpec {
+                    source_size: (1200, 800),
+                    offset_x: 0.0,
+                    offset_y: 0.0,
+                };
+                2
+            ],
+        };
+        // The 414.24 pt row would clip on the 414 pt printable area.
+        let stacked = plan_multi_photo_sheet(&config).unwrap();
+        assert_eq!(
+            stacked.no_shrink_alternative,
+            Some(NoShrinkAlternative::SingleColumn)
+        );
+
+        // The tiles fit on one row but the marks extend 0.12 pt on each side.
+        config.tile_width_pt = 198.12;
+        let tight = plan_multi_photo_sheet(&config).unwrap();
+        assert_eq!(
+            tight.trim_marks_outcome,
+            TrimMarksOutcome::CannotFitOfferOmit
+        );
+        config.tile_width_pt = 198.0;
+        let flush = plan_multi_photo_sheet(&config).unwrap();
+        assert_eq!(flush.trim_marks_outcome, TrimMarksOutcome::Fit);
+        let snapshot = PrinterGeometrySnapshot {
+            page_size_pt: config.page_size_pt,
+            orientation,
+            printable_rect_pt: PrintableRectPt {
+                width_pt: config.printable_rect_pt.width_pt - 0.24,
+                ..config.printable_rect_pt
+            },
+            dpi_x: 600,
+            dpi_y: 600,
+            scaling: DriverScalingStatus::Exact100Percent,
+        };
+        assert!(!snapshot.matches_plan(&flush));
     }
 
     #[test]

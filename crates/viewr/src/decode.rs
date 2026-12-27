@@ -1493,10 +1493,6 @@ impl DecodedImage {
             BufReader::with_capacity(DECODE_READ_BUFFER_BYTES, file),
             generation,
         );
-        enforce_embedded_metadata_limits(&mut reader)?;
-        reader
-            .rewind()
-            .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
         let mut magic = [0_u8; 2];
         let magic_len = reader
             .read(&mut magic)
@@ -1513,6 +1509,7 @@ impl DecodedImage {
                 has_transparency,
             });
         }
+        let candidate = enforce_jpeg_metadata_limit(&mut reader)?;
         if !jpeg_stream_has_eoi(&mut reader)? {
             return Err(Error::Decode("the file is damaged or incomplete".into()));
         }
@@ -1523,45 +1520,50 @@ impl DecodedImage {
         if stream_len > limit {
             return Err(Error::Decode("JPEG input exceeds safety limit".into()));
         }
+        // A full decode buffers the JPEG itself. Avoid an extra payload read
+        // and allocation when the preflight already rules out scaling.
+        if candidate.is_some_and(|(w, h)| choose_jpeg_dct_scale(w, h, hint).is_some()) {
+            reader
+                .rewind()
+                .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
+            let mut encoded = Vec::new();
+            let expected_len = usize::try_from(stream_len)
+                .map_err(|_| Error::Decode("JPEG input exceeds safety limit".into()))?;
+            encoded
+                .try_reserve_exact(expected_len)
+                .map_err(|_| Error::Decode("JPEG input exceeds available memory".into()))?;
+            reader
+                .by_ref()
+                .take(limit.saturating_add(1))
+                .read_to_end(&mut encoded)
+                .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
+            if encoded.len() as u64 > limit {
+                return Err(Error::Decode("JPEG input exceeds safety limit".into()));
+            }
+            generation
+                .ensure_current()
+                .map_err(|error| Error::Decode(error.to_string()))?;
+            if let Some(raw) = Self::try_decode_jpeg_scaled_raw(&encoded, hint, generation)? {
+                // Release both the encoded JPEG payload and zune-jpeg's internal
+                // scratch buffer before orienting and converting to RGBA8.
+                drop(encoded);
+                let full_dims = raw.full_dims;
+                let image = Self::finish_scaled_jpeg(raw, generation)?;
+                return Ok(DecodedWithMeta {
+                    image,
+                    reduced_from: Some(full_dims),
+                    has_transparency: false,
+                });
+            }
+            // Release the speculative buffer before the fallback decoder runs.
+        }
         reader
             .rewind()
             .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
-        let mut encoded = Vec::new();
-        let expected_len = usize::try_from(stream_len)
-            .map_err(|_| Error::Decode("JPEG input exceeds safety limit".into()))?;
-        encoded
-            .try_reserve_exact(expected_len)
-            .map_err(|_| Error::Decode("JPEG input exceeds available memory".into()))?;
-        reader
-            .by_ref()
-            .take(limit.saturating_add(1))
-            .read_to_end(&mut encoded)
-            .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
-        if encoded.len() as u64 > limit {
-            return Err(Error::Decode("JPEG input exceeds safety limit".into()));
-        }
-        generation
-            .ensure_current()
-            .map_err(|error| Error::Decode(error.to_string()))?;
-        if let Some(raw) = Self::try_decode_jpeg_scaled_raw(&encoded, hint, generation)? {
-            // Release both the encoded JPEG payload and zune-jpeg's internal
-            // scratch buffer before orienting and converting to RGBA8.
-            drop(encoded);
-            let full_dims = raw.full_dims;
-            let image = Self::finish_scaled_jpeg(raw, generation)?;
-            return Ok(DecodedWithMeta {
-                image,
-                reduced_from: Some(full_dims),
-                has_transparency: false,
-            });
-        }
-        // Drop the buffered copy before image-rs buffers its own copy so we
-        // never retain two full JPEG payloads simultaneously on fallback.
-        drop(encoded);
-        reader
-            .rewind()
-            .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
-        let reader = image::ImageReader::with_format(reader, image::ImageFormat::Jpeg);
+        // Bound image-rs's read_to_end even if another process appends bytes.
+        // The source witness still rejects changed files before publication.
+        let reader =
+            image::ImageReader::with_format(reader.take(stream_len), image::ImageFormat::Jpeg);
         let (image, has_transparency) =
             Self::decode_image_reader_with_eoi_checked(reader, generation, true)?;
         Ok(DecodedWithMeta {
@@ -2469,7 +2471,7 @@ pub(crate) fn enforce_embedded_metadata_limits(mut reader: impl Read + Seek) -> 
         return enforce_webp_icc_limit(&mut reader);
     }
     if signature_len >= 2 && signature[..2] == [0xff, 0xd8] {
-        return enforce_jpeg_metadata_limit(&mut reader);
+        return enforce_jpeg_metadata_limit(&mut reader).map(|_| ());
     }
     if signature_len >= 4
         && matches!(
@@ -3020,14 +3022,19 @@ fn account_jpeg_metadata_segment(
     Ok(Some(0))
 }
 
-fn enforce_jpeg_metadata_limit(reader: &mut (impl Read + Seek)) -> Result<(), Error> {
+/// Return candidate single-scan dimensions for an early scaling decision.
+/// The decoder still checks the encoded frame and all limits independently.
+fn enforce_jpeg_metadata_limit(
+    reader: &mut (impl Read + Seek),
+) -> Result<Option<(u32, u32)>, Error> {
     let mut soi = [0_u8; 2];
     if reader.read_exact(&mut soi).is_err() || soi != [0xff, 0xd8] {
-        return Ok(());
+        return Ok(None);
     }
 
     let mut totals = JpegMetadataTotals::default();
     let mut is_progressive = false;
+    let mut candidate = None;
     let mut frame_components: Option<u8> = None;
     let mut pending_marker: Option<u8> = None;
     let mut entropy_scanned_bytes = 2_u64;
@@ -3037,24 +3044,25 @@ fn enforce_jpeg_metadata_limit(reader: &mut (impl Read + Seek)) -> Result<(), Er
         let Some(marker) =
             read_next_jpeg_marker(reader, &mut pending_marker, &mut entropy_scanned_bytes)?
         else {
-            return Ok(());
+            return Ok(None);
         };
         if marker == 0xd9 {
-            return Ok(());
+            return Ok(None);
         }
         is_progressive |= matches!(marker, 0xc2 | 0xc6 | 0xca | 0xce);
         if marker == 0xda {
             let Some(scan_components) = read_sos_components_and_skip_header(reader) else {
-                return Ok(());
+                return Ok(None);
             };
             let multi_scan =
                 is_progressive || frame_components.is_some_and(|total| scan_components < total);
             if !multi_scan {
-                return Ok(());
+                return Ok(candidate.filter(|_| frame_components == Some(scan_components)));
             }
+            candidate = None;
             let Some(next) = scan_jpeg_entropy_to_next_marker(reader, &mut entropy_scanned_bytes)?
             else {
-                return Ok(());
+                return Ok(None);
             };
             pending_marker = Some(next);
             continue;
@@ -3064,11 +3072,11 @@ fn enforce_jpeg_metadata_limit(reader: &mut (impl Read + Seek)) -> Result<(), Er
         }
         let mut len_buf = [0_u8; 2];
         if reader.read_exact(&mut len_buf).is_err() {
-            return Ok(());
+            return Ok(None);
         }
         let length = u16::from_be_bytes(len_buf);
         if length < 2 {
-            return Ok(());
+            return Ok(None);
         }
         let payload_len = u64::from(length - 2);
         let consumed = if matches!(marker, 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf)
@@ -3076,25 +3084,32 @@ fn enforce_jpeg_metadata_limit(reader: &mut (impl Read + Seek)) -> Result<(), Er
         {
             let mut sof = [0_u8; 6];
             if reader.read_exact(&mut sof).is_err() {
-                return Ok(());
+                return Ok(None);
             }
+            candidate = if frame_components.is_none() && matches!(marker, 0xc0 | 0xc1) {
+                let height = u16::from_be_bytes([sof[1], sof[2]]);
+                let width = u16::from_be_bytes([sof[3], sof[4]]);
+                Some((u32::from(width), u32::from(height)))
+            } else {
+                None
+            };
             frame_components = Some(sof[5]);
             6
         } else if matches!(marker, 0xe0..=0xef | 0xfe) {
             let Some(consumed) =
                 account_jpeg_metadata_segment(reader, marker, payload_len, max_icc, &mut totals)?
             else {
-                return Ok(());
+                return Ok(None);
             };
             consumed
         } else {
             0
         };
         let Ok(offset) = i64::try_from(payload_len.saturating_sub(consumed)) else {
-            return Ok(());
+            return Ok(None);
         };
         if reader.seek(SeekFrom::Current(offset)).is_err() {
-            return Ok(());
+            return Ok(None);
         }
     }
     Err(Error::Decode(
@@ -7770,6 +7785,67 @@ mod tests {
         img.write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Jpeg)
             .unwrap();
         bytes
+    }
+
+    #[test]
+    fn speculative_jpeg_reads_the_entropy_body_once_for_both_decode_paths() {
+        use std::io::{Seek, SeekFrom};
+
+        struct CountBodyReads<'a> {
+            bytes: Cursor<&'a [u8]>,
+            midpoint: u64,
+            passes: usize,
+        }
+
+        impl Read for CountBodyReads<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let start = self.bytes.position();
+                let len = self.bytes.read(buf)?;
+                if (start..self.bytes.position()).contains(&self.midpoint) {
+                    self.passes += 1;
+                }
+                Ok(len)
+            }
+        }
+
+        impl Seek for CountBodyReads<'_> {
+            fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+                self.bytes.seek(pos)
+            }
+        }
+
+        let jpeg = crate::busy_latency::encode_marked_jpeg(640, 480, 3).unwrap();
+        // Keep the midpoint outside both buffered header reads and the EOI probe.
+        let midpoint = jpeg.len() as u64 / 2;
+        assert!(midpoint > 2 * super::JPEG_EOI_SCAN_WINDOW);
+        for (hint, reduced_from) in [
+            (super::JpegScaleHint::for_neighbor_viewport(144), None),
+            (
+                super::JpegScaleHint::for_min_long_edge(144),
+                Some((640, 480)),
+            ),
+        ] {
+            let mut source = CountBodyReads {
+                bytes: Cursor::new(&jpeg),
+                midpoint,
+                passes: 0,
+            };
+            let decoded = DecodedImage::load_scaled_jpeg_or_full(
+                std::path::Path::new("marked.jpg"),
+                &mut source,
+                hint,
+                DecodeGeneration::unconditional(),
+            )
+            .unwrap();
+            assert_eq!(source.passes, 1);
+            assert_eq!(decoded.reduced_from, reduced_from);
+            if reduced_from.is_none() {
+                let full = DecodedImage::load_from_memory(&jpeg).unwrap();
+                assert_eq!(decoded.image.rgba, full.rgba);
+            } else {
+                assert_eq!((decoded.image.width, decoded.image.height), (160, 120));
+            }
+        }
     }
 
     #[test]

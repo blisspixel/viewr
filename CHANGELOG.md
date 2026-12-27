@@ -5,6 +5,20 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+- Keep Two-Up Compare responsive in large folders by borrowing the filtered
+  list and reading ratings by pane index. Long filenames move below the rating
+  when space is tight. JPEG panes report loading and rating errors in the
+  selected language, including through AccessKit.
+- Skip a redundant read and allocation when JPEG prefetch can tell from the
+  header that it needs a full decode.
+- Fix misleading highlight and shadow percentages on repeating patterns.
+  Limit histogram sampling to 262,144 pixels and reuse the empty result for
+  fully transparent images.
+- Reject exact-size photos and trim marks that would exceed the printable
+  area, including after small changes in printer margins.
+- Add opt-in local Trash queue timings and synthetic culling and rating checks
+  for release testing (#461, #462).
+
 ## 0.8.11 - 2026-12-26
 
 - Harden XMP rating parsing, installers, updater checks, and canonical ZIP verification (#455): handle XML `GeneralRef` entities explicitly in `ratings.rs` with XML 1.0 legal-character validation, merged outside-description handling, and `MAX_HEADER_SEGMENTS` enforcement in `rewrite_header`; switch `install.ps1` updates to per-file moves into a sibling backup directory with clean empty-backup removal on rollback and per-file rollback error warnings; wrap `install.sh` in `main() { ... }` with newline checks before regex validation; update `scripts/install-windows-smoke.ps1` to exercise multi-file activation rollback; buffer `update_offer.rs` Unix downloads with size and trap checks before running `sh`; fail closed on missing or mismatched `default_root` for marker-bearing installs in `cli.rs`; and enforce canonical local headers, flags, ZIP64 extra records, and data descriptors in `scripts/release_artifact.py`.

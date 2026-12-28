@@ -15329,17 +15329,20 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some(repaint_after) = frame_output.repaint_after {
                     self.egui_repaint_at = repaint_deadline(Instant::now(), repaint_after);
                 }
-                if frame_output.result == FrameResult::Presented && placement.is_some() {
+                if frame_output.presented_single_image {
                     self.session.single_frame_presented = true;
                 }
-                if self.trash_frame.is_some() && frame_output.result == FrameResult::Presented {
+                if self.trash_frame.is_some()
+                    && (frame_output.presented_single_image
+                        || frame_output.result == FrameResult::Presented)
+                {
                     if self.compare.is_active()
                         || self.mosaic.is_active()
                         || self.session.load_error.is_some()
                     {
                         self.trash_frame = None;
                     } else {
-                        let ready = placement.is_some()
+                        let ready = frame_output.presented_single_image
                             && self.current_image.is_some()
                             && self.session.selected_path.is_some()
                             && self.session.selected_path == performance_image_path;

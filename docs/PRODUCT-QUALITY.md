@@ -539,8 +539,8 @@ unavailable environment open. Never use personal drives.
 
 ### Repeat the Linux redirect test
 
-Run `cargo test --locked -p viewr --test trash_volume -- --nocapture`.
-The child process gets a private home and Trash. Hosted Linux must also
+Run `cargo test --locked -p viewr --lib redirected_trash -- --nocapture`.
+The test passes a temporary Trash location directly. Hosted Linux must also
 have a separate writable filesystem at `/dev/shm`. On a local host without
 one, the test reports the missing cross-device case and still checks a
 same-mount symlink, a name collision and the earlier Undo.

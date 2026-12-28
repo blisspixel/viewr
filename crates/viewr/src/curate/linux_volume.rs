@@ -263,15 +263,10 @@ pub(super) fn restore(
         return Err(invalid);
     }
     if let Err(error) = files.rename_noreplace_to(name, &parent, original) {
-        // A provider can lose acknowledgement after committing a rename.
-        // Only retain a retry while the very same item is still in Trash.
-        if files
+        let still_in_trash = files
             .open_image_identity(name)
-            .is_ok_and(|entry| entry.same_object(source))
-        {
-            return Err(map(error));
-        }
-        return Err(invalid);
+            .is_ok_and(|entry| entry.same_object(source));
+        return Err(map(error).after_move_error(still_in_trash));
     }
     if !source.same_object_at_path(path) {
         return Err(invalid);

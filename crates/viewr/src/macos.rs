@@ -312,12 +312,13 @@ pub(crate) fn restore_from_trash(
     // directory itself, which would require wider access than this receipt.
     if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) } != 0 {
         let error = std::io::Error::last_os_error();
-        return Err(match error.raw_os_error() {
+        let failure = match error.raw_os_error() {
             Some(libc::EEXIST) => TrashRestoreError::DestinationOccupied,
             Some(libc::EACCES | libc::EPERM | libc::EROFS) => TrashRestoreError::AccessDenied,
             Some(libc::EXDEV | libc::ENOTSUP | libc::EOPNOTSUPP) => TrashRestoreError::Unsupported,
             _ => TrashRestoreError::OperationFailed,
-        });
+        };
+        return Err(failure.after_move_error(source.same_object_at_path(trashed_path)));
     }
     if source.same_object_at_path(original_path) {
         Ok(())

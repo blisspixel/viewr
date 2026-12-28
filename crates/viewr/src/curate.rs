@@ -261,6 +261,16 @@ pub(crate) enum TrashRestoreDisposition {
 }
 
 impl TrashRestoreError {
+    /// A provider can report an error after it has committed a restore.
+    /// Never offer a retry against an item that cannot be verified in Trash.
+    pub(crate) const fn after_move_error(self, still_in_trash: bool) -> Self {
+        if still_in_trash {
+            self
+        } else {
+            Self::InvalidReceipt
+        }
+    }
+
     #[must_use]
     pub(crate) const fn disposition(self) -> TrashRestoreDisposition {
         match self {
@@ -316,6 +326,20 @@ pub(crate) struct TrashRestoreOutcome {
 }
 
 impl TrashRestoreOutcome {
+    /// A consumed receipt can leave an empty playlist without an anchor.
+    /// Use the original location only for a rescan in the same folder scope.
+    pub(crate) fn reconciliation_path(&self) -> Option<&Path> {
+        self.failures
+            .iter()
+            .find(|failure| {
+                matches!(
+                    failure.error.disposition(),
+                    TrashRestoreDisposition::ManualReview | TrashRestoreDisposition::Terminal
+                )
+            })
+            .map(|failure| failure.record.receipt.original_path())
+    }
+
     #[must_use]
     pub(crate) fn failure_count(&self, disposition: TrashRestoreDisposition) -> usize {
         self.failures
@@ -1351,8 +1375,12 @@ fn restore_from_trash_snapshot(
     }
     #[cfg(target_os = "windows")]
     windows_volume::check_restore(&receipt.original_path, restore_source)?;
+    let trash_path = trash_item_data_path(&item);
     let item = restore_item_at_receipt(item, receipt);
-    trash::os_limited::restore_all([item]).map_err(|error| trash_restore_error(&error))?;
+    trash::os_limited::restore_all([item]).map_err(|error| {
+        trash_restore_error(&error)
+            .after_move_error(restore_source.same_object_at_path(&trash_path))
+    })?;
     if !restore_source.same_object_at_path(&receipt.original_path) {
         return Err(TrashRestoreError::InvalidReceipt);
     }
@@ -1958,7 +1986,7 @@ mod tests {
             })
             .collect();
 
-        let outcome = restore_trash_batch_with(records, |receipt| {
+        let mut outcome = restore_trash_batch_with(records, |receipt| {
             if receipt.original_path() == Path::new("blocked.jpg") {
                 Err(super::TrashRestoreError::DestinationOccupied)
             } else {
@@ -1983,6 +2011,12 @@ mod tests {
         assert_eq!(
             outcome.first_failure(),
             Some(super::TrashRestoreError::DestinationOccupied)
+        );
+        assert_eq!(outcome.reconciliation_path(), None);
+        outcome.failures[0].error = super::TrashRestoreError::InvalidReceipt;
+        assert_eq!(
+            outcome.reconciliation_path(),
+            Some(Path::new("blocked.jpg"))
         );
     }
 
@@ -2192,6 +2226,22 @@ mod tests {
         assert!(debug.contains("has_restore_source: false"));
         assert!(!debug.contains("private"));
         assert!(!debug.contains("secret.png"));
+    }
+
+    #[test]
+    fn native_restore_errors_require_the_retained_item_before_retry() {
+        use super::{TrashRestoreDisposition as Disposition, TrashRestoreError as Error};
+        for error in [
+            Error::DestinationOccupied,
+            Error::AccessDenied,
+            Error::OperationFailed,
+        ] {
+            assert_eq!(error.after_move_error(true), error);
+            assert_eq!(
+                error.after_move_error(false).disposition(),
+                Disposition::ManualReview
+            );
+        }
     }
 
     #[test]

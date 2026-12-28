@@ -8545,15 +8545,31 @@ impl App {
         progress.terminal_after(terminal)
     }
 
+    fn reconcile_uncertain_entry(&mut self, path: &Path) {
+        if self.session.selected_path.is_some() {
+            self.refresh_folder_membership();
+        } else if !self.exclusive_folder_scan()
+            && let Some(parent) = path.parent()
+        {
+            // A one-file catalog can have no selection after Trash. Replace
+            // any older sibling scan so it cannot omit a late restore.
+            self.start_folder_scan(
+                parent.to_owned(),
+                ScanPurpose::SelectedFile {
+                    path: path.to_owned(),
+                    missing_recovery: false,
+                },
+            );
+        }
+    }
+
     fn refresh_after_uncertain_removal(&mut self, context: &RemovalContext) {
-        // Rolling back the optimistic removal restores a scan anchor even
-        // when the last image disappeared. Never rescan a different folder.
         if restore_targets_active_playlist(
             self.playlist.as_ref(),
             self.playlist_scope.as_ref(),
             context.scope.as_ref(),
         ) {
-            self.refresh_folder_membership();
+            self.reconcile_uncertain_entry(&context.path);
         }
     }
 
@@ -10592,6 +10608,9 @@ impl App {
                 "trash restore guarded result: restored={restored_count}, retry_now={retry_now}, resolve_then_retry={resolve_then_retry}, manual_review={manual_review}, terminal={terminal}, first_failure_category={first_failure_category}"
             );
         }
+        if restores_active_playlist && let Some(path) = outcome.reconciliation_path() {
+            self.reconcile_uncertain_entry(path);
+        }
         self.last_trashed = outcome.take_retryable_records();
         if self.last_trashed.is_empty() {
             self.last_trashed_scope = None;
@@ -10603,9 +10622,6 @@ impl App {
             self.apply_restored_selection(selection);
         }
 
-        if restores_active_playlist && manual_review > 0 {
-            self.refresh_folder_membership();
-        }
         self.show_status_toast(Localized::from_translated_seam(restore_result_message(
             self.language,
             RestoreOutcomeCounts {

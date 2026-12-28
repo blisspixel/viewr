@@ -117,6 +117,18 @@ pub(crate) fn preview_spec(
     })
 }
 
+/// Only a validated source that fits the print texture budget can be used
+/// directly. A failed reduction must never send full-size pixels to proofing.
+pub(crate) fn prepare_print_preview(image: &DecodedImage) -> Result<Option<DecodedImage>, Error> {
+    let Some(spec) = preview_spec((image.width, image.height), 1024, 1024 * 1024) else {
+        select_image_upload(image, None, None, OutputColorTransform::SRGB_TO_SRGB)?;
+        return Ok(None);
+    };
+    let preview = prepare_image_preview(image, spec, || false)?
+        .ok_or_else(|| Error::Gpu("print preview preparation was canceled".into()))?;
+    Ok(Some(preview.into_decoded_image(image.color_profile)))
+}
+
 /// Build a linear-light, alpha-correct area preview with bounded allocation.
 ///
 /// The returned bytes stay straight sRGB RGBA. Fully transparent RGB does not
@@ -503,8 +515,8 @@ fn nonnegative_floor_to_u32(value: f64) -> u32 {
 mod tests {
     use super::{
         ImagePreview, MAX_GPU_BASE_PIXELS, PatchUploadBytes, PreviewSpec, encode_patch_for_texture,
-        mip_level_count, premultiply_linear_rgba8, prepare_image_preview, prepare_texture_upload,
-        preview_spec, select_image_upload, texture_dimensions,
+        mip_level_count, premultiply_linear_rgba8, prepare_image_preview, prepare_print_preview,
+        prepare_texture_upload, preview_spec, select_image_upload, texture_dimensions,
     };
     use crate::color::{OutputColorTransform, WorkingColorEncoding};
     use crate::decode::{ColorProfileStatus, DecodedImage};
@@ -662,6 +674,26 @@ mod tests {
             select_image_upload(&malformed, None, None, OutputColorTransform::SRGB_TO_SRGB)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn print_preview_only_uses_valid_in_budget_sources_directly() {
+        let mut image = decoded_image(
+            vec![255; 1024 * 4],
+            1024,
+            1,
+            WorkingColorEncoding::SRGB_RGBA8,
+        );
+        assert!(prepare_print_preview(&image).unwrap().is_none());
+        image.width = 1025;
+        // An incomplete oversized source used to fall back to the original.
+        assert!(prepare_print_preview(&image).is_err());
+        image.rgba.extend_from_slice(&[255; 4]);
+        let preview = prepare_print_preview(&image).unwrap().unwrap();
+        assert_eq!((preview.width, preview.height), (1024, 1));
+        assert_eq!(preview.rgba.len(), 1024 * 4);
+        image.width = 1024;
+        assert!(prepare_print_preview(&image).is_err());
     }
 
     #[test]

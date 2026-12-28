@@ -41,12 +41,13 @@ use crate::crop_state::{
 use crate::curate::{GuardedActionError, TrashRestoreDisposition, TrashedFile};
 use crate::curation_state::{
     CurationCloseDisposition, CurationKind, CurationRecovery, CurationTerminalState,
-    GuardedSourceAction, RestoreOutcomeCounts, TrashAdmission, TrashDrain, TrashQueueProgress,
-    TrashTiming, curation_close_disposition, curation_recovery_message, curation_status,
-    guarded_source_action_failure_message, permanent_delete_action, permanent_delete_confirmed,
-    permanent_delete_description, permanent_delete_success_message, queued_trash_abandoned_message,
-    queued_trash_spawn_failure, removal_unready_message, restore_result_message,
-    rollback_trash_queue, single_trash_result_message, submit_next_trash, trash_admission,
+    GuardedSourceAction, RestoreOutcomeCounts, TrashAdmission, TrashDrain, TrashFrameTiming,
+    TrashQueueProgress, TrashTiming, curation_close_disposition, curation_recovery_message,
+    curation_status, guarded_source_action_failure_message, permanent_delete_action,
+    permanent_delete_confirmed, permanent_delete_description, permanent_delete_success_message,
+    queued_trash_abandoned_message, queued_trash_spawn_failure, removal_unready_message,
+    restore_result_message, rollback_trash_queue, single_trash_result_message, submit_next_trash,
+    trash_admission,
 };
 use crate::current_work::{
     ActiveModeAllowance, BlockedAction, BrowseTarget, CurrentWork, blocked_action_message,
@@ -325,6 +326,7 @@ fn run_internal(
         curation_worker: None,
         pending_trash: VecDeque::new(),
         trash_timing: None,
+        trash_frame: None,
         close_after_curation: false,
         curation_recovery: CurationRecovery::default(),
         show_image_info: false,
@@ -1826,6 +1828,7 @@ struct App {
     /// Fully presented sources accepted behind the serialized Trash worker.
     pending_trash: VecDeque<PendingTrash>,
     trash_timing: Option<TrashTiming>,
+    trash_frame: Option<TrashFrameTiming>,
     /// A normal close request waiting for destructive work to reconcile.
     close_after_curation: bool,
     /// Durable, operation-bound guidance after indeterminate worker loss.
@@ -5831,19 +5834,12 @@ impl App {
             )
             .map(Arc::clone)?;
             Some((path, source))
-        } else if let Some(path) = self.current_loaded_path() {
+        } else {
+            let path = self.session.single_removal_path(
+                self.current_image.is_some() && self.presented_reduced_from.is_none(),
+            )?;
             let source = self.current_source.as_ref().map(Arc::clone)?;
             Some((path.to_owned(), source))
-        } else if let Some(path) = self
-            .session
-            .selected_path
-            .as_deref()
-            .filter(|_| self.session.load_error.is_none())
-        {
-            let source = self.prefetch_sources.get(path).map(Arc::clone);
-            source.map(|source| (path.to_owned(), source))
-        } else {
-            None
         }
     }
 
@@ -8260,6 +8256,11 @@ impl App {
                 Ok(Some(image)) => match destination {
                     PrefetchDestination::PresentSelected => {
                         if image.reduced_from.is_none() {
+                            if let Some(timing) = self.trash_frame.as_mut() {
+                                timing.selected_prefetch_won(
+                                    self.session.generation.load(Ordering::Acquire),
+                                );
+                            }
                             self.session.cancel_pending_load();
                             self.display_loaded_image(&path, image);
                             presented = true;
@@ -8330,6 +8331,16 @@ impl App {
     }
 
     fn trash_current(&mut self) {
+        let frame_start = (log::log_enabled!(log::Level::Info)
+            && !self.mosaic.is_active()
+            && !self.compare.is_active())
+        .then(|| {
+            (
+                Instant::now(),
+                self.prefetch
+                    .bytes_with_displayed(self.current_image.as_deref()),
+            )
+        });
         if self.is_clipboard_image {
             self.show_toast(
                 self.language
@@ -8383,9 +8394,11 @@ impl App {
             }
             TrashAdmission::Full => {
                 self.show_status_toast(self.language.localize(tr!("The Trash queue is full. Wait for the current moves to finish before continuing.")));
+                return;
             }
             TrashAdmission::Busy(kind) => {
                 self.refuse_blocked_action(BlockedAction::Trash, curation_work(kind));
+                return;
             }
             TrashAdmission::Start => {
                 self.trash_timing =
@@ -8400,9 +8413,19 @@ impl App {
                         self.language
                             .localize(tr!("Could not start the move to Trash. Nothing was moved.")),
                     );
+                    self.trash_frame = None;
+                    return;
                 }
             }
         }
+        self.trash_frame = frame_start.and_then(|(now, bytes)| {
+            self.session.selected_path.as_ref()?;
+            Some(TrashFrameTiming::start(
+                now,
+                self.session.generation.load(Ordering::Acquire),
+                bytes,
+            ))
+        });
     }
 
     fn finish_trash_timing(&mut self, end: TrashDrain) {
@@ -11295,9 +11318,14 @@ impl App {
                 }
             }
         };
-        let (texture, _) = self
-            .make_print_slot_texture(&oriented, "print_slot_0", None, None)
-            .unwrap_or((None, None));
+        let Ok((texture, _)) = self.make_print_slot_texture(&oriented, "print_slot_0", None, None)
+        else {
+            self.show_status_toast(
+                self.language
+                    .localize(tr!("Could not prepare the print preview. Try again.")),
+            );
+            return;
+        };
         self.show_about = false;
         self.show_keyboard_shortcuts = false;
         self.show_update = false;
@@ -11346,16 +11374,8 @@ impl App {
         let Some(renderer) = self.renderer.as_ref() else {
             return Ok((None, None));
         };
-        let preview_pixels = if let Some(spec) =
-            crate::gpu_image::preview_spec((image.width, image.height), 1024, 1024 * 1024)
-        {
-            match crate::gpu_image::prepare_image_preview(image, spec, || false) {
-                Ok(Some(preview)) => Some(preview.into_decoded_image(image.color_profile)),
-                _ => None,
-            }
-        } else {
-            None
-        };
+        let preview_pixels = crate::gpu_image::prepare_print_preview(image)
+            .map_err(|_| "could not prepare a bounded print preview")?;
         let src = preview_pixels.as_ref().unwrap_or(image);
         let (rgba_slice, out_of_gamut_percent) = renderer
             .display_output()
@@ -11487,6 +11507,12 @@ impl App {
                     dialog.selected_slot = dialog.slots.len().saturating_sub(1);
                     dialog.sync_soft_proof_out_of_gamut();
                 }
+            }
+            Err(_) if profile.is_none() => {
+                self.show_status_toast(
+                    self.language
+                        .localize(tr!("Could not prepare the print preview. Try again.")),
+                );
             }
             Err(reason) => {
                 let mut matched_dialog = false;
@@ -15302,6 +15328,32 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 if let Some(repaint_after) = frame_output.repaint_after {
                     self.egui_repaint_at = repaint_deadline(Instant::now(), repaint_after);
+                }
+                if frame_output.result == FrameResult::Presented && placement.is_some() {
+                    self.session.single_frame_presented = true;
+                }
+                if self.trash_frame.is_some() && frame_output.result == FrameResult::Presented {
+                    if self.compare.is_active()
+                        || self.mosaic.is_active()
+                        || self.session.load_error.is_some()
+                    {
+                        self.trash_frame = None;
+                    } else {
+                        let ready = placement.is_some()
+                            && self.current_image.is_some()
+                            && self.session.selected_path.is_some()
+                            && self.session.selected_path == performance_image_path;
+                        if let Some(report) = TrashFrameTiming::observe(
+                            &mut self.trash_frame,
+                            self.session.generation.load(Ordering::Acquire),
+                            ready.then_some(self.presented_reduced_from.is_none()),
+                            self.prefetch
+                                .bytes_with_displayed(self.current_image.as_deref()),
+                            Instant::now(),
+                        ) {
+                            log::info!("{report}");
+                        }
+                    }
                 }
                 if frame_output.result == FrameResult::Presented
                     && let Some(probe) = self.performance_probe.as_mut()

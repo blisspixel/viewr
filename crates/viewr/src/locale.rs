@@ -3572,6 +3572,12 @@ const MESSAGES: &[Message] = &[
         german: "Das Bild konnte nicht angezeigt werden: {error}",
     },
     Message {
+        english: "Could not prepare the print preview. Try again.",
+        spanish: "No se pudo preparar la vista previa de impresión. Vuelve a intentarlo.",
+        french: "Impossible de préparer l’aperçu avant impression. Réessayez.",
+        german: "Die Druckvorschau konnte nicht vorbereitet werden. Versuchen Sie es erneut.",
+    },
+    Message {
         english: "Could not prepare image preview: {error}",
         spanish: "No se pudo preparar la vista previa de la imagen: {error}",
         french: "Impossible de préparer l’aperçu de l’image : {error}",

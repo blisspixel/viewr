@@ -37,8 +37,8 @@ runs once on the decode worker thread and travels with the decoded frame into
 both texture upload selection and UI state, avoiding duplicate full-frame alpha
 scans on the UI thread.
 
-Single-image neighbor prefetch uses reduced-IDCT JPEG decoding (`1/2`, `1/4`, or
-`1/8`) when a neighboring JPEG's full RGBA buffer would exceed 32 MiB and a
+Single-image neighbor prefetch uses reduced-IDCT JPEG decoding (`1/2`, `3/8`, `1/4`, or
+`1/8`) when a neighboring JPEG's full RGBA buffer would occupy at least 32 MiB and a
 smaller IDCT scale still covers the current viewport long edge. Stepping onto a
 reduced-IDCT neighbor displays it immediately while the foreground full-resolution
 decode upgrades it transparently; pixel-exact actions (100% zoom, hold loupe,
@@ -150,6 +150,24 @@ queue limit stay outside these counts. A missing terminal line leaves the
 outcome unresolved. This measures when the application has reconciled the
 platform result. It cannot prove disk flush, frame presentation or Undo identity.
 
+For a single-image Delete, the same log setting also enables a separate
+`trash frame` line. The timer starts at entry to the Trash action, after
+input dispatch. It stops at renderer presentation of the selected successor
+with its full decoded buffer. The worker can finish before or after that frame.
+
+- `first_us` includes the first reduced preview if one appeared.
+  `full_us` counts from the same start through the first frame with the
+  full decode. They match when the successor goes directly to full detail.
+  A RAF uses its embedded preview as the full decode. Neither number measures
+  compositor scanout or guarantees that a GPU-limited texture is full size.
+- `peak_rgba_bytes` is the largest sampled sum of the current image and
+  neighbor cache at dispatch and presented frames through that full decode.
+  A shared current buffer counts once. This excludes worker allocations,
+  other caches, GPU textures and peaks between samples.
+- No line is emitted for an incomplete pair. Advancing again may supersede
+  a pending load. Treat a missing record as missing data, never zero latency.
+  The line contains no paths, identifiers or wall-clock timestamps.
+
 ### Whole-loop rehearsal
 
 For [#447](https://github.com/blisspixel/viewr/issues/447), keep the candidate
@@ -198,9 +216,17 @@ second check, supply the number of the latest move with a known receipt.
 Use 23 only if that was the expected restore.
 
 ```text
-python -B scripts/check_culling.py check <original> <baseline-sha256> <copy> <log>
-python -B scripts/check_culling.py check <original> <baseline-sha256> <copy> <log> --restored 23
+python -B scripts/check_culling.py check <original> <baseline-sha256> <copy> <log> --require-workers --require-frames
+python -B scripts/check_culling.py check <original> <baseline-sha256> <copy> <log> --require-workers --require-frames --restored 23
 ```
+
+Append `--serial` to both commands for the deliberate run. The strict
+options require complete worker lifecycles and 20 successor frame pairs.
+The checker reports missing receipt counts, the median of each frame time
+in whole microseconds, the highest sampled RGBA total, longest drain,
+sum of drain durations and restore time. The sum excludes gaps between drains.
+For older logs, omit the flags for unavailable evidence. Worker events are
+checked whenever present.
 
 The read-only checker requires 20 confirmed moves across one or more
 drains, then one successful restore for the second check. Expect zero
@@ -209,7 +235,7 @@ originals, allowing only the four-star XMP insertion on 01. Missing
 summaries, failed or unknown moves, extra directory entries and unexpected
 bytes stop verification. Preserve the observed results even if a check
 cannot finish. Timing logs omit identity, so the checks cannot establish
-which native receipt was used or whether a frame was presented.
+which native receipt was used or when a physical display showed a frame.
 
 ### Linux candidate rehearsal for v0.8.13
 
@@ -539,8 +565,16 @@ the current image.
 
 To compare [display-size JPEG decoding](https://github.com/blisspixel/viewr/issues/416)
 with full decoding, run this test in a POSIX shell. It creates temporary synthetic JPEGs
-with gradients and a repeating blue-channel pattern. Ordinary test runs
-exercise 320x208 and 321x208. The opt-in run adds the three larger files.
+with gradients, a repeating blue-channel pattern and a fine-detail chart.
+Ordinary test runs exercise 320x208 and 321x208. The opt-in run adds three
+larger gradients and a 6000x4000 chart. For each pair the test also reports
+the 95th and 99th percentiles and maximum absolute RGB channel error. These
+pool the three color channels and exclude alpha.
+
+To inspect the reference and reduced results at matching dimensions, add
+`VIEWR_TEST_JPEG_PAIRS=1` to the command. This retains lossless PNG pairs
+in a new temporary directory and prints its location. Delete the directory
+when finished. The viewer itself creates no comparison files.
 
 ```sh
 VIEWR_TEST_JPEG_BENCH=1 cargo test --release --locked -p viewr --lib jpeg_background_paths -- --nocapture

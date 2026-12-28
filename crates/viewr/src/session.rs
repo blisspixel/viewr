@@ -93,7 +93,9 @@ pub(crate) const fn foreground_retry_plan(selected_missing: bool) -> ForegroundR
 pub struct Session {
     /// Path most recently requested by the user.
     pub selected_path: Option<PathBuf>,
-    /// Path whose pixels are currently rendered on screen.
+    /// Set only after the single-image renderer presents the current upload.
+    pub(crate) single_frame_presented: bool,
+    /// Path whose pixels are currently installed for rendering.
     pub presented_path: Option<PathBuf>,
     /// Error from the most recent load attempt.
     pub load_error: Option<String>,
@@ -114,6 +116,7 @@ impl Default for Session {
         Self {
             selected_path: None,
             presented_path: None,
+            single_frame_presented: false,
             load_error: None,
             decoder_detail: None,
             load_retry_allowed: true,
@@ -141,6 +144,7 @@ impl Session {
 
     /// Record a successfully presented path and finish the active load.
     pub fn set_presented(&mut self, path: PathBuf) {
+        self.single_frame_presented = false;
         self.presented_path = Some(path);
         self.receiver = None;
         self.clear_load_error();
@@ -150,6 +154,7 @@ impl Session {
     /// Record a reduced-resolution preview frame while keeping any active
     /// foreground full-resolution load running.
     pub fn set_presented_preview(&mut self, path: PathBuf) {
+        self.single_frame_presented = false;
         self.presented_path = Some(path);
         self.clear_load_error();
         self.selected_missing = false;
@@ -158,6 +163,7 @@ impl Session {
     /// Record an upgraded full-resolution presentation for a non-selected
     /// compare pane without disturbing the active selection's load or error.
     pub fn set_presented_background(&mut self, path: PathBuf) {
+        self.single_frame_presented = false;
         self.presented_path = Some(path);
     }
 
@@ -204,6 +210,20 @@ impl Session {
         self.selected_missing = true;
     }
 
+    /// Single-image Trash and permanent delete must target the fully loaded
+    /// selection. A retained preview can outlive a failed upgrade, and a
+    /// prefetched source handle alone says nothing about presentation.
+    pub(crate) fn single_removal_path(&self, full_image_present: bool) -> Option<&std::path::Path> {
+        let selected = self.selected_path.as_deref()?;
+        (self.single_frame_presented
+            && full_image_present
+            && !self.is_loading()
+            && self.load_error.is_none()
+            && !self.selected_missing
+            && self.presented_path.as_deref() == Some(selected))
+        .then_some(selected)
+    }
+
     /// Return whether an image decode result is still pending.
     #[must_use]
     pub fn is_loading(&self) -> bool {
@@ -215,6 +235,36 @@ impl Session {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn removal_waits_for_a_successful_full_selection_even_after_upgrade_failure() {
+        let selected = PathBuf::from("next.jpg");
+        let mut session = Session {
+            selected_path: Some(selected.clone()),
+            presented_path: Some("previous.jpg".into()),
+            ..Session::default()
+        };
+        assert_eq!(session.single_removal_path(true), None);
+        let (_sender, receiver) = mpsc::channel();
+        session.receiver = Some(receiver);
+        session.set_presented_preview(selected.clone());
+        session.single_frame_presented = true;
+        assert_eq!(session.single_removal_path(false), None);
+        assert_eq!(session.single_removal_path(true), None);
+        session.receiver = None;
+        session.note_decode_failure("upgrade failed", "", true);
+        assert_eq!(session.single_removal_path(false), None);
+        assert_eq!(session.single_removal_path(true), None);
+        session.clear_load_error();
+        assert_eq!(session.single_removal_path(false), None);
+        session.set_presented(selected.clone());
+        // A RAM hit finishes synchronously, before the window redraws.
+        assert_eq!(session.single_removal_path(true), None);
+        session.single_frame_presented = true;
+        assert_eq!(session.single_removal_path(true), Some(selected.as_path()));
+        session.set_selected_missing(MISSING_IMAGE_STATUS);
+        assert_eq!(session.single_removal_path(true), None);
+    }
 
     #[test]
     fn default_session_has_no_selected_or_pending_image() {

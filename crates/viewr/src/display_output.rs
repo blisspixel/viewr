@@ -10,6 +10,28 @@ use std::sync::Arc;
 
 use crate::error::Error;
 
+/// Resolve transparency in working color before measuring gamut or encoding
+/// for a monitor. Opaque photos keep their borrowed preview buffer.
+fn on_white_paper(rgba: &[u8]) -> Result<Cow<'_, [u8]>, &'static str> {
+    let (pixels, tail) = rgba.as_chunks::<4>();
+    if !tail.is_empty() {
+        return Err("preview pixels are not packed RGBA");
+    }
+    if pixels.iter().all(|pixel| pixel[3] == 255) {
+        return Ok(Cow::Borrowed(rgba));
+    }
+    let mut paper = Vec::new();
+    paper
+        .try_reserve_exact(rgba.len())
+        .map_err(|_| "could not allocate print preview")?;
+    let linear = crate::color::srgb_decode_table();
+    for pixel in pixels {
+        paper.extend_from_slice(&crate::color::rgb_on_print_paper(*pixel, linear));
+        paper.push(255);
+    }
+    Ok(Cow::Owned(paper))
+}
+
 /// Optional sRGB-to-display transform applied at GPU upload.
 #[derive(Clone)]
 pub(crate) struct DisplayOutputNormalizer {
@@ -76,24 +98,23 @@ impl DisplayOutputNormalizer {
             crate::color::SoftProofOptions,
         )>,
     ) -> Result<(Cow<'a, [u8]>, Option<f32>), &'static str> {
-        if let Some((profile, options)) = proof {
-            let proofed = crate::color::soft_proof_srgb_rgba8(rgba, profile, options)?;
+        let mut working = on_white_paper(rgba)?;
+        let percent = if let Some((profile, options)) = proof {
+            let proofed = crate::color::soft_proof_srgb_rgba8(&working, profile, options)?;
             let percent = proofed.out_of_gamut_percent();
-            let pixels = if self.is_applied() {
-                self.apply(&proofed.rgba)
-                    .map_err(|_| "display color conversion failed")?
-                    .into_owned()
-            } else {
-                proofed.rgba
-            };
-            Ok((Cow::Owned(pixels), Some(percent)))
+            working = Cow::Owned(proofed.rgba);
+            Some(percent)
         } else {
-            Ok((
-                self.apply(rgba)
-                    .map_err(|_| "display color conversion failed")?,
-                None,
-            ))
+            None
+        };
+        if self.is_applied() {
+            let converted = self
+                .apply(&working)
+                .map_err(|_| "display color conversion failed")?
+                .into_owned();
+            working = Cow::Owned(converted);
         }
+        Ok((working, percent))
     }
 
     /// Whether presented pixels are converted for a display ICC.
@@ -297,6 +318,46 @@ mod tests {
             first.apply(&input).unwrap()
         );
         assert_ne!(returned.apply(&input).unwrap(), next.apply(&input).unwrap());
+    }
+
+    #[test]
+    fn print_proofs_paper_colors_before_display_conversion() {
+        let original = [255, 0, 0, 0, 255, 0, 0, 1, 0, 0, 0, 128, 255, 0, 0, 255];
+        let pixels = original;
+        let display = DisplayOutputNormalizer::identity();
+        let (plain, _) = display.print_preview(&pixels, None).unwrap();
+        // Alpha 1 red rounds to paper white. Half black is 187 in sRGB
+        // after compositing in linear light, whereas byte blending gives 127.
+        assert_eq!(&plain[..8], &[255; 8]);
+        assert_eq!(&plain[8..12], &[187, 187, 187, 255]);
+        let profile = crate::color::SoftProofProfile::grayscale_gamma_2_2();
+        let proof = Some((
+            &profile,
+            crate::color::SoftProofOptions {
+                gamut_warning: true,
+                ..crate::color::SoftProofOptions::default()
+            },
+        ));
+        let (marked, percent) = display.print_preview(&pixels, proof).unwrap();
+        assert!((percent.unwrap() - 25.0).abs() < f32::EPSILON);
+        assert_eq!(&marked[..8], &[255; 8]);
+        assert_eq!(&marked[12..], &[224, 32, 208, 255]);
+        let monitor = DisplayOutputNormalizer::from_profile_bytes(&encode(
+            &moxcms::ColorProfile::new_display_p3(),
+        ))
+        .unwrap();
+        for (options, expected) in [(None, plain), (proof, marked)] {
+            let (shown, actual) = monitor.print_preview(&pixels, options).unwrap();
+            assert_eq!(shown, monitor.apply(&expected).unwrap());
+            assert_eq!(actual, options.and(percent));
+        }
+        assert_eq!(pixels, original);
+        assert!(display.print_preview(&pixels[..3], None).is_err());
+        assert!(display.print_preview(&pixels[..3], proof).is_err());
+        assert!(matches!(
+            display.print_preview(&pixels[12..], None).unwrap().0,
+            std::borrow::Cow::Borrowed(_)
+        ));
     }
 
     #[test]

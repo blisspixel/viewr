@@ -1694,6 +1694,8 @@ def verify_published_release(
     expected_tag: str,
     repository: str = DEFAULT_REPOSITORY,
     directory: Path | None = None,
+    *,
+    expected_commit: str | None = None,
 ) -> dict[str, dict[str, object]]:
     """Verify a published GitHub release's assets, checksums, and provenance."""
     version = _validate_release_tag(expected_tag)
@@ -1704,6 +1706,20 @@ def verify_published_release(
         or repository.endswith(".")
     ):
         raise ReleaseError(f"invalid GitHub repository identifier: {repository}")
+    revision_args: list[str] = []
+    if expected_commit is not None:
+        if re.fullmatch(r"[0-9a-f]{40}", expected_commit) is None:
+            raise ReleaseError("--expected-commit requires a full lowercase commit SHA")
+        if directory is not None:
+            raise ReleaseError(
+                "--expected-commit requires online verification without --dir"
+            )
+        revision_args = [
+            "--source-digest",
+            expected_commit,
+            "--signer-digest",
+            expected_commit,
+        ]
     if directory is not None:
         return verify_published_release_dir(directory, expected_tag)
 
@@ -1770,6 +1786,7 @@ def verify_published_release(
                     signer_workflow,
                     "--source-ref",
                     source_ref,
+                    *revision_args,
                     "--deny-self-hosted-runners",
                 ],
                 f"gh attestation verify {name}",
@@ -1830,6 +1847,10 @@ def _argument_parser() -> argparse.ArgumentParser:
         help="verify a complete published release, checksums, manifests, and provenance",
     )
     verify_published.add_argument("--tag", required=True)
+    verify_published.add_argument(
+        "--expected-commit",
+        help="require the reviewed full commit SHA for both source and signer workflow",
+    )
     verify_published.add_argument("--repo", default=DEFAULT_REPOSITORY)
     verify_published.add_argument(
         "--dir",
@@ -1875,7 +1896,9 @@ def main(arguments: list[str] | None = None) -> int:
             verify_release_set(args.directory, expected_tag)
             print(f"verified release set {args.directory} for {expected_tag}")
         else:
-            verify_published_release(args.tag, args.repo, args.dir)
+            verify_published_release(
+                args.tag, args.repo, args.dir, expected_commit=args.expected_commit
+            )
             if args.dir is not None:
                 print(
                     f"verified local release directory {args.dir} for {args.tag} "

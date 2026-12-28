@@ -265,6 +265,8 @@ jobs:
                 --repo blisspixel/viewr \
                 --signer-workflow blisspixel/viewr/.github/workflows/release.yml \
                 --source-ref "refs/tags/$tag" \
+                --source-digest "$GITHUB_SHA" \
+                --signer-digest "$GITHUB_SHA" \
                 --deny-self-hosted-runners; then
                 return 0
               fi
@@ -302,4 +304,5 @@ jobs:
           set -euo pipefail
           python -B scripts/release_artifact.py verify-published \
             --tag "$GITHUB_REF_NAME" \
+            --expected-commit "$GITHUB_SHA" \
             --repo blisspixel/viewr

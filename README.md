@@ -43,17 +43,17 @@ composition guides and straighten, and Print Preview with soft-proofing, see
 
 ## Install
 
-v0.8.12 is the preview described here. Its portable archives are checksummed and
+v0.8.13 is the preview described here. Its portable archives are checksummed and
 attested, but they are not Authenticode-signed on Windows or notarized on macOS.
 Normal operating-system trust warnings may appear; do not disable platform
 security controls to launch viewr. The representative-hardware and
 assistive-technology matrices remain open and are recorded in the
-[v0.8.12 release notes](docs/releases/v0.8.12.md).
+[v0.8.13 release notes](docs/releases/v0.8.13.md).
 
 ### Windows 10 or 11 (x64)
 
 ```powershell
-irm https://github.com/blisspixel/viewr/releases/download/v0.8.12/install.ps1 | iex
+irm https://github.com/blisspixel/viewr/releases/download/v0.8.13/install.ps1 | iex
 ```
 
 Installs per-user under `%LOCALAPPDATA%\Programs\viewr`, adds it to your user
@@ -63,17 +63,17 @@ services.
 ### macOS or Linux
 
 ```sh
-curl -fsSL https://github.com/blisspixel/viewr/releases/download/v0.8.12/install.sh | sh
+curl -fsSL https://github.com/blisspixel/viewr/releases/download/v0.8.13/install.sh | sh
 ```
 
 Installs under `~/.local` on Apple Silicon macOS, Intel macOS, and x86-64 and
 ARM64 glibc Linux (built on Ubuntu 24.04; measured GLIBC floor is 2.39, using
 desktop ID `io.github.blisspixel.viewr`).
 
-Each command uses an immutable v0.8.12 installer. It verifies the archive's
+Each command uses an immutable v0.8.13 installer. It verifies the archive's
 SHA-256 sidecar and internal per-file manifest before installing the newest
 stable release (pin with
-`VIEWR_VERSION=0.8.12` or `-Version 0.8.12`). For review-first install, manual
+`VIEWR_VERSION=0.8.13` or `-Version 0.8.13`). For review-first install, manual
 verification, `viewr update`, file associations, uninstall, Linux identity
 migration, or building from source, see [Installing viewr](docs/INSTALL.md).
 
@@ -151,15 +151,14 @@ sockets and network activity on Linux, macOS, and Windows are in
 
 ## Project status
 
-v0.8.12 is the current preview. Two-Up Compare keeps ratings visible beside
-long filenames and exposes JPEG rating states to screen readers. Large folders
-take less work to redraw. JPEG prefetch avoids a redundant read when the
-header rules out reduced decoding. Histograms sample repeating patterns more
-evenly, and Exact size rejects layouts that would clip at the printable edge.
-[Opt-in Trash timings](docs/PERFORMANCE.md#local-curation-timing-evidence)
-report queue waits and outcomes without filenames.
+v0.8.13 is the tag-ready preview. It fixes a Linux D-Bus issue that could
+interrupt accessibility and desktop portal communication. The canvas,
+filmstrip and Print Preview use the same display profile. Returning to viewr
+checks for profile changes even if the window stayed on one monitor.
+Display conversion leaves the source image and exported PDF unchanged.
 
-See the [v0.8.11 notes](docs/releases/v0.8.11.md) for earlier hardening.
+See the [v0.8.12 notes](docs/releases/v0.8.12.md) for Compare, histogram
+and print fixes and [opt-in Trash timings](docs/PERFORMANCE.md#local-curation-timing-evidence).
 
 Open acceptance gaps (representative hardware, screen readers, original-M1
 receipt, and native catalog review) live in [Roadmap](docs/ROADMAP.md),

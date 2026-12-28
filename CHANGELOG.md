@@ -5,6 +5,8 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+## 0.8.13 - 2026-12-27
+
 - Keep Print Preview, the filmstrip and the canvas on the same display
   profile, including after soft-proofing. Changing monitors or returning
   to viewr refreshes the display policy. Unchanged profiles reuse uploaded

@@ -19,11 +19,11 @@ Two rules hold across every phase:
 | Item | State |
 | --- | --- |
 | Published install target | Immutable [v0.8.12](https://github.com/blisspixel/viewr/releases/tag/v0.8.12) with Compare rating visibility, faster playlist queries, JPEG prefetch fixes, histogram sampling and tighter print bounds |
-| Workspace version | `0.8.13`, Linux D-Bus and display candidate |
+| Workspace version | `0.8.13`, verified candidate and tag-ready |
 | Source after that tag | Linux D-Bus update, display profile refresh and Print Preview corrections. Synthetic culling, display, print and JPEG checks. |
 | Active milestone | **v0.9.0** publisher authentication (Windows Authenticode, macOS Developer ID signing and notarization, verified Linux package) plus remaining representative-hardware and assistive-technology acceptance rows |
 | Next version update | Advance to v0.9.0 only in a reviewed release-preparation change after signing credentials and acceptance gates are ready |
-| Next tag allowed | **v0.8.13** after verification of the candidate and final tag commit. The v0.9.0 gates remain open. |
+| Next tag allowed | **v0.8.13** after CI, fuzz and CodeQL pass on the tag commit. The v0.9.0 gates remain open. |
 | Later tags | Blocked until every earlier minor gate is closed |
 
 Phases 0 through 5 and Phase 7 are complete for their local repository scope.

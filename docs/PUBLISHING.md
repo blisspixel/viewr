@@ -188,9 +188,9 @@ Four version states must not be conflated:
    currently v0.8.12.
 2. **Workspace version:** the semantic version compiled into `viewr`, used in
    archive names, and recorded in `Cargo.toml` and `Cargo.lock`. It is currently
-   `0.8.13`, the Linux D-Bus and display candidate.
+   `0.8.13`, verified candidate and tag-ready.
    Previously `0.8.12`, published culling and print patch.
-   The previous workspace version was `0.8.11`, the published XMP ratings, installers, updater, ZIP verification, crop/edit/heal/print, handle-relative commits, GPU RGBA16F, loupe, X11 ICC, and Compare-upgrade hardening update.
+   Before that came `0.8.11`, the published XMP ratings, installers, updater, ZIP verification, crop/edit/heal/print, handle-relative commits, GPU RGBA16F, loupe, X11 ICC, and Compare-upgrade hardening update.
    Before that came `0.8.10`, the published ranged RAW IPC, witness, DCF Adobe RGB, opacity, directory watch, reduced preview upgrade, Print soft-proofing, and RAW+JPEG pair redirect hardening update.
 3. **Candidate identity:** the full commit SHA plus one non-publishing
    `Release artifacts` workflow run. A candidate is not a public release, even
@@ -2043,6 +2043,40 @@ Local `verify-published` checked the public assets and attestations.
 The extracted Linux x86-64 viewer reported `viewr 0.8.12` and passed
 `viewr doctor`, including bounded worker IPC and the in-memory 64x48 PNG
 decode (0.17 ms). The hardware, speech and physical print rows remain open.
+
+### v0.8.13 candidate
+
+[Main CI](https://github.com/blisspixel/viewr/actions/runs/52198870571), [fuzz](https://github.com/blisspixel/viewr/actions/runs/52198870557)
+and [CodeQL](https://github.com/blisspixel/viewr/actions/runs/52198869930) passed on
+`b22d9d3ab50d9ebbc5dc46d9865e051640a5d560`.
+The non-publishing [candidate run 52201956629](https://github.com/blisspixel/viewr/actions/runs/52201956629)
+built all five portable archives and the synthetic corpus. Local verification
+checked each archive, the complete set, the fixture manifest and all 44 files.
+Both Linux targets passed the glibc 2.39 ceiling.
+
+| Target | SHA-256 |
+| --- | --- |
+| aarch64-apple-darwin | `ef72a4eaa9202652925565ead1d928dc111d6393e4047076e65373ba7ade0b5d` |
+| aarch64-unknown-linux-gnu | `615caef5da0c7e4ce47247a1b192aa8f76b99cb415e162d54089704543a44185` |
+| x86_64-apple-darwin | `2e2fc559f86452b9e5cf89205c118c8ef4e91ddb43fef3d6cd6e2f59f516da4a` |
+| x86_64-pc-windows-msvc | `334e5fc56091c29c6f61c2e8b6b0e7de41e797c6ce1be005416cf4635a18e9da` |
+| x86_64-unknown-linux-gnu | `c3e4d0ae525c72be19c191484a4c5cc274891e96a71c466d3a8bfac02f933139` |
+| fixtures | `da30ff646d030092c4f1e31ce28933ee1a25925e330b51ffd4fb1d9ddb83e2a6` |
+
+The extracted Linux x86-64 viewer reported `viewr 0.8.13` and passed
+`viewr doctor`, including bounded worker IPC and the in-memory 64x48 PNG
+decode (0.51 ms). An isolated AT-SPI cache query returned the app and
+synthetic image names. Speech, physical monitor and print checks remain open.
+
+Additional Linux probes used the alpha and Display P3 fixtures from
+[Display fidelity](PRODUCT-QUALITY.md#display-fidelity). On the native
+Wayland session with the sole output powered off, navigation timed out
+waiting for a presented frame. Both probes completed on an isolated Wayland
+compositor with Vulkan and software GL, and via X11. The Vulkan runs used
+a premultiplied RGBA16F texture for alpha and an 8-bit sRGB texture for
+the P3 image after conversion. Both used a BGRA8 sRGB surface. The six
+source hashes stayed unchanged. These observations establish neither
+physical panel behavior nor recovery on wake.
 
 ## Current limits
 

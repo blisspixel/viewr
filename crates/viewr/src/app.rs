@@ -44,8 +44,8 @@ use crate::curation_state::{
     GuardedSourceAction, RestoreOutcomeCounts, TrashDrain, TrashQueueProgress, TrashTiming,
     curation_close_disposition, curation_recovery_message, curation_status,
     guarded_source_action_failure_message, permanent_delete_action, permanent_delete_confirmed,
-    permanent_delete_description, permanent_delete_success_message, removal_unready_message,
-    restore_result_message, single_trash_result_message,
+    permanent_delete_description, permanent_delete_success_message, queued_trash_abandoned_message,
+    removal_unready_message, restore_result_message, single_trash_result_message,
 };
 use crate::current_work::{
     ActiveModeAllowance, BlockedAction, BrowseTarget, CurrentWork, blocked_action_message,
@@ -1037,7 +1037,10 @@ fn log_guarded_action_failure(action: GuardedSourceAction, error: &GuardedAction
         GuardedSourceAction::Trash => "trash",
         GuardedSourceAction::PermanentDelete => "permanent_delete",
     };
-    if matches!(error, GuardedActionError::OperationFailed(_)) {
+    if matches!(
+        error,
+        GuardedActionError::OperationFailed(_) | GuardedActionError::Trash(_)
+    ) {
         log::error!(
             "source-bound file action failed: action={action}, category={}",
             error.category()
@@ -1118,29 +1121,6 @@ fn heal_success_message(
         language.localize(tr!(
             "Spot healed in memory. Use Save As to keep it; Undo is available."
         ))
-    }
-}
-
-/// Append how many queued Trash moves were abandoned to an already localized
-/// failure, with singular and plural sentences owned by each language.
-fn queued_trash_abandoned_message(
-    language: Language,
-    failure: &Localized,
-    abandoned: usize,
-) -> Localized {
-    if abandoned == 1 {
-        language.fill(
-            tr!("{failure} 1 queued file was not sent to Trash."),
-            &[("failure", failure.as_str())],
-        )
-    } else {
-        language.fill(
-            tr!("{failure} {count} queued files were not sent to Trash."),
-            &[
-                ("failure", failure.as_str()),
-                ("count", &abandoned.to_string()),
-            ],
-        )
     }
 }
 
@@ -8545,41 +8525,52 @@ impl App {
         kind: CurationKind,
         terminal: CurationTerminalState,
     ) -> Option<CurationTerminalState> {
-        if !matches!(kind, CurationKind::Trash) {
+        // finish_trash_move already rolled back the queue and classified
+        // the drain on error. Only a confirmed move can start another one.
+        if !matches!(
+            (kind, terminal),
+            (CurationKind::Trash, CurationTerminalState::Succeeded)
+        ) {
             return Some(terminal);
         }
-        if matches!(terminal, CurationTerminalState::Succeeded) {
-            if let Some(timing) = &mut self.trash_timing {
-                timing.moved();
-            }
-            let progress = self.start_next_pending_trash();
-            match progress {
-                TrashQueueProgress::Running => {}
-                TrashQueueProgress::Finished => self.finish_trash_timing(TrashDrain::Complete),
-                TrashQueueProgress::Failed => self.finish_trash_timing(TrashDrain::SpawnFailed),
-            }
-            return progress.terminal_after(terminal);
+        if let Some(timing) = &mut self.trash_timing {
+            timing.moved();
         }
-        if self.pending_trash.is_empty() {
-            self.finish_trash_timing(TrashDrain::MoveFailed);
-            return Some(terminal);
+        let progress = self.start_next_pending_trash();
+        match progress {
+            TrashQueueProgress::Running => {}
+            TrashQueueProgress::Finished => self.finish_trash_timing(TrashDrain::Complete),
+            TrashQueueProgress::Failed => self.finish_trash_timing(TrashDrain::SpawnFailed),
         }
-        let abandoned = self.revert_abandoned_trash_queue();
-        log::warn!("queued Trash submissions stopped after failed move: abandoned={abandoned}");
-        let failure = self.toast.message().map_or_else(
-            || {
-                self.language
-                    .localize(tr!("The move to Trash needs attention."))
-            },
-            Localized::from_translated_seam,
-        );
-        self.show_toast(queued_trash_abandoned_message(
-            self.language,
-            &failure,
-            abandoned,
-        ));
-        self.finish_trash_timing(TrashDrain::MoveFailed);
-        Some(terminal)
+        progress.terminal_after(terminal)
+    }
+
+    fn reconcile_uncertain_entry(&mut self, path: &Path) {
+        if self.session.selected_path.is_some() {
+            self.refresh_folder_membership();
+        } else if !self.exclusive_folder_scan()
+            && let Some(parent) = path.parent()
+        {
+            // A one-file catalog can have no selection after Trash. Replace
+            // any older sibling scan so it cannot omit a late restore.
+            self.start_folder_scan(
+                parent.to_owned(),
+                ScanPurpose::SelectedFile {
+                    path: path.to_owned(),
+                    missing_recovery: false,
+                },
+            );
+        }
+    }
+
+    fn refresh_after_uncertain_removal(&mut self, context: &RemovalContext) {
+        if restore_targets_active_playlist(
+            self.playlist.as_ref(),
+            self.playlist_scope.as_ref(),
+            context.scope.as_ref(),
+        ) {
+            self.reconcile_uncertain_entry(&context.path);
+        }
     }
 
     fn finish_disconnected_curation(&mut self, context: &CurationContext, submitted: usize) {
@@ -8589,22 +8580,19 @@ impl App {
         let abandoned = self.revert_abandoned_trash_queue();
         if let Some(removal) = context.removal_context() {
             self.revert_submitted_removal(removal);
+            self.refresh_after_uncertain_removal(removal);
         }
         log::error!(
             "curation worker disconnected before a result: operation={kind:?}, submitted={submitted}, abandoned={abandoned}"
         );
         let message = curation_recovery_message(self.language, kind);
-        self.curation_recovery.record(kind);
+        self.curation_recovery.record(kind, abandoned);
         let message = Localized::from_translated_seam(message);
-        if abandoned == 0 {
-            self.show_toast(message);
-        } else {
-            self.show_toast(queued_trash_abandoned_message(
-                self.language,
-                &message,
-                abandoned,
-            ));
-        }
+        self.show_status_toast(queued_trash_abandoned_message(
+            self.language,
+            message,
+            abandoned,
+        ));
     }
 
     fn start_curation_worker(
@@ -10186,6 +10174,13 @@ impl App {
             Err(error) => {
                 let abandoned = self.revert_abandoned_trash_queue();
                 self.revert_submitted_removal(context);
+                let drain = self
+                    .curation_recovery
+                    .record_trash_failure(&error, abandoned);
+                self.finish_trash_timing(drain);
+                if matches!(drain, TrashDrain::Unknown) {
+                    self.refresh_after_uncertain_removal(context);
+                }
                 log_guarded_action_failure(GuardedSourceAction::Trash, &error);
                 let failure =
                     Localized::from_translated_seam(guarded_source_action_failure_message(
@@ -10193,18 +10188,16 @@ impl App {
                         GuardedSourceAction::Trash,
                         &error,
                     ));
-                if abandoned == 0 {
-                    self.show_toast(failure);
-                } else {
+                if abandoned > 0 {
                     log::warn!(
                         "queued Trash submissions stopped after failed move: abandoned={abandoned}"
                     );
-                    self.show_toast(queued_trash_abandoned_message(
-                        self.language,
-                        &failure,
-                        abandoned,
-                    ));
                 }
+                self.show_status_toast(queued_trash_abandoned_message(
+                    self.language,
+                    failure,
+                    abandoned,
+                ));
                 return CurationTerminalState::NeedsAttention;
             }
         };
@@ -10525,7 +10518,7 @@ impl App {
         );
         let Ok((result_rx, join)) = spawn else {
             log::error!("trash restore worker spawn failed: submitted={restore_submitted}");
-            self.show_toast(self.language.localize(tr!(
+            self.show_status_toast(self.language.localize(tr!(
                 "Could not start Trash restore. Undo receipts are unchanged; retry with U."
             )));
             return;
@@ -10615,6 +10608,9 @@ impl App {
                 "trash restore guarded result: restored={restored_count}, retry_now={retry_now}, resolve_then_retry={resolve_then_retry}, manual_review={manual_review}, terminal={terminal}, first_failure_category={first_failure_category}"
             );
         }
+        if restores_active_playlist && let Some(path) = outcome.reconciliation_path() {
+            self.reconcile_uncertain_entry(path);
+        }
         self.last_trashed = outcome.take_retryable_records();
         if self.last_trashed.is_empty() {
             self.last_trashed_scope = None;
@@ -10626,7 +10622,7 @@ impl App {
             self.apply_restored_selection(selection);
         }
 
-        self.show_toast(Localized::from_translated_seam(restore_result_message(
+        self.show_status_toast(Localized::from_translated_seam(restore_result_message(
             self.language,
             RestoreOutcomeCounts {
                 restored: restored_count,
@@ -12313,12 +12309,13 @@ impl App {
                         let abandoned = self.revert_abandoned_trash_queue();
                         if let Some(removal) = queued_removal {
                             self.revert_submitted_removal(&removal);
+                            self.refresh_after_uncertain_removal(&removal);
                         }
                         log::error!(
                             "curation worker returned a mismatched completion: operation={kind:?}, submitted={submitted}, abandoned={abandoned}"
                         );
                         let message = curation_recovery_message(self.language, kind);
-                        self.curation_recovery.record(kind);
+                        self.curation_recovery.record(kind, abandoned);
                         self.finish_trash_timing(TrashDrain::Unknown);
                         self.show_toast(Localized::from_translated_seam(message));
                         self.record_file_work_result(false);
@@ -15290,6 +15287,12 @@ impl ApplicationHandler<UserEvent> for App {
                     has_undo_trash,
                     has_unsaved_pixel_edits,
                     restore_recovery_unsettled,
+                    removal_recovery_unsettled: self
+                        .curation_recovery
+                        .contains(CurationKind::Trash)
+                        || self
+                            .curation_recovery
+                            .contains(CurationKind::PermanentDelete),
                     is_panning,
                     space_held: self.space_held,
                     is_loading,

@@ -226,6 +226,7 @@ is not a claim attached retroactively to the immutable published releases.
 | Original M1 runtime receipt and macOS minimum OS floor qualification | [#202](https://github.com/blisspixel/viewr/issues/202) | v0.9.0 gate | Declared floors (`11.0` portable / `12.0` bundle) are link/manifest values, not runtime receipts; keep separate from newer Apple Silicon performance runs. |
 | Screen-reader qualification of keyboard two-up culling with Unrated filter | [#364](https://github.com/blisspixel/viewr/issues/364) | v0.9.0 gate | Automated AccessKit checks do not catch real Narrator, VoiceOver, or Orca speech, focus, or translated-catalog issues. |
 | Physical print output, desktop print/PDF receipts, and sandbox confinement checks | [#397](https://github.com/blisspixel/viewr/issues/397) | v0.9.0 gate | Print preview, PDF export, and Windows DEVMODE handling are implemented; real driver and sandbox receipts remain open before claiming full print qualification. |
+| Volume-local Trash and Undo | [#477](https://github.com/blisspixel/viewr/issues/477) | Patch qualification | [Source guards](DESIGN.md#volume-local-trash) cover normal moves, rejection and uncertain outcomes. Collect [disposable volume results](PRODUCT-QUALITY.md#trash-on-mounted-volumes) before claiming native support. |
 | Whole-culling-loop qualification beyond first-pixel speed | [#447](https://github.com/blisspixel/viewr/issues/447) | Isolated pre-1.0 or post-0.9 track | The [Linux rehearsal](PERFORMANCE.md#linux-candidate-rehearsal-for-v0813) verified 20 moves and Undo twice. Measure native frame timing, peak decoded memory and recovery with pending moves. |
 | Algorithm-agile long-horizon update trust | [#446](https://github.com/blisspixel/viewr/issues/446) | Isolated pre-1.0 or post-0.9 track | Current immutable releases are SHA-256 and GitHub-attested; independently authenticated updates and future hash agility are designed carefully before changing updater trust. |
 | True 10-bit and Display P3 wide-gamut GPU presentation | [#406](https://github.com/blisspixel/viewr/issues/406) | Isolated pre-1.0 or post-0.9 track | Run the [display checks](PRODUCT-QUALITY.md#display-fidelity) on each native path. Live wide-gamut output needs a supported surface, verified compositor color space and physical display results. |
@@ -1283,8 +1284,7 @@ submission.
   and construction seams.
 - [x] Pristine reverse-navigation reuse and accepted-source integrity hardening.
 - [x] Reproducibly buildable local/CI release artifacts.
-- [x] Deletes use system Trash through the `trash` crate on Windows and Linux or
-  `NSFileManager` on macOS, not a local `_trash` folder.
+- [x] Deletes use the system Trash with [volume checks](DESIGN.md#volume-local-trash).
 - [x] Local-first network storage: photos on home and studio network-attached storage
   (NAS), SMB shares, CIFS mounts, and NFS volumes are accessed as ordinary files
   through standard operating-system filesystem APIs without linking an application

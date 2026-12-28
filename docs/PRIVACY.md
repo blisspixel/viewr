@@ -309,9 +309,13 @@ A promise you can verify beats a promise you have to trust.
   copy and diagnostics contain neither paths nor native identifiers.
   External Trash errors can contain paths and arbitrary platform descriptions,
   so viewr maps them, including macOS destination inspection failures, to fixed
-  categories before showing or logging them. Identity-rejected and failed platform
-  Trash attempts leave the current image and playlist unchanged, while retryable
-  restore receipts remain only in session memory for explicit retry.
+  categories before showing or logging them. A definite rejection rolls back
+  the optimistic removal. An uncertain result requests a folder rescan
+  and blocks further removals while preserving the previous Undo.
+  [Volume guards](DESIGN.md#volume-local-trash) prevent viewr from choosing
+  a cross-volume copy on Delete. In particular, the Linux source build
+  replaces the v0.8.13 dependency's home Trash fallback. This does not
+  establish whether a storage provider encrypts its contents.
   Repeated Delete accepts only fully presented images into a bounded in-memory
   FIFO containing the exact path, playlist context, and accepted-source handle
   required for later guarded execution. Platform Trash calls stay serialized.

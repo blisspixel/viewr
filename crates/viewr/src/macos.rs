@@ -3,6 +3,7 @@
 
 use std::ffi::{CStr, CString, OsStr};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::sync::OnceLock;
@@ -16,6 +17,8 @@ use objc2_foundation::{MainThreadMarker, NSArray, NSFileManager, NSString, NSURL
 use winit::event_loop::EventLoopProxy;
 
 use crate::app::UserEvent;
+use crate::curate::{TrashFailure, TrashRestoreError};
+use crate::fs::{DirectorySource, ImageSource, ImageSourceMatch};
 
 static OPEN_FILE_PROXY: OnceLock<EventLoopProxy<UserEvent>> = OnceLock::new();
 
@@ -90,42 +93,238 @@ fn first_core_path(urls: &NSArray<NSURL>) -> Option<PathBuf> {
         .find(|path| !crate::fs::is_apple_double_sidecar(path) && crate::fs::is_core_format(path))
 }
 
-/// Move an image to Trash and retain the exact resulting path for Undo.
-pub(crate) fn move_to_trash(path: &Path) -> Result<PathBuf, String> {
+fn posix_failure(code: i32) -> TrashFailure {
+    match code {
+        libc::EACCES | libc::EPERM | libc::EROFS => TrashFailure::Denied,
+        libc::EBUSY | libc::ETXTBSY => TrashFailure::Busy,
+        libc::ENOENT => TrashFailure::Missing,
+        libc::EXDEV | libc::ENOTSUP | libc::EOPNOTSUPP | libc::ENOSPC | libc::EDQUOT => {
+            TrashFailure::Unavailable
+        }
+        _ => TrashFailure::Uncertain,
+    }
+}
+
+fn native_failure(error: &objc2_foundation::NSError) -> TrashFailure {
+    native_code(&error.domain(), error.code())
+}
+
+fn native_code(domain: &NSString, code: isize) -> TrashFailure {
+    use objc2_foundation as ns;
+    // SAFETY: Foundation exports both immutable domain constants for the
+    // process lifetime. No userInfo or localized path-bearing text escapes.
+    let (posix, cocoa) = unsafe { (ns::NSPOSIXErrorDomain, ns::NSCocoaErrorDomain) };
+    if domain.isEqualToString(posix) {
+        return i32::try_from(code).map_or(TrashFailure::Uncertain, posix_failure);
+    }
+    if !domain.isEqualToString(cocoa) {
+        return TrashFailure::Uncertain;
+    }
+    match code {
+        ns::NSFileReadNoPermissionError
+        | ns::NSFileWriteNoPermissionError
+        | ns::NSFileWriteVolumeReadOnlyError => TrashFailure::Denied,
+        ns::NSFileNoSuchFileError | ns::NSFileReadNoSuchFileError => TrashFailure::Missing,
+        ns::NSFileWriteOutOfSpaceError | ns::NSFileWriteUnsupportedSchemeError => {
+            TrashFailure::Unavailable
+        }
+        _ => TrashFailure::Uncertain,
+    }
+}
+
+// Lookup cannot have moved the source. A missing Trash directory does
+// not imply the source is missing.
+fn lookup_failure(failure: TrashFailure) -> TrashFailure {
+    match failure {
+        TrashFailure::Denied | TrashFailure::Busy => failure,
+        _ => TrashFailure::Unavailable,
+    }
+}
+
+fn directory_failure(error: &std::io::Error) -> TrashFailure {
+    lookup_failure(posix_failure(error.raw_os_error().unwrap_or_default()))
+}
+
+fn private_trash(target: &std::fs::Metadata) -> bool {
+    // SAFETY: geteuid takes no arguments and cannot fail.
+    let user = unsafe { libc::geteuid() };
+    target.is_dir() && target.uid() == user && target.mode() & 0o777 == 0o700
+}
+
+fn check_volume(source: u64, trash: u64) -> Result<(), TrashFailure> {
+    if source != 0 && source == trash {
+        Ok(())
+    } else {
+        Err(TrashFailure::Unavailable)
+    }
+}
+
+fn check_source(path: &Path, source: &ImageSource) -> Result<(), TrashFailure> {
+    match source.matches_path(path) {
+        ImageSourceMatch::Same => Ok(()),
+        ImageSourceMatch::Missing => Err(TrashFailure::Missing),
+        _ => Err(TrashFailure::Unavailable),
+    }
+}
+
+/// Resolve Trash for this volume before handing any file to a move API.
+pub(crate) fn move_to_trash(path: &Path, source: &ImageSource) -> Result<PathBuf, TrashFailure> {
+    use objc2_foundation::{NSHomeDirectory, NSSearchPathDirectory, NSSearchPathDomainMask};
+
     objc2::rc::autoreleasepool(|_| {
-        let source = file_url(path)?;
-        let mut resulting_url = None;
-        NSFileManager::defaultManager()
-            .trashItemAtURL_resultingItemURL_error(&source, Some(&mut resulting_url))
-            .map_err(|_| "macOS Trash rejected the file".to_owned())?;
-        let resulting_url = resulting_url.ok_or("macOS did not return the trashed item URL")?;
-        file_url_path(&resulting_url).ok_or_else(|| "macOS returned an invalid trash URL".into())
+        let manager = NSFileManager::defaultManager();
+        let url = file_url(path).map_err(|_| TrashFailure::Unavailable)?;
+        let trash_url = manager
+            .URLForDirectory_inDomain_appropriateForURL_create_error(
+                NSSearchPathDirectory::TrashDirectory,
+                NSSearchPathDomainMask::UserDomainMask,
+                Some(&url),
+                false,
+            )
+            .map_err(|error| lookup_failure(native_failure(&error)))?;
+        let trash = file_url_path(&trash_url).ok_or(TrashFailure::Unavailable)?;
+        let destination =
+            std::fs::symlink_metadata(&trash).map_err(|error| directory_failure(&error))?;
+        if !private_trash(&destination) || path.starts_with(&trash) {
+            return Err(TrashFailure::Unavailable);
+        }
+        let device = std::fs::symlink_metadata(path)
+            .map_err(|error| match error.kind() {
+                std::io::ErrorKind::NotFound => TrashFailure::Missing,
+                _ => directory_failure(&error),
+            })?
+            .dev();
+        check_volume(device, destination.dev())?;
+        let home = std::fs::metadata(NSHomeDirectory().to_string())
+            .map_err(|error| directory_failure(&error))?;
+        if device != home.dev() {
+            return move_on_other_volume(path, source, &trash, device);
+        }
+
+        // Only the home volume can safely use the native home Trash route.
+        // This preserves the app's grant to the resulting URL without
+        // enumerating Trash or requesting Full Disk Access.
+        check_source(path, source)?;
+        let mut result = None;
+        manager
+            .trashItemAtURL_resultingItemURL_error(&url, Some(&mut result))
+            .map_err(|error| {
+                if check_source(path, source).is_ok() {
+                    native_failure(&error).with_source_present()
+                } else {
+                    TrashFailure::Uncertain
+                }
+            })?;
+        let moved = result
+            .as_deref()
+            .and_then(file_url_path)
+            .ok_or(TrashFailure::Uncertain)?;
+        if !source.same_object_at_path(&moved) {
+            return Err(TrashFailure::Uncertain);
+        }
+        Ok(moved)
     })
 }
 
-/// Restore a specific item without replacing an existing destination.
+/// An external source must never be handed to an API that can fall back
+/// to the home Trash. Pin both directories and require an exclusive rename.
+fn move_on_other_volume(
+    path: &Path,
+    source: &ImageSource,
+    trash: &Path,
+    device: u64,
+) -> Result<PathBuf, TrashFailure> {
+    let parent = path.parent().ok_or(TrashFailure::Unavailable)?;
+    let name = path.file_name().ok_or(TrashFailure::Unavailable)?;
+    let from = DirectorySource::open(parent).map_err(|error| directory_failure(&error))?;
+    let to = DirectorySource::open(trash).map_err(|error| directory_failure(&error))?;
+    let target = to.metadata().map_err(|error| directory_failure(&error))?;
+    check_volume(
+        device,
+        from.metadata()
+            .map_err(|error| directory_failure(&error))?
+            .dev(),
+    )?;
+    check_volume(device, target.dev())?;
+    if !private_trash(&target) {
+        return Err(TrashFailure::Unavailable);
+    }
+    check_source(path, source)?;
+    for number in 0..100 {
+        let mut candidate = name.to_owned();
+        if number != 0 {
+            candidate = format!("{number} ").into();
+            candidate.push(name);
+        }
+        if !to.matches_path(trash)
+            || !from.matches_path(parent)
+            || !from
+                .open_image_identity(name)
+                .is_ok_and(|item| item.same_object(source))
+            || source.matches_path_native(path) != ImageSourceMatch::Same
+        {
+            return Err(TrashFailure::Unavailable);
+        }
+        match from.rename_noreplace_to(name, &to, &candidate) {
+            Ok(()) => {
+                let moved = trash.join(candidate);
+                return if source.same_object_at_path(&moved) {
+                    Ok(moved)
+                } else {
+                    Err(TrashFailure::Uncertain)
+                };
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                if source.matches_path_native(path) != ImageSourceMatch::Same {
+                    return Err(TrashFailure::Uncertain);
+                }
+            }
+            Err(_) if check_source(path, source).is_err() => return Err(TrashFailure::Uncertain),
+            Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {
+                return Err(TrashFailure::Unavailable);
+            }
+            Err(error) => {
+                return Err(
+                    posix_failure(error.raw_os_error().unwrap_or_default()).with_source_present()
+                );
+            }
+        }
+    }
+    Err(TrashFailure::Unavailable)
+}
+
+/// Restore only the retained item. A rename cannot copy between volumes
+/// if the destination mount has changed since the receipt was issued.
 pub(crate) fn restore_from_trash(
     trashed_path: &Path,
     original_path: &Path,
-) -> Result<(), crate::curate::TrashRestoreError> {
-    objc2::rc::autoreleasepool(|_| {
-        match std::fs::symlink_metadata(original_path) {
-            Ok(_) => return Err(crate::curate::TrashRestoreError::DestinationOccupied),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-                return Err(crate::curate::TrashRestoreError::AccessDenied);
-            }
-            Err(_) => return Err(crate::curate::TrashRestoreError::OperationFailed),
-        }
-
-        let source =
-            file_url(trashed_path).map_err(|_| crate::curate::TrashRestoreError::InvalidReceipt)?;
-        let destination = file_url(original_path)
-            .map_err(|_| crate::curate::TrashRestoreError::InvalidReceipt)?;
-        NSFileManager::defaultManager()
-            .moveItemAtURL_toURL_error(&source, &destination)
-            .map_err(|_| crate::curate::TrashRestoreError::OperationFailed)
-    })
+    source: &ImageSource,
+) -> Result<(), TrashRestoreError> {
+    let from = CString::new(trashed_path.as_os_str().as_bytes())
+        .map_err(|_| TrashRestoreError::InvalidReceipt)?;
+    let to = CString::new(original_path.as_os_str().as_bytes())
+        .map_err(|_| TrashRestoreError::InvalidReceipt)?;
+    if !source.same_object_at_path(trashed_path) {
+        return Err(TrashRestoreError::InvalidReceipt);
+    }
+    // SAFETY: both paths are NUL-terminated for this call. RENAME_EXCL
+    // atomically rejects an occupied destination. Do not open the Trash
+    // directory itself, which would require wider access than this receipt.
+    if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) } != 0 {
+        let error = std::io::Error::last_os_error();
+        let failure = match error.raw_os_error() {
+            Some(libc::EEXIST) => TrashRestoreError::DestinationOccupied,
+            Some(libc::EACCES | libc::EPERM | libc::EROFS) => TrashRestoreError::AccessDenied,
+            Some(libc::EXDEV | libc::ENOTSUP | libc::EOPNOTSUPP) => TrashRestoreError::Unsupported,
+            _ => TrashRestoreError::OperationFailed,
+        };
+        return Err(failure.after_move_error(source.same_object_at_path(trashed_path)));
+    }
+    if source.same_object_at_path(original_path) {
+        Ok(())
+    } else {
+        Err(TrashRestoreError::InvalidReceipt)
+    }
 }
 
 /// Ask the user which application should open `path`, then hand the original
@@ -237,6 +436,95 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use objc2_foundation::NSArray;
+
+    #[test]
+    fn errors_respect_native_domains_and_operation_phase() {
+        use super::{TrashFailure, lookup_failure, native_code};
+        use objc2_foundation as ns;
+
+        let cocoa = ns::NSString::from_str("NSCocoaErrorDomain");
+        let posix = ns::NSString::from_str("NSPOSIXErrorDomain");
+        let other = ns::NSString::from_str("UnknownDomain");
+        assert_eq!(
+            native_code(&cocoa, ns::NSFileWriteVolumeReadOnlyError),
+            TrashFailure::Denied
+        );
+        assert_eq!(
+            native_code(&posix, libc::EBUSY as isize),
+            TrashFailure::Busy
+        );
+        assert_eq!(
+            native_code(&posix, libc::EXDEV as isize),
+            TrashFailure::Unavailable
+        );
+        assert_eq!(
+            native_code(&other, ns::NSFileWriteNoPermissionError),
+            TrashFailure::Uncertain
+        );
+        let missing = native_code(&cocoa, ns::NSFileReadNoSuchFileError);
+        assert_eq!(missing, TrashFailure::Missing);
+        assert_eq!(lookup_failure(missing), TrashFailure::Unavailable);
+        assert_eq!(
+            lookup_failure(TrashFailure::Uncertain),
+            TrashFailure::Unavailable
+        );
+    }
+
+    #[test]
+    fn external_route_rejects_unknown_device_shared_target_and_swapped_source() {
+        use super::{ImageSource, TrashFailure, check_volume, move_on_other_volume};
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        assert_eq!(check_volume(0, 0), Err(TrashFailure::Unavailable));
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("image.png");
+        let trash = root.path().join("trash");
+        std::fs::create_dir(&trash).unwrap();
+        std::fs::write(&path, b"original").unwrap();
+        let source = ImageSource::open(&path).unwrap();
+        let device = path.metadata().unwrap().dev();
+        let attempt = |dev| move_on_other_volume(&path, &source, &trash, dev);
+        std::fs::set_permissions(&trash, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(attempt(device), Err(TrashFailure::Unavailable));
+        std::fs::set_permissions(&trash, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(attempt(device ^ 1), Err(TrashFailure::Unavailable));
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        std::fs::rename(&path, root.path().join("retained.png")).unwrap();
+        std::fs::write(&path, b"replacement").unwrap();
+        assert_eq!(attempt(device), Err(TrashFailure::Unavailable));
+        assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
+        assert_eq!(std::fs::read_dir(trash).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn external_route_and_restore_do_not_replace_collisions() {
+        use super::{ImageSource, TrashRestoreError, move_on_other_volume, restore_from_trash};
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("photo.png");
+        let trash = root.path().join("trash");
+        std::fs::create_dir(&trash).unwrap();
+        std::fs::set_permissions(&trash, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let previous = trash.join("photo.png");
+        std::fs::write(&previous, b"older").unwrap();
+        std::fs::write(&path, b"original").unwrap();
+        let source = ImageSource::open(&path).unwrap();
+        let moved =
+            move_on_other_volume(&path, &source, &trash, path.metadata().unwrap().dev()).unwrap();
+        assert_ne!(moved, previous);
+        std::fs::write(&path, b"newer").unwrap();
+        assert_eq!(
+            restore_from_trash(&moved, &path, &source),
+            Err(TrashRestoreError::DestinationOccupied)
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"newer");
+        std::fs::rename(&path, root.path().join("other.png")).unwrap();
+        restore_from_trash(&moved, &path, &source).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        assert_eq!(std::fs::read(previous).unwrap(), b"older");
+        assert!(!moved.exists());
+    }
 
     #[test]
     fn file_url_round_trip_preserves_non_utf8_path_bytes() {

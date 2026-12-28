@@ -151,6 +151,8 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSArray",
     "NSError",
     "NSFileManager",
+    "FoundationErrors",
+    "NSPathUtilities",
     "NSLocale",
     "NSObject",
     "NSString",

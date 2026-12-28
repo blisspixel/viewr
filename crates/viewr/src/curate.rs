@@ -1,6 +1,6 @@
 //! Source-bound Trash, permanent delete, and exact-receipt restore.
 //!
-//! Default deletes use the platform recycle bin via the `trash` crate (never a
+//! Default deletes use the platform recycle bin with volume guards (never a
 //! raw unlink). Permanent delete is opt-in and should only run after an explicit
 //! confirmation in the UI.
 
@@ -19,6 +19,44 @@ use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+#[cfg(target_os = "linux")]
+mod linux_volume;
+#[cfg(target_os = "windows")]
+mod windows_volume;
+
+/// Platform errors are never displayed verbatim. A provider can fail even
+/// after it has accepted the move, in which case the folder must be reviewed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TrashFailure {
+    Unavailable,
+    Denied,
+    Busy,
+    Missing,
+    Uncertain,
+}
+
+impl TrashFailure {
+    /// A native error may refer to a missing destination even when it
+    /// nominally reports a missing source.
+    #[cfg(any(test, target_os = "windows", target_os = "macos"))]
+    pub(crate) const fn with_source_present(self) -> Self {
+        match self {
+            Self::Missing => Self::Unavailable,
+            other => other,
+        }
+    }
+
+    const fn category(self) -> &'static str {
+        match self {
+            Self::Unavailable => "trash_unavailable",
+            Self::Denied => "trash_access_denied",
+            Self::Busy => "trash_busy",
+            Self::Missing => "trash_source_missing",
+            Self::Uncertain => "trash_outcome_unknown",
+        }
+    }
+}
 
 /// Record of a successful trash operation, enough to attempt undo.
 #[derive(Debug, Clone)]
@@ -223,6 +261,16 @@ pub(crate) enum TrashRestoreDisposition {
 }
 
 impl TrashRestoreError {
+    /// A provider can report an error after it has committed a restore.
+    /// Never offer a retry against an item that cannot be verified in Trash.
+    pub(crate) const fn after_move_error(self, still_in_trash: bool) -> Self {
+        if still_in_trash {
+            self
+        } else {
+            Self::InvalidReceipt
+        }
+    }
+
     #[must_use]
     pub(crate) const fn disposition(self) -> TrashRestoreDisposition {
         match self {
@@ -278,6 +326,20 @@ pub(crate) struct TrashRestoreOutcome {
 }
 
 impl TrashRestoreOutcome {
+    /// A consumed receipt can leave an empty playlist without an anchor.
+    /// Use the original location only for a rescan in the same folder scope.
+    pub(crate) fn reconciliation_path(&self) -> Option<&Path> {
+        self.failures
+            .iter()
+            .find(|failure| {
+                matches!(
+                    failure.error.disposition(),
+                    TrashRestoreDisposition::ManualReview | TrashRestoreDisposition::Terminal
+                )
+            })
+            .map(|failure| failure.record.receipt.original_path())
+    }
+
     #[must_use]
     pub(crate) fn failure_count(&self, disposition: TrashRestoreDisposition) -> usize {
         self.failures
@@ -360,7 +422,7 @@ pub(crate) fn rebase_trashed_file_indices_after_current_removals(
     }
 }
 
-/// Why a source-bound destructive action did not reach its filesystem sink.
+/// Why a source-bound action failed or could not be confirmed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum GuardedActionError {
     /// The pathname no longer identifies the accepted presentation source.
@@ -373,6 +435,7 @@ pub(crate) enum GuardedActionError {
     Unavailable,
     /// Source identity matched, but the platform operation failed.
     OperationFailed(String),
+    Trash(TrashFailure),
 }
 
 impl GuardedActionError {
@@ -385,6 +448,7 @@ impl GuardedActionError {
             Self::Unsupported => "unsupported",
             Self::Unavailable => "identity_unavailable",
             Self::OperationFailed(_) => "operation_failed",
+            Self::Trash(error) => error.category(),
         }
     }
 }
@@ -435,17 +499,7 @@ pub fn move_to_trash(path: &Path) -> Result<TrashReceipt, String> {
         crate::fs::ImageSource::open(path)
             .map_err(|error| file_access_failure(error.kind()).to_owned())?,
     );
-    source_bound_trash_with(
-        path,
-        &source,
-        TrashReceiptCapture::new,
-        |path, source, _receipt_capture| {
-            let mut receipt = move_to_trash_unbound(path, source)?;
-            TrashReceiptCapture::bind_receipts(std::iter::once(&mut receipt));
-            Ok(receipt)
-        },
-    )
-    .map_err(|error| match error {
+    move_source_to_trash(path, &source).map_err(|error| match error {
         GuardedActionError::OperationFailed(message) => message,
         other => other.category().to_owned(),
     })
@@ -454,13 +508,18 @@ pub fn move_to_trash(path: &Path) -> Result<TrashReceipt, String> {
 fn move_to_trash_unbound(
     path: &Path,
     restore_source: Arc<crate::fs::ImageSource>,
-) -> Result<TrashReceipt, String> {
-    let original_path = crate::fs::canonical_existing_file_path(path)
-        .map_err(|error| file_access_failure(error.kind()).to_owned())?;
+) -> Result<TrashReceipt, TrashFailure> {
+    let original_path =
+        crate::fs::canonical_existing_file_path(path).map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => TrashFailure::Missing,
+            std::io::ErrorKind::PermissionDenied => TrashFailure::Denied,
+            std::io::ErrorKind::ResourceBusy => TrashFailure::Busy,
+            _ => TrashFailure::Unavailable,
+        })?;
 
     #[cfg(target_os = "macos")]
     let (trashed_path, capture_status) = {
-        let trashed_path = crate::macos::move_to_trash(&original_path)?;
+        let trashed_path = crate::macos::move_to_trash(&original_path, &restore_source)?;
         if restore_source.same_object_at_path(&trashed_path) {
             (Some(trashed_path), TrashReceiptCaptureStatus::Bound)
         } else {
@@ -468,11 +527,16 @@ fn move_to_trash_unbound(
         }
     };
 
+    #[cfg(target_os = "linux")]
+    let platform_id = Some(linux_volume::move_file(&original_path, &restore_source)?);
+    #[cfg(not(target_os = "linux"))]
+    let platform_id = None;
+    #[cfg(target_os = "windows")]
+    windows_volume::move_file(&original_path, &restore_source)?;
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    return Err(TrashFailure::Unavailable);
     #[cfg(not(target_os = "macos"))]
-    let trashed_path = {
-        trash::delete(&original_path).map_err(|error| trash_error_message(&error))?;
-        None
-    };
+    let trashed_path = None;
 
     #[cfg(not(target_os = "macos"))]
     let capture_status = if cfg!(any(
@@ -492,7 +556,7 @@ fn move_to_trash_unbound(
     Ok(TrashReceipt {
         original_path,
         trashed_path,
-        platform_id: None,
+        platform_id,
         restore_source: Some(restore_source),
         capture_status,
     })
@@ -531,14 +595,19 @@ impl TrashReceiptCapture {
         #[cfg(target_os = "linux")]
         {
             let receipts_vec: Vec<&'a mut TrashReceipt> = receipts.into_iter().collect();
-            let original_paths: Vec<PathBuf> = receipts_vec
+            let items = receipts_vec
                 .iter()
-                .map(|receipt| receipt.original_path.clone())
-                .collect();
-            Self::bind_receipts_with(receipts_vec, || {
-                let refs: Vec<&Path> = original_paths.iter().map(PathBuf::as_path).collect();
-                linux_list_trash_for_paths(&refs)
-            });
+                .map(|receipt| {
+                    let path = Path::new(
+                        receipt
+                            .platform_id
+                            .as_ref()
+                            .ok_or(TrashRestoreError::InvalidReceipt)?,
+                    );
+                    parse_trashinfo_file(path, derive_trashinfo_relative_base(path).as_deref())
+                })
+                .collect::<Result<Vec<_>, _>>();
+            Self::bind_receipts_with(receipts_vec, || items);
         }
 
         #[cfg(all(
@@ -612,11 +681,11 @@ fn source_bound_trash_with<T>(
     path: &Path,
     source: &Arc<crate::fs::ImageSource>,
     prepare: impl FnOnce() -> T,
-    trash: impl FnOnce(&Path, Arc<crate::fs::ImageSource>, T) -> Result<TrashReceipt, String>,
+    trash: impl FnOnce(&Path, Arc<crate::fs::ImageSource>, T) -> Result<TrashReceipt, TrashFailure>,
 ) -> Result<TrashReceipt, GuardedActionError> {
     let prepared = prepare();
     verify_accepted_source(path, source)?;
-    trash(path, Arc::clone(source), prepared).map_err(GuardedActionError::OperationFailed)
+    trash(path, Arc::clone(source), prepared).map_err(GuardedActionError::Trash)
 }
 
 /// Move the current entry to Trash only if it is still the accepted source.
@@ -871,7 +940,7 @@ fn restore_from_trash_platform(receipt: &TrashReceipt) -> Result<(), TrashRestor
     if !restore_source.same_object_at_path(trashed_path) {
         return Err(TrashRestoreError::InvalidReceipt);
     }
-    crate::macos::restore_from_trash(trashed_path, &receipt.original_path)
+    crate::macos::restore_from_trash(trashed_path, &receipt.original_path, restore_source)
 }
 
 #[cfg(any(
@@ -910,79 +979,23 @@ fn restore_from_trash_platform(receipt: &TrashReceipt) -> Result<(), TrashRestor
         return Err(TrashRestoreError::InvalidReceipt);
     }
     let relative_base = derive_trashinfo_relative_base(info_path);
-    let item = parse_trashinfo_file(info_path, relative_base.as_deref())?;
+    let (item, info_file) = open_trashinfo_file(info_path, relative_base.as_deref())?;
     if !same_trash_origin(&receipt.original_path, &item.original_path()) {
         return Err(TrashRestoreError::InvalidReceipt);
     }
     if !trash_item_matches_source(&item, restore_source) {
         return Err(TrashRestoreError::InvalidReceipt);
     }
-    let item = restore_item_at_receipt(item, receipt);
-    trash::os_limited::restore_all([item]).map_err(|error| trash_restore_error(&error))
+    linux_volume::restore(
+        info_path,
+        &info_file,
+        &receipt.original_path,
+        restore_source,
+    )
 }
 
 #[cfg(target_os = "linux")]
 const MAX_TRASHINFO_BYTES: u64 = 64 * 1024;
-
-#[cfg(target_os = "linux")]
-fn linux_list_trash_for_paths(paths: &[&Path]) -> Result<Vec<trash::TrashItem>, ()> {
-    use std::os::unix::fs::MetadataExt;
-
-    let uid = std::fs::metadata("/proc/self")
-        .map(|meta| meta.uid())
-        .map_err(|_| ())?;
-    // Reading /proc/mounts as raw bytes avoids dropping the table on non-UTF-8 lines
-    // and never stats or blocks on unrelated FUSE/network mounts.
-    let mounts_bytes = std::fs::read("/proc/mounts").unwrap_or_default();
-    let mounts = parse_proc_mounts(&mounts_bytes);
-    let home = linux_home_trash_dir();
-    let candidates = candidate_trash_dirs_for_paths(paths, home, &mounts, uid);
-    if candidates.is_empty() {
-        return Err(());
-    }
-    let expected_names: HashSet<&OsStr> =
-        paths.iter().filter_map(|path| path.file_name()).collect();
-    let expected_mounts: Vec<&Path> = mounts
-        .iter()
-        .map(PathBuf::as_path)
-        .filter(|mount| {
-            paths
-                .iter()
-                .any(|path| longest_mount_prefix(path, &mounts) == Some(*mount))
-        })
-        .collect();
-    let mut items = Vec::new();
-    let mut read_any_dir = false;
-    for (trash_dir, relative_base) in candidates {
-        let info_dir = trash_dir.join("info");
-        let Ok(entries) = std::fs::read_dir(&info_dir) else {
-            continue;
-        };
-        read_any_dir = true;
-        for entry in entries.flatten() {
-            let entry_path = entry.path();
-            if entry_path.extension() != Some(OsStr::new("trashinfo")) {
-                continue;
-            }
-            let Ok(item) = parse_trashinfo_file(&entry_path, relative_base.as_deref()) else {
-                continue;
-            };
-            // Filter in memory before classify_trash_item_id calls canonicalize(),
-            // so unrelated home-trash entries pointing at hung remote mounts are untouched.
-            if !expected_names.contains(item.name.as_os_str()) {
-                continue;
-            }
-            if !expected_mounts.is_empty() {
-                let item_mount = longest_mount_prefix(&item.original_path(), &mounts);
-                if item_mount.is_some_and(|mount| !expected_mounts.contains(&mount)) {
-                    continue;
-                }
-            }
-            items.push(item);
-        }
-    }
-    if read_any_dir { Ok(items) } else { Err(()) }
-}
 
 #[cfg(target_os = "linux")]
 fn linux_home_trash_dir() -> Option<PathBuf> {
@@ -1112,10 +1125,11 @@ fn candidate_trash_dirs_for_paths(
             && (meta.mode() & 0o1000) != 0
         {
             let shared_user = shared_root.join(uid.to_string());
-            if let Ok(user_meta) = std::fs::symlink_metadata(&shared_user)
-                && user_meta.is_dir()
-                && user_meta.uid() == uid
-            {
+            let usable = match std::fs::symlink_metadata(&shared_user) {
+                Ok(meta) => meta.is_dir() && meta.uid() == uid,
+                Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+            };
+            if usable {
                 push_unique(shared_user, Some(topdir.to_path_buf()));
             }
         }
@@ -1242,6 +1256,14 @@ fn parse_trashinfo_file(
     info_path: &Path,
     relative_base: Option<&Path>,
 ) -> Result<trash::TrashItem, TrashRestoreError> {
+    open_trashinfo_file(info_path, relative_base).map(|(item, _)| item)
+}
+
+#[cfg(target_os = "linux")]
+fn open_trashinfo_file(
+    info_path: &Path,
+    relative_base: Option<&Path>,
+) -> Result<(trash::TrashItem, std::fs::File), TrashRestoreError> {
     use std::io::Read;
     use std::os::unix::ffi::OsStringExt;
 
@@ -1263,7 +1285,8 @@ fn parse_trashinfo_file(
         }
     })?;
     let mut contents = String::new();
-    file.take(MAX_TRASHINFO_BYTES + 1)
+    (&file)
+        .take(MAX_TRASHINFO_BYTES + 1)
         .read_to_string(&mut contents)
         .map_err(|_| TrashRestoreError::InvalidReceipt)?;
     if contents.len() as u64 > MAX_TRASHINFO_BYTES {
@@ -1313,12 +1336,15 @@ fn parse_trashinfo_file(
         .parent()
         .ok_or(TrashRestoreError::InvalidReceipt)?
         .to_path_buf();
-    Ok(trash::TrashItem {
-        id: info_path.as_os_str().to_os_string(),
-        name,
-        original_parent,
-        time_deleted: time_deleted.unwrap_or(0),
-    })
+    Ok((
+        trash::TrashItem {
+            id: info_path.as_os_str().to_os_string(),
+            name,
+            original_parent,
+            time_deleted: time_deleted.unwrap_or(0),
+        },
+        file,
+    ))
 }
 
 #[cfg(any(
@@ -1347,8 +1373,18 @@ fn restore_from_trash_snapshot(
     if !trash_item_matches_source(&item, restore_source) {
         return Err(TrashRestoreError::InvalidReceipt);
     }
+    #[cfg(target_os = "windows")]
+    windows_volume::check_restore(&receipt.original_path, restore_source)?;
+    let trash_path = trash_item_data_path(&item);
     let item = restore_item_at_receipt(item, receipt);
-    trash::os_limited::restore_all([item]).map_err(|error| trash_restore_error(&error))
+    trash::os_limited::restore_all([item]).map_err(|error| {
+        trash_restore_error(&error)
+            .after_move_error(restore_source.same_object_at_path(&trash_path))
+    })?;
+    if !restore_source.same_object_at_path(&receipt.original_path) {
+        return Err(TrashRestoreError::InvalidReceipt);
+    }
+    Ok(())
 }
 
 /// Restore to the receipt path, not the name the platform listing reported.
@@ -1365,6 +1401,7 @@ fn restore_from_trash_snapshot(
         not(target_os = "android")
     )
 ))]
+#[cfg(any(test, not(target_os = "linux")))]
 fn restore_item_at_receipt(mut item: trash::TrashItem, receipt: &TrashReceipt) -> trash::TrashItem {
     let original = restore_destination_path(receipt.original_path());
     if let (Some(parent), Some(name)) = (original.parent(), original.file_name())
@@ -1392,6 +1429,7 @@ fn windows_shell_path(path: &Path) -> PathBuf {
         not(target_os = "android")
     )
 ))]
+#[cfg(any(test, not(target_os = "linux")))]
 fn restore_destination_path(path: &Path) -> PathBuf {
     #[cfg(target_os = "windows")]
     {
@@ -1456,37 +1494,6 @@ fn take_exact_trash_item(
     Ok(items.swap_remove(index))
 }
 
-#[cfg(not(target_os = "macos"))]
-fn trash_error_message(error: &trash::Error) -> String {
-    match error {
-        trash::Error::Unknown { .. } => "the system Trash operation failed".to_owned(),
-        trash::Error::Os { code, .. } => {
-            let kind = std::io::Error::from_raw_os_error(*code).kind();
-            file_access_failure(kind).to_owned()
-        }
-        #[cfg(all(
-            unix,
-            not(target_os = "macos"),
-            not(target_os = "ios"),
-            not(target_os = "android")
-        ))]
-        trash::Error::FileSystem { source, .. } => file_access_failure(source.kind()).to_owned(),
-        trash::Error::TargetedRoot => "system root items cannot be moved to Trash".to_owned(),
-        trash::Error::CouldNotAccess { .. } | trash::Error::CanonicalizePath { .. } => {
-            "the file is unavailable or access was denied".to_owned()
-        }
-        trash::Error::ConvertOsString { .. } => {
-            "the file name is not supported by system Trash".to_owned()
-        }
-        trash::Error::RestoreCollision { .. } => {
-            "the original folder already contains an item with that name".to_owned()
-        }
-        trash::Error::RestoreTwins { .. } => {
-            "multiple matching Trash items prevent a safe restore".to_owned()
-        }
-    }
-}
-
 #[cfg(any(
     target_os = "windows",
     all(
@@ -1496,10 +1503,18 @@ fn trash_error_message(error: &trash::Error) -> String {
         not(target_os = "android")
     )
 ))]
+#[cfg(any(test, not(target_os = "linux")))]
 fn trash_restore_error(error: &trash::Error) -> TrashRestoreError {
     match error {
         trash::Error::Os { code, .. } => {
-            restore_io_error(std::io::Error::from_raw_os_error(*code).kind())
+            #[cfg(target_os = "windows")]
+            {
+                windows_volume::restore_error(*code)
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                restore_io_error(std::io::Error::from_raw_os_error(*code).kind())
+            }
         }
         #[cfg(all(
             unix,
@@ -1528,6 +1543,7 @@ fn trash_restore_error(error: &trash::Error) -> TrashRestoreError {
         not(target_os = "android")
     )
 ))]
+#[cfg(not(target_os = "windows"))]
 const fn restore_io_error(kind: std::io::ErrorKind) -> TrashRestoreError {
     match kind {
         std::io::ErrorKind::PermissionDenied => TrashRestoreError::AccessDenied,
@@ -1873,7 +1889,7 @@ mod tests {
                 std::fs::rename(&path, &original).unwrap();
                 std::fs::write(&path, b"replacement during receipt preparation").unwrap();
             },
-            |_, _, ()| -> Result<TrashReceipt, String> {
+            |_, _, ()| -> Result<TrashReceipt, super::TrashFailure> {
                 sink_calls += 1;
                 panic!("a preparation-window replacement must not reach Trash")
             },
@@ -1970,7 +1986,7 @@ mod tests {
             })
             .collect();
 
-        let outcome = restore_trash_batch_with(records, |receipt| {
+        let mut outcome = restore_trash_batch_with(records, |receipt| {
             if receipt.original_path() == Path::new("blocked.jpg") {
                 Err(super::TrashRestoreError::DestinationOccupied)
             } else {
@@ -1995,6 +2011,12 @@ mod tests {
         assert_eq!(
             outcome.first_failure(),
             Some(super::TrashRestoreError::DestinationOccupied)
+        );
+        assert_eq!(outcome.reconciliation_path(), None);
+        outcome.failures[0].error = super::TrashRestoreError::InvalidReceipt;
+        assert_eq!(
+            outcome.reconciliation_path(),
+            Some(Path::new("blocked.jpg"))
         );
     }
 
@@ -2206,6 +2228,35 @@ mod tests {
         assert!(!debug.contains("secret.png"));
     }
 
+    #[test]
+    fn native_restore_errors_require_the_retained_item_before_retry() {
+        use super::{TrashRestoreDisposition as Disposition, TrashRestoreError as Error};
+        for error in [
+            Error::DestinationOccupied,
+            Error::AccessDenied,
+            Error::OperationFailed,
+        ] {
+            assert_eq!(error.after_move_error(true), error);
+            assert_eq!(
+                error.after_move_error(false).disposition(),
+                Disposition::ManualReview
+            );
+        }
+    }
+
+    #[test]
+    fn missing_platform_path_is_not_a_missing_verified_source() {
+        use super::TrashFailure;
+        assert_eq!(
+            TrashFailure::Missing.with_source_present(),
+            TrashFailure::Unavailable
+        );
+        assert_eq!(
+            TrashFailure::Uncertain.with_source_present(),
+            TrashFailure::Uncertain
+        );
+    }
+
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn external_trash_errors_never_expose_payloads_or_paths() {
@@ -2229,7 +2280,7 @@ mod tests {
             },
         ];
         for error in errors {
-            let message = super::trash_error_message(&error);
+            let message = super::trash_restore_error(&error).category();
             assert!(!message.contains("private"));
             assert!(!message.contains('\n'));
             assert!(!message.contains('\u{202e}'));
@@ -2900,7 +2951,13 @@ mod tests {
                 );
                 Some(receipt)
             }
-            Err(GuardedActionError::OperationFailed(_)) => {
+            Err(
+                GuardedActionError::OperationFailed(_)
+                | GuardedActionError::Trash(
+                    super::TrashFailure::Unavailable | super::TrashFailure::Denied,
+                ),
+            ) => {
+                assert!(path.is_file());
                 eprintln!("source-bound Trash API unavailable in this environment");
                 None
             }

@@ -59,7 +59,7 @@ Moving optional C decoders out of the UI process materially reduces blast radius
 | Multi-binary workspace (`viewr` + `viewr-decode`) | Done (feature-gated C backends) |
 | Versioned encoded-input/response/ack frames + bounded pixel-stream IPC | Done; V2 carries ICC/CICP/unknown color status and the worker receives no path |
 | Feature-gated C deps (CI pure-Rust) | Done |
-| OS trash for curation | Done; `trash` crate on Windows/Linux and exact-result `NSFileManager` receipts on macOS |
+| OS trash for curation | Done; [volume-local Trash](DESIGN.md#volume-local-trash) with platform-specific receipt checks |
 | Flatpak manifest (no network) | Exact-set tested 25.08 profile; installs the desktop entry and icon; Linux CI performs an offline Cargo build and worker probe |
 | macOS entitlements (no network) | Main/helper profiles; exact core-format alternate-viewer declaration; native Launch Services delivery; CI builds, ad-hoc signs, and worker-probes a local bundle |
 | Windows AppContainer profile | Empty-capability Appx manifest with exact core-format association; Windows SDK validates a local unsigned MSIX |

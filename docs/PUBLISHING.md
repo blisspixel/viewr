@@ -192,8 +192,9 @@ Four version states must not be conflated:
    currently v0.8.13.
 2. **Workspace version:** the semantic version compiled into `viewr`, used in
    archive names, and recorded in `Cargo.toml` and `Cargo.lock`. It is currently
-   `0.8.13`, published D-Bus and display patch.
-   Previously `0.8.12`, published culling and print patch.
+   `0.8.14`, the Trash and print candidate.
+   Previously `0.8.13`, published D-Bus and display patch.
+   Before that came `0.8.12`, published culling and print patch.
    Before that came `0.8.11`, the published XMP ratings, installers, updater, ZIP verification, crop/edit/heal/print, handle-relative commits, GPU RGBA16F, loupe, X11 ICC, and Compare-upgrade hardening update.
    Before that came `0.8.10`, the published ranged RAW IPC, witness, DCF Adobe RGB, opacity, directory watch, reduced preview upgrade, Print soft-proofing, and RAW+JPEG pair redirect hardening update.
 3. **Candidate identity:** the full commit SHA plus one non-publishing
@@ -457,6 +458,15 @@ The [release notes](releases/v0.8.13.md) cover the Linux D-Bus security fix,
 desktop portal behavior and display profile handling. Native screen-reader,
 monitor and physical print acceptance remain open.
 
+### v0.8.14 patch scope
+
+The [release notes](releases/v0.8.14.md) describe the Linux cross-mount
+Trash fix, Windows and macOS volume checks, single-image removal guards
+and print corrections. The [volume checklist](PRODUCT-QUALITY.md#trash-on-mounted-volumes)
+remains open. The Linux redirect test exercises synthetic files on distinct
+filesystems. It cannot qualify encrypted, virtual or removable volumes.
+The existing publisher, hardware and accessibility gates carry forward.
+
 ## Pre-1.0 release procedure
 
 This is the procedure used for `v0.1.0` and repeated for each later tag. The
@@ -474,7 +484,7 @@ production environment.
    validator when the required platform records are available:
 
    ```text
-   python -B scripts/product_quality_evidence.py gate docs/release-evidence/product-quality/v0.8.13
+   python -B scripts/product_quality_evidence.py gate docs/release-evidence/product-quality/v0.8.14
    ```
 
 2. On a feature branch, make the single version transition described in

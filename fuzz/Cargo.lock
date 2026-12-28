@@ -3786,7 +3786,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "viewr"
-version = "0.8.13"
+version = "0.8.14"
 dependencies = [
  "accesskit_winit",
  "arboard",
@@ -3842,11 +3842,11 @@ dependencies = [
 
 [[package]]
 name = "viewr-protocol"
-version = "0.8.13"
+version = "0.8.14"
 
 [[package]]
 name = "viewr-seccomp"
-version = "0.8.13"
+version = "0.8.14"
 dependencies = [
  "libc",
  "seccompiler",

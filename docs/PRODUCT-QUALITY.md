@@ -537,6 +537,24 @@ unavailable environment open. Never use personal drives.
 | Windows | Local NTFS | Unlocked BitLocker, virtual disk, mounted folder and removable media | Open |
 | macOS | Local APFS | Mounted encrypted disk image and removable media | Open |
 
+### Repeat the Linux redirect test
+
+Run `cargo test --locked -p viewr --test trash_volume -- --nocapture`.
+The child process gets a private home and Trash. Hosted Linux must also
+have a separate writable filesystem at `/dev/shm`. On a local host without
+one, the test reports the missing cross-device case and still checks a
+same-mount symlink, a name collision and the earlier Undo.
+
+On Linux x86-64 at `394a8df76a1724cb860f569f79b55441d5cc4b11`, a local
+probe moved a synthetic image to a private Btrfs Trash. Redirecting the
+data directory through a parent symlink to tmpfs and redirecting Trash
+itself to tmpfs both left a second image unchanged and wrote nothing at
+the destination. A collision on Undo preserved both files. Retrying after
+clearing the collision restored the original bytes and inode. This
+exercised filesystem boundaries without mounting an encrypted volume.
+
+### Native volume checklist
+
 1. Save source hashes and a listing of each disposable Trash. Move a
    control image and verify its sole new receipt, volume and exact Undo.
 2. Keep an earlier Undo available. Exercise absent or unwritable Trash,

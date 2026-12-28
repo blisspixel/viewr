@@ -20,7 +20,7 @@ Two rules hold across every phase:
 | --- | --- |
 | Published install target | Immutable [v0.8.13](https://github.com/blisspixel/viewr/releases/tag/v0.8.13) with Linux D-Bus security and display profile fixes |
 | Workspace version | `0.8.13`, published D-Bus and display patch |
-| Source after that tag | Rust patch updates to thiserror, zune-core and zune-jpeg, CI tooling and [Linux culling evidence](PERFORMANCE.md#linux-candidate-rehearsal-for-v0813). The published binaries remain at the signed tag. |
+| Source after that tag | [Volume-local Trash and Undo](DESIGN.md#volume-local-trash), Rust patch updates to thiserror, zune-core and zune-jpeg, CI tooling and [Linux culling evidence](PERFORMANCE.md#linux-candidate-rehearsal-for-v0813). The published binaries remain at the signed tag. |
 | Active milestone | **v0.9.0** publisher authentication (Windows Authenticode, macOS Developer ID signing and notarization, verified Linux package) plus remaining representative-hardware and assistive-technology acceptance rows |
 | Next version update | Advance to v0.9.0 only in a reviewed release-preparation change after signing credentials and acceptance gates are ready |
 | Next tag allowed | **v0.9.0** after publisher authentication and remaining acceptance gates close. Narrow patches for shipped defects follow the same verification process. |

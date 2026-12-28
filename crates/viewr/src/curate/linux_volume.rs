@@ -210,7 +210,11 @@ impl Trash {
     }
 }
 
-pub(super) fn move_file(path: &Path, source: &ImageSource) -> Result<OsString, Failure> {
+pub(super) fn move_file(
+    path: &Path,
+    source: &ImageSource,
+    home_trash: Option<PathBuf>,
+) -> Result<OsString, Failure> {
     let parent = DirectorySource::open(path.parent().ok_or(Failure::Unavailable)?)
         .map_err(|e| unavailable(&e))?;
     let volume = Volume::open(&parent).map_err(|e| unavailable(&e))?;
@@ -218,8 +222,7 @@ pub(super) fn move_file(path: &Path, source: &ImageSource) -> Result<OsString, F
         return Err(Failure::Unavailable);
     }
     let mounts = super::parse_proc_mounts(&fs::read("/proc/mounts").map_err(|e| unavailable(&e))?);
-    let trash = Trash::prepare(&volume, path, super::linux_home_trash_dir(), &mounts)
-        .map_err(|e| unavailable(&e))?;
+    let trash = Trash::prepare(&volume, path, home_trash, &mounts).map_err(|e| unavailable(&e))?;
     trash.insert(path, source, &parent)
 }
 
@@ -422,5 +425,89 @@ mod tests {
         assert_eq!(fs::read(&occupied).unwrap(), b"existing");
         assert_eq!(fs::read(&path).unwrap(), b"replacement");
         assert_eq!(fs::read_dir(home.join("files")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn redirected_trash_preserves_the_source_and_prior_undo() {
+        use super::super::{TrashReceiptCapture, restore_from_trash, source_bound_trash_with};
+        use std::sync::Arc;
+        let private = tempfile::tempdir().unwrap();
+        let root = private.path().canonicalize().unwrap();
+        let root = root.as_path();
+        let data_path = root.join("parent/data");
+        let data = data_path.as_path();
+        fs::create_dir_all(data).unwrap();
+        let move_to_trash = |path: &Path| {
+            let source = Arc::new(ImageSource::open(path).unwrap());
+            source_bound_trash_with(
+                path,
+                &source,
+                || TrashReceiptCapture {
+                    home_trash: Some(data.join("Trash")),
+                },
+                TrashReceiptCapture::move_and_bind,
+            )
+            .map_err(|error| error.category())
+        };
+        let sandbox = tempfile::tempdir_in(root).unwrap();
+        let first = sandbox.path().join("first.ppm");
+        let second = sandbox.path().join("second.ppm");
+        let bytes = b"P6\n1 1\n255\n\x22\x44\x88";
+        for path in [&first, &second] {
+            fs::write(path, bytes).unwrap();
+        }
+        let inode = first.metadata().unwrap().ino();
+        let receipt = move_to_trash(&first).unwrap();
+        let bin = data.join("Trash/files/first.ppm");
+        assert!(!first.exists());
+        assert_eq!(bin.metadata().unwrap().ino(), inode);
+
+        let saved = sandbox.path().join("saved");
+        let parent = root.join("parent");
+        fs::rename(&parent, &saved).unwrap();
+        // A redirected ancestor still leaves the final directory looking normal.
+        // Exercise a real second device on hosted Linux and where available locally.
+        let other = tempfile::tempdir_in("/dev/shm")
+            .ok()
+            .filter(|dir| dir.path().metadata().unwrap().dev() != root.metadata().unwrap().dev());
+        if let Some(other) = &other {
+            fs::create_dir(other.path().join("data")).unwrap();
+            symlink(other.path(), &parent).unwrap();
+            assert_eq!(move_to_trash(&second).unwrap_err(), "trash_unavailable");
+            assert_eq!(fs::read(&second).unwrap(), bytes);
+            assert_eq!(fs::read_dir(other.path().join("data")).unwrap().count(), 0);
+            fs::remove_file(&parent).unwrap();
+        } else {
+            assert!(
+                std::env::var_os("GITHUB_ACTIONS").is_none(),
+                "hosted Linux requires two filesystems"
+            );
+            eprintln!("No separate writable /dev/shm available for the cross-device case");
+        }
+
+        // Reject a redirected Trash even when it points to the same mount.
+        let decoy = tempfile::tempdir_in(root).unwrap();
+        fs::create_dir(&parent).unwrap();
+        fs::create_dir(data).unwrap();
+        symlink(decoy.path(), data.join("Trash")).unwrap();
+        assert_eq!(move_to_trash(&second).unwrap_err(), "trash_unavailable");
+        assert_eq!(fs::read(&second).unwrap(), bytes);
+        assert_eq!(fs::read_dir(decoy.path()).unwrap().count(), 0);
+        fs::remove_file(data.join("Trash")).unwrap();
+        fs::remove_dir(data).unwrap();
+        fs::remove_dir(&parent).unwrap();
+        fs::rename(saved, &parent).unwrap();
+
+        fs::write(&first, b"collision").unwrap();
+        assert!(restore_from_trash(&receipt).is_err());
+        assert_eq!(fs::read(&first).unwrap(), b"collision");
+        assert_eq!(fs::read(&bin).unwrap(), bytes);
+        fs::remove_file(&first).unwrap();
+        restore_from_trash(&receipt).unwrap();
+        assert_eq!(first.metadata().unwrap().ino(), inode);
+        assert_eq!(fs::read(&first).unwrap(), bytes);
+        for dir in ["Trash/info", "Trash/files"] {
+            assert_eq!(fs::read_dir(data.join(dir)).unwrap().count(), 0);
+        }
     }
 }

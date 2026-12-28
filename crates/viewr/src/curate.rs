@@ -508,6 +508,7 @@ pub fn move_to_trash(path: &Path) -> Result<TrashReceipt, String> {
 fn move_to_trash_unbound(
     path: &Path,
     restore_source: Arc<crate::fs::ImageSource>,
+    #[cfg(target_os = "linux")] home_trash: Option<PathBuf>,
 ) -> Result<TrashReceipt, TrashFailure> {
     let original_path =
         crate::fs::canonical_existing_file_path(path).map_err(|error| match error.kind() {
@@ -528,7 +529,11 @@ fn move_to_trash_unbound(
     };
 
     #[cfg(target_os = "linux")]
-    let platform_id = Some(linux_volume::move_file(&original_path, &restore_source)?);
+    let platform_id = Some(linux_volume::move_file(
+        &original_path,
+        &restore_source,
+        home_trash,
+    )?);
     #[cfg(not(target_os = "linux"))]
     let platform_id = None;
     #[cfg(target_os = "windows")]
@@ -562,16 +567,39 @@ fn move_to_trash_unbound(
     })
 }
 
-/// Captures exact Trash receipts after a move without a pre-move full listing.
-///
-/// Listing the whole Recycle Bin or free-desktop trash twice made every Delete
-/// pay shell enumeration cost proportional to trash size. Capture now does one
-/// post-move list and binds by original path plus retained object identity.
-struct TrashReceiptCapture;
+/// Resolve the Trash environment before the last source check. Linux
+/// reserves an exact receipt. Windows lists the Recycle Bin after the move.
+#[cfg_attr(not(target_os = "linux"), derive(Clone, Copy))]
+struct TrashReceiptCapture {
+    #[cfg(target_os = "linux")]
+    home_trash: Option<PathBuf>,
+}
 
 impl TrashReceiptCapture {
-    const fn new() -> Self {
-        Self
+    fn new() -> Self {
+        Self {
+            #[cfg(target_os = "linux")]
+            home_trash: linux_home_trash_dir(),
+        }
+    }
+
+    fn move_and_bind(
+        path: &Path,
+        source: Arc<crate::fs::ImageSource>,
+        capture: Self,
+    ) -> Result<TrashReceipt, TrashFailure> {
+        let Self {
+            #[cfg(target_os = "linux")]
+            home_trash,
+        } = capture;
+        let mut receipt = move_to_trash_unbound(
+            path,
+            source,
+            #[cfg(target_os = "linux")]
+            home_trash,
+        )?;
+        Self::bind_receipts(std::iter::once(&mut receipt));
+        Ok(receipt)
     }
 
     fn bind_receipts<'a>(receipts: impl IntoIterator<Item = &'a mut TrashReceipt>) {
@@ -700,11 +728,7 @@ pub(crate) fn move_source_to_trash(
         path,
         source,
         TrashReceiptCapture::new,
-        |path, source, _receipt_capture| {
-            let mut receipt = move_to_trash_unbound(path, source)?;
-            TrashReceiptCapture::bind_receipts(std::iter::once(&mut receipt));
-            Ok(receipt)
-        },
+        TrashReceiptCapture::move_and_bind,
     )
 }
 

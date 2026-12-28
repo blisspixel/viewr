@@ -41,11 +41,12 @@ use crate::crop_state::{
 use crate::curate::{GuardedActionError, TrashRestoreDisposition, TrashedFile};
 use crate::curation_state::{
     CurationCloseDisposition, CurationKind, CurationRecovery, CurationTerminalState,
-    GuardedSourceAction, RestoreOutcomeCounts, TrashDrain, TrashQueueProgress, TrashTiming,
-    curation_close_disposition, curation_recovery_message, curation_status,
+    GuardedSourceAction, RestoreOutcomeCounts, TrashAdmission, TrashDrain, TrashQueueProgress,
+    TrashTiming, curation_close_disposition, curation_recovery_message, curation_status,
     guarded_source_action_failure_message, permanent_delete_action, permanent_delete_confirmed,
     permanent_delete_description, permanent_delete_success_message, queued_trash_abandoned_message,
-    removal_unready_message, restore_result_message, single_trash_result_message,
+    queued_trash_spawn_failure, removal_unready_message, restore_result_message,
+    rollback_trash_queue, single_trash_result_message, submit_next_trash, trash_admission,
 };
 use crate::current_work::{
     ActiveModeAllowance, BlockedAction, BrowseTarget, CurrentWork, blocked_action_message,
@@ -819,27 +820,6 @@ struct PendingTrash {
     queued_at: Option<Instant>,
     context: RemovalContext,
     source: Arc<crate::fs::ImageSource>,
-}
-
-/// Bounds path and source-handle retention while still allowing sustained
-/// keyboard curation well ahead of a slow platform Trash implementation.
-const MAX_PENDING_TRASH: usize = 256;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TrashAdmission {
-    Start,
-    Queue,
-    Full,
-    Busy(CurationKind),
-}
-
-const fn trash_admission(active: Option<CurationKind>, pending: usize) -> TrashAdmission {
-    match active {
-        None => TrashAdmission::Start,
-        Some(CurationKind::Trash) if pending < MAX_PENDING_TRASH => TrashAdmission::Queue,
-        Some(CurationKind::Trash) => TrashAdmission::Full,
-        Some(kind) => TrashAdmission::Busy(kind),
-    }
 }
 
 struct AuxiliaryLoadContext {
@@ -8412,14 +8392,14 @@ impl App {
                     log::log_enabled!(log::Level::Info).then(|| TrashTiming::start(Instant::now()));
                 // Drop speculative handles and advance the catalog before the
                 // platform move starts, matching the queued-Trash order.
-                let submitted = pending.context.clone();
-                self.commit_submitted_removal(&submitted);
-                if !self.start_trash_worker(
-                    pending,
-                    tr!("Could not start the move to Trash. Nothing was moved."),
-                ) {
-                    self.revert_submitted_removal(&submitted);
+                self.commit_submitted_removal(&pending.context);
+                if !self.start_trash_worker(&pending) {
+                    self.revert_submitted_removal(&pending.context);
                     self.finish_trash_timing(TrashDrain::SpawnFailed);
+                    self.show_status_toast(
+                        self.language
+                            .localize(tr!("Could not start the move to Trash. Nothing was moved.")),
+                    );
                 }
             }
         }
@@ -8431,73 +8411,46 @@ impl App {
         }
     }
 
-    fn start_trash_worker(
-        &mut self,
-        mut pending: PendingTrash,
-        spawn_failure: &'static str,
-    ) -> bool {
+    fn start_trash_worker(&mut self, pending: &PendingTrash) -> bool {
+        let mut context = pending.context.clone();
         if restore_targets_active_playlist(
             self.playlist.as_ref(),
             self.playlist_scope.as_ref(),
-            pending.context.scope.as_ref(),
+            context.scope.as_ref(),
         ) && let Some(index) = self.playlist.as_ref().and_then(|playlist| {
             playlist
                 .files
                 .iter()
-                .position(|entry| entry == &pending.context.path)
+                .position(|entry| entry == &context.path)
         }) {
-            pending.context.playlist_index = index;
+            context.playlist_index = index;
         }
-        let path = pending.context.path.clone();
-        let source = pending.source;
+        let path = context.path.clone();
+        let source = Arc::clone(&pending.source);
         self.start_curation_worker(
             "viewr-trash-move",
-            CurationContext::Trash(pending.context),
+            CurationContext::Trash(context),
             move || CurationCompletion::Trash {
                 result: crate::curate::move_source_to_trash(&path, &source),
             },
-            spawn_failure,
         )
     }
 
     fn start_next_pending_trash(&mut self) -> TrashQueueProgress {
-        let Some(pending) = self.pending_trash.pop_front() else {
-            return TrashQueueProgress::Finished;
-        };
-        if let (Some(timing), Some(since)) = (&mut self.trash_timing, pending.queued_at) {
-            timing.waited(since, Instant::now());
+        let mut queue = std::mem::take(&mut self.pending_trash);
+        let progress = submit_next_trash(&mut queue, |pending| {
+            if let (Some(timing), Some(since)) = (&mut self.trash_timing, pending.queued_at) {
+                timing.waited(since, Instant::now());
+            }
+            self.start_trash_worker(pending)
+        });
+        self.pending_trash = queue;
+        if progress == TrashQueueProgress::Failed {
+            let not_moved = self.revert_abandoned_trash_queue();
+            log::error!("queued Trash worker spawn failed: not_moved={not_moved}");
+            self.show_status_toast(queued_trash_spawn_failure(self.language, not_moved));
         }
-        let submitted = pending.context.clone();
-        if self.start_trash_worker(
-            pending,
-            tr!("Could not start the next queued move to Trash. That file was not moved."),
-        ) {
-            return TrashQueueProgress::Running;
-        }
-        self.observe_abandoned_trash_wait();
-        let abandoned = std::mem::take(&mut self.pending_trash);
-        for queued in abandoned.iter().rev() {
-            self.revert_submitted_removal(&queued.context);
-        }
-        self.revert_submitted_removal(&submitted);
-        let abandoned = abandoned.len();
-        if abandoned > 0 {
-            log::error!(
-                "queued Trash submissions abandoned after worker spawn failure: count={abandoned}"
-            );
-            let message = if abandoned == 1 {
-                self.language.localize(tr!(
-                    "Could not continue moving files to Trash. 1 queued file was not moved."
-                ))
-            } else {
-                self.language.fill(
-                    tr!("Could not continue moving files to Trash. {count} queued files were not moved."),
-                    &[("count", &abandoned.to_string())],
-                )
-            };
-            self.show_toast(message);
-        }
-        TrashQueueProgress::Failed
+        progress
     }
 
     fn observe_abandoned_trash_wait(&mut self) {
@@ -8512,12 +8465,9 @@ impl App {
 
     fn revert_abandoned_trash_queue(&mut self) -> usize {
         self.observe_abandoned_trash_wait();
-        let abandoned = std::mem::take(&mut self.pending_trash);
-        let count = abandoned.len();
-        for queued in abandoned.iter().rev() {
+        rollback_trash_queue(std::mem::take(&mut self.pending_trash), |queued| {
             self.revert_submitted_removal(&queued.context);
-        }
-        count
+        })
     }
 
     fn reconcile_pending_trash_after_terminal(
@@ -8600,7 +8550,6 @@ impl App {
         name: &'static str,
         context: CurationContext,
         work: impl FnOnce() -> CurationCompletion + Send + 'static,
-        spawn_failure: &'static str,
     ) -> bool {
         let kind = context.kind();
         let submitted = context.submitted();
@@ -8610,7 +8559,6 @@ impl App {
         });
         let Ok((result_rx, join)) = spawn else {
             log::error!("curation worker spawn failed: operation={kind:?}, submitted={submitted}");
-            self.show_toast(self.language.localize(spawn_failure));
             return false;
         };
         log::info!("curation worker started: operation={kind:?}, submitted={submitted}");
@@ -10147,20 +10095,21 @@ impl App {
         }
         let removal = self.removal_context_for_path(path.clone());
         let context = CurationContext::PermanentDelete(removal.clone());
-        let started = self.start_curation_worker(
-            "viewr-permanent-delete",
-            context,
-            move || CurationCompletion::PermanentDelete {
+        let started = self.start_curation_worker("viewr-permanent-delete", context, move || {
+            CurationCompletion::PermanentDelete {
                 result: crate::curate::permanent_delete_source(&path, &source),
-            },
-            tr!("Could not start permanent delete. Nothing was deleted."),
-        );
+            }
+        });
         if started {
             self.commit_submitted_removal(&removal);
             self.show_toast(
                 self.language
                     .localize(tr!("Permanently deleting file in the background")),
             );
+        } else {
+            self.show_toast(self.language.localize(tr!(
+                "Could not start permanent delete. Nothing was deleted."
+            )));
         }
     }
 
@@ -17731,31 +17680,6 @@ mod test {
         assert_eq!(trash.removal_path(), Some(Path::new("queued.png")));
         assert_eq!(permanent.removal_path(), Some(Path::new("gone.png")));
         assert_eq!(restore.removal_path(), None);
-    }
-
-    #[test]
-    fn repeated_trash_admission_is_bounded_and_excludes_other_curation() {
-        assert_eq!(trash_admission(None, 0), TrashAdmission::Start);
-        assert_eq!(
-            trash_admission(Some(CurationKind::Trash), 0),
-            TrashAdmission::Queue
-        );
-        assert_eq!(
-            trash_admission(Some(CurationKind::Trash), MAX_PENDING_TRASH - 1),
-            TrashAdmission::Queue
-        );
-        assert_eq!(
-            trash_admission(Some(CurationKind::Trash), MAX_PENDING_TRASH),
-            TrashAdmission::Full
-        );
-        assert_eq!(
-            trash_admission(Some(CurationKind::Restore), 0),
-            TrashAdmission::Busy(CurationKind::Restore)
-        );
-        assert_eq!(
-            trash_admission(Some(CurationKind::PermanentDelete), 0),
-            TrashAdmission::Busy(CurationKind::PermanentDelete)
-        );
     }
 
     #[test]

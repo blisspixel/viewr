@@ -1,9 +1,10 @@
 //! Pure lifecycle policy for source-removing curation operations.
 //!
 //! The event loop owns workers, paths, playlist state, and recovery application.
-//! This module owns only deterministic recovery priority, close decisions, and
+//! This module owns queue policy, recovery priority, close decisions, and
 //! user-facing status derived from immutable facts.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use crate::curate::{GuardedActionError, TrashFailure, TrashRestoreError};
@@ -323,6 +324,72 @@ impl TrashTiming {
             self.moved,
             self.max_wait.as_millis(),
             now.saturating_duration_since(self.first).as_millis()
+        )
+    }
+}
+
+/// Bounds path and source-handle retention while still allowing sustained
+/// keyboard curation well ahead of a slow platform Trash implementation.
+const MAX_PENDING_TRASH: usize = 256;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TrashAdmission {
+    Start,
+    Queue,
+    Full,
+    Busy(CurationKind),
+}
+
+#[must_use]
+pub(crate) const fn trash_admission(
+    active: Option<CurationKind>,
+    pending: usize,
+) -> TrashAdmission {
+    match active {
+        None => TrashAdmission::Start,
+        Some(CurationKind::Trash) if pending < MAX_PENDING_TRASH => TrashAdmission::Queue,
+        Some(CurationKind::Trash) => TrashAdmission::Full,
+        Some(kind) => TrashAdmission::Busy(kind),
+    }
+}
+
+/// Only consume the oldest request after the worker accepts it. A failed
+/// submission stays in the queue for the same rollback as the untried tail.
+#[must_use]
+pub(crate) fn submit_next_trash<T>(
+    queue: &mut VecDeque<T>,
+    submit: impl FnOnce(&T) -> bool,
+) -> TrashQueueProgress {
+    let Some(next) = queue.front() else {
+        return TrashQueueProgress::Finished;
+    };
+    if !submit(next) {
+        return TrashQueueProgress::Failed;
+    }
+    let _ = queue.pop_front();
+    TrashQueueProgress::Running
+}
+
+/// Indices were captured as the catalog shrank. Reinsert in reverse order.
+#[must_use]
+pub(crate) fn rollback_trash_queue<T>(queue: VecDeque<T>, mut revert: impl FnMut(T)) -> usize {
+    let count = queue.len();
+    for pending in queue.into_iter().rev() {
+        revert(pending);
+    }
+    count
+}
+
+#[must_use]
+pub(crate) fn queued_trash_spawn_failure(language: Language, not_moved: usize) -> Localized {
+    if not_moved == 1 {
+        language.localize(tr!(
+            "Could not continue moving files to Trash. 1 queued file was not moved."
+        ))
+    } else {
+        language.fill(
+            tr!("Could not continue moving files to Trash. {count} queued files were not moved."),
+            &[("count", &not_moved.to_string())],
         )
     }
 }
@@ -740,6 +807,117 @@ pub(crate) fn restore_result_message(language: Language, counts: RestoreOutcomeC
 mod tests {
     use super::*;
     use crate::locale::is_cataloged;
+
+    #[test]
+    fn repeated_trash_admission_is_bounded_and_excludes_other_curation() {
+        assert_eq!(trash_admission(None, 0), TrashAdmission::Start);
+        assert_eq!(
+            trash_admission(Some(CurationKind::Trash), 0),
+            TrashAdmission::Queue
+        );
+        assert_eq!(
+            trash_admission(Some(CurationKind::Trash), MAX_PENDING_TRASH - 1),
+            TrashAdmission::Queue
+        );
+        assert_eq!(
+            trash_admission(Some(CurationKind::Trash), MAX_PENDING_TRASH),
+            TrashAdmission::Full
+        );
+        assert_eq!(
+            trash_admission(Some(CurationKind::Restore), 0),
+            TrashAdmission::Busy(CurationKind::Restore)
+        );
+        assert_eq!(
+            trash_admission(Some(CurationKind::PermanentDelete), 0),
+            TrashAdmission::Busy(CurationKind::PermanentDelete)
+        );
+    }
+
+    #[test]
+    fn successful_submission_consumes_only_the_oldest_request() {
+        let mut queue = VecDeque::from([1, 2]);
+        for expected in [1, 2] {
+            assert_eq!(
+                submit_next_trash(&mut queue, |next| *next == expected),
+                TrashQueueProgress::Running
+            );
+        }
+        assert_eq!(
+            submit_next_trash(&mut queue, |_| panic!("empty queue")),
+            TrashQueueProgress::Finished
+        );
+    }
+
+    #[test]
+    fn rejected_submission_restores_every_unmoved_photo_and_reports_the_whole_queue() {
+        use crate::playlist::Playlist;
+        use crate::ratings::{Rating, RatingState};
+        use std::path::PathBuf;
+
+        for depth in [1, 2, MAX_PENDING_TRASH] {
+            let files: Vec<_> = (0..depth + 2)
+                .map(|n| PathBuf::from(format!("{n}.jpg")))
+                .collect();
+            let mut playlist = Playlist::new(files.clone(), 0);
+            let rating = |i: usize| RatingState::Rated(Rating::ALL[i % Rating::ALL.len()]);
+            for (i, path) in files.iter().enumerate() {
+                assert!(playlist.set_rating(path, rating(i)));
+            }
+            let now = Instant::now();
+            let mut timing = TrashTiming::start(now);
+            playlist.remove_paths(&files[..1], 0);
+            let mut queue = VecDeque::new();
+            for path in &files[1..=depth] {
+                assert_eq!(
+                    trash_admission(Some(CurationKind::Trash), queue.len()),
+                    TrashAdmission::Queue
+                );
+                queue.push_back((path.clone(), playlist.rating_at(0)));
+                timing.queued(queue.len());
+                playlist.remove_paths(std::slice::from_ref(path), 0);
+            }
+            if depth == MAX_PENDING_TRASH {
+                assert_eq!(
+                    trash_admission(Some(CurationKind::Trash), queue.len()),
+                    TrashAdmission::Full
+                );
+            }
+            timing.moved();
+            let mut attempts = Vec::new();
+            assert_eq!(
+                submit_next_trash(&mut queue, |(path, _)| {
+                    attempts.push(path.clone());
+                    false
+                }),
+                TrashQueueProgress::Failed
+            );
+            let not_moved = rollback_trash_queue(queue, |(path, state)| {
+                playlist.insert_path(0, path, state, None);
+            });
+            assert_eq!(attempts, files[1..2]);
+            assert_eq!(playlist.files, files[1..]);
+            assert_eq!(playlist.files[playlist.index], files[depth + 1]);
+            for index in 0..=depth {
+                assert_eq!(playlist.rating_at(index), rating(index + 1));
+            }
+            assert_eq!(not_moved, depth);
+            let message = queued_trash_spawn_failure(EN, not_moved);
+            let suffix = if depth == 1 {
+                "1 queued file was not moved.".to_owned()
+            } else {
+                format!("{depth} queued files were not moved.")
+            };
+            assert!(message.as_str().ends_with(&suffix));
+            assert!(
+                timing
+                    .report(TrashDrain::SpawnFailed, now)
+                    .contains(&format!(
+                        "moved=1, failed=0, spawn_failed=1, unknown=0, abandoned={},",
+                        depth - 1
+                    ))
+            );
+        }
+    }
 
     #[test]
     fn trash_timing_counts_only_reconciled_moves_and_tracks_longest_wait() {

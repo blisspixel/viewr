@@ -309,6 +309,13 @@ class DocumentationTests(unittest.TestCase):
                 "notarized",
                 "Representative-hardware",
             ),
+            "docs/releases/v0.8.13.md": (
+                "Linux accessibility",
+                "GitHub build-provenance",
+                "not Authenticode-signed",
+                "notarized",
+                "Representative-hardware",
+            ),
             "docs/releases/v0.8.12.md": (
                 "printable area",
                 "GitHub build-provenance",
@@ -510,6 +517,8 @@ class DocumentationTests(unittest.TestCase):
         )
         self.assertNotIn("`0.8.11`, verified candidate and tag-ready", publishing)
         self.assertNotIn("`0.8.12`, verified candidate and tag-ready", publishing)
+        self.assertNotIn("`0.8.13`, verified candidate and tag-ready", publishing)
+        self.assertIn("`0.8.13`, the Linux D-Bus and display candidate", publishing)
         self.assertIn("`0.8.12`, published culling and print patch", publishing)
         self.assertIn(
             "`0.8.11`, the published XMP ratings, installers, updater, ZIP verification, crop/edit/heal/print, handle-relative commits, GPU RGBA16F, loupe, X11 ICC, and Compare-upgrade hardening update",

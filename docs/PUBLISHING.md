@@ -180,15 +180,19 @@ workflow results, and release assets remain the source of truth:
   [release](https://github.com/blisspixel/viewr/releases/tag/v0.8.12) retains
   the platform signing, print and acceptance limits.
 
+- [x] Publish and verify signed tag `v0.8.13` and all 14 assets. The
+  [release](https://github.com/blisspixel/viewr/releases/tag/v0.8.13) retains
+  the platform signing, print and acceptance limits.
+
 ## Version state policy
 
 Four version states must not be conflated:
 
 1. **Public version:** the newest immutable published tag and its assets. It is
-   currently v0.8.12.
+   currently v0.8.13.
 2. **Workspace version:** the semantic version compiled into `viewr`, used in
    archive names, and recorded in `Cargo.toml` and `Cargo.lock`. It is currently
-   `0.8.13`, verified candidate and tag-ready.
+   `0.8.13`, published D-Bus and display patch.
    Previously `0.8.12`, published culling and print patch.
    Before that came `0.8.11`, the published XMP ratings, installers, updater, ZIP verification, crop/edit/heal/print, handle-relative commits, GPU RGBA16F, loupe, X11 ICC, and Compare-upgrade hardening update.
    Before that came `0.8.10`, the published ranged RAW IPC, witness, DCF Adobe RGB, opacity, directory watch, reduced preview upgrade, Print soft-proofing, and RAW+JPEG pair redirect hardening update.
@@ -2078,11 +2082,47 @@ the P3 image after conversion. Both used a BGRA8 sRGB surface. The six
 source hashes stayed unchanged. These observations establish neither
 physical panel behavior nor recovery on wake.
 
+The [first GUI check](https://github.com/blisspixel/viewr/actions/runs/52211885685/job/161457466784)
+on the tag preparation measured 519.92 ms against the 500 ms navigation
+limit. The [unchanged rerun](https://github.com/blisspixel/viewr/actions/runs/52211885685/job/161461985991)
+measured 216.41 ms. Main and release checks passed with the same limit.
+In a separate local Xvfb experiment, 16 alternating cache-stress trials per
+version on a busy software Vulkan host exceeded 500 ms nine times each for
+the v0.8.12 release and v0.8.13 candidate. Median per-trial maxima were
+505 and 522 ms respectively. The candidate's full probe on an isolated
+Wayland compositor with integrated graphics passed at 382.22 ms. Keep
+software-renderer variability visible when comparing native results.
+
+### v0.8.13 publication
+
+[Main CI](https://github.com/blisspixel/viewr/actions/runs/52213909182), [fuzz](https://github.com/blisspixel/viewr/actions/runs/52213914215)
+and [CodeQL](https://github.com/blisspixel/viewr/actions/runs/52213907836) passed on
+`4b7a6b81bc35fca0594e8c30d98429f6164aa9b0`.
+The signed Git tag `v0.8.13` points to that commit.
+[Tag release run 52216769012](https://github.com/blisspixel/viewr/actions/runs/52216769012) verified and published
+[14 immutable assets](https://github.com/blisspixel/viewr/releases/tag/v0.8.13).
+Local `verify-published` checked the public assets and attestations.
+
+| Target | SHA-256 |
+| --- | --- |
+| aarch64-apple-darwin | `37d66b9f79b782faaffcf2a2374c7d03bda511528bb31ab31856cd9833e91ad2` |
+| aarch64-unknown-linux-gnu | `164050960541a14c844d7df70ffa0cbf05549ae5648ed789ed4b62bfd108d7ae` |
+| x86_64-apple-darwin | `6676515f43bc5ed96e63d4a48760371b519c1bddf726494fcf2280470fa02708` |
+| x86_64-pc-windows-msvc | `fed8c120252ea6be0b9586752d1703a66e0fdd17ac3dae5b1a3830589115425b` |
+| x86_64-unknown-linux-gnu | `f3a60e90fbe870a592b69ca596deaf90cda5091642c6d7f945d78bbcb41df2a9` |
+
+The extracted Linux x86-64 viewer reported `viewr 0.8.13` and passed
+`viewr doctor`, including bounded worker IPC and the in-memory 64x48 PNG
+decode (0.43 ms). An isolated AT-SPI cache query returned the app and
+synthetic image names. The downloaded Linux viewer presented the alpha and
+Display P3 fixtures on an isolated Wayland compositor with integrated Vulkan
+graphics. Speech, physical monitor and print checks remain open.
+
 ## Current limits
 
-- v0.8.12 is public, immutable, checksummed, and attested, and v0.8.11, v0.8.10, v0.8.9, v0.8.8, v0.8.7, v0.8.6, v0.8.5, v0.8.4, v0.8.3, v0.8.2, v0.8.1, v0.8.0, v0.7.11, v0.7.10, v0.7.9, v0.7.8, v0.7.7, v0.7.6, v0.7.5, v0.7.4, v0.7.3, v0.7.2, v0.7.1, v0.7.0, v0.6.5, v0.6.4, v0.6.3, v0.6.2, v0.6.1, v0.6.0, v0.5.0, v0.4.0, v0.3.0, v0.2.0, v0.1.5, v0.1.4,
+- v0.8.13 is public, immutable, checksummed, and attested, and v0.8.12, v0.8.11, v0.8.10, v0.8.9, v0.8.8, v0.8.7, v0.8.6, v0.8.5, v0.8.4, v0.8.3, v0.8.2, v0.8.1, v0.8.0, v0.7.11, v0.7.10, v0.7.9, v0.7.8, v0.7.7, v0.7.6, v0.7.5, v0.7.4, v0.7.3, v0.7.2, v0.7.1, v0.7.0, v0.6.5, v0.6.4, v0.6.3, v0.6.2, v0.6.1, v0.6.0, v0.5.0, v0.4.0, v0.3.0, v0.2.0, v0.1.5, v0.1.4,
   v0.1.3, v0.1.2, v0.1.1, and v0.1.0 remain published, the first preview with a
-  known-issues note. v0.8.12, v0.8.11, v0.8.10, v0.8.9, v0.8.8, v0.8.7, v0.8.6, v0.8.5, v0.8.4, v0.8.3, v0.8.2, v0.8.1, v0.8.0, v0.7.11, v0.7.10, v0.7.9, v0.7.8, v0.7.7, v0.7.6, v0.7.5, v0.7.4, v0.7.3, v0.7.2, v0.7.1, v0.7.0, and v0.6.5 through v0.6.0 carry no representative-hardware
+  known-issues note. v0.8.13, v0.8.12, v0.8.11, v0.8.10, v0.8.9, v0.8.8, v0.8.7, v0.8.6, v0.8.5, v0.8.4, v0.8.3, v0.8.2, v0.8.1, v0.8.0, v0.7.11, v0.7.10, v0.7.9, v0.7.8, v0.7.7, v0.7.6, v0.7.5, v0.7.4, v0.7.3, v0.7.2, v0.7.1, v0.7.0, and v0.6.5 through v0.6.0 carry no representative-hardware
   acceptance evidence, which their release notes state. Their executable archives
   are not Authenticode-signed or Apple-notarized, so each release remains an
   explicitly unsigned pre-1.0 preview.

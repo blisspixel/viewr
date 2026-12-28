@@ -151,7 +151,7 @@ sockets and network activity on Linux, macOS, and Windows are in
 
 ## Project status
 
-v0.8.13 is the tag-ready preview. It fixes a Linux D-Bus issue that could
+v0.8.13 is the current preview. It fixes a Linux D-Bus issue that could
 interrupt accessibility and desktop portal communication. The canvas,
 filmstrip and Print Preview use the same display profile. Returning to viewr
 checks for profile changes even if the window stayed on one monitor.
@@ -183,7 +183,7 @@ receipt, and native catalog review) live in [Roadmap](docs/ROADMAP.md),
 - **Isolated parallel and post-1.0 tracks:** kept separate from the `v0.9.0`
   freeze unless explicitly scoped: true 10-bit and Display P3 wide-gamut
   presentation ([#406](https://github.com/blisspixel/viewr/issues/406)),
-  [whole-loop culling measurements](docs/PERFORMANCE.md#whole-loop-rehearsal)
+  [native culling and queue measurements](docs/PERFORMANCE.md#linux-candidate-rehearsal-for-v0813)
   ([#447](https://github.com/blisspixel/viewr/issues/447)), algorithm-agile
   long-horizon update trust
   ([#446](https://github.com/blisspixel/viewr/issues/446)), scaled JPEG

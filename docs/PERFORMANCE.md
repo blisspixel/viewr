@@ -211,6 +211,45 @@ bytes stop verification. Preserve the observed results even if a check
 cannot finish. Timing logs omit identity, so the checks cannot establish
 which native receipt was used or whether a frame was presented.
 
+### Linux candidate rehearsal for v0.8.13
+
+On the [candidate](PUBLISHING.md#v0813-candidate) at
+`b22d9d3ab50d9ebbc5dc46d9865e051640a5d560`, two independent copies
+passed the checks before Undo, after Undo and after reopening. The viewer
+advanced from 01 to 02 on a four-star rating. Unrated Compare showed 02
+and 03 of 23. Returning to All showed the embedded preview label on RAF
+04. Each run moved 04 through 23 into an isolated Linux Trash, restored
+23 byte for byte, and reopened on its marker with five files left. Home
+showed 01 with four stars.
+
+| Run | Median to next marker | Median to marker and 18% zoom | First Delete to final marker and drain check | Undo worker |
+| --- | ---: | ---: | ---: | ---: |
+| Deliberate | 231 ms | 895 ms | 44.58 s | 150 ms |
+| As soon as both indicators appeared | 260 ms | 1109 ms | 23.06 s | 215 ms |
+
+These are observations from a busy Linux x86-64 host on Btrfs, using
+640x480 Xvfb and software Vulkan. A local harness sent Delete with xdotool
+and sampled the screen with ImageMagick. Each interval starts just before
+sending the key. The first observation is the expected color marker. The
+second requires that marker and the 18% fit readout for 3600x2400 instead
+of the preview's 71%. These are polling times and include capture overhead.
+They cannot establish exact presentation or decode completion times.
+The deliberate run also checked the previous drain and waited 1.5 seconds
+before each key. Each median covers 20 transitions. Elapsed time includes
+the final observation of 24 and confirmation of all 20 moves in the log.
+
+Both runs logged 20 single-item drains, zero queued, failed, unknown or
+abandoned items and zero queue wait. In setup trials, pressing Delete on
+a marker alone sometimes produced no move. The file remained present.
+The results leave sustained queue pressure, failure recovery, peak decoded
+memory and native desktop latency open in [#447](https://github.com/blisspixel/viewr/issues/447).
+
+| Reproduction input | SHA-256 |
+| --- | --- |
+| Ordered fixture baseline | `ff6ff3b8d9ec9b98dd00742b540a834a55e9c70d733a3188a72e4184ccd7e415` |
+| Candidate viewr | `11fb0616e91f228c8d8d04b0fc4c65e74b8677d97b5abf0c2a1ce716104c15d4` |
+| Candidate viewr-decode | `af46019c3d6829dfdddea8c977e080b7e36e8991b71047294f9acbe9ccdafef9` |
+
 ## CI budgets
 
 The Ubuntu 26.04 GUI performance job builds the locked release workspace and runs
@@ -528,6 +567,14 @@ For a consistent comparison, the test separately resizes both outputs to
 the same bounds using the viewer's linear-light area filter. Mean absolute
 RGB error in 8-bit levels for thumbnail, collage and neighbor was
 5.31, 2.68 and 2.96 at 6000x4000, and 5.27, 2.53 and 4.32 at 9552x6368.
+A repeat on Linux after the [decoder patch update](https://github.com/blisspixel/viewr/pull/474)
+at `1aa18fdf40b45837a580a0af33d7e4dfdfa0deb8` with zune-jpeg 0.5.19
+and zune-core 0.5.6 reproduced the same six errors to two decimal places,
+RGBA sizes and all 15 full-resolution fallbacks. Median full and neighbor
+loads on this busy host were 708 and 341 ms at 6000x4000, and 1627 and
+846 ms at 9552x6368. The runs used different host loads, so they cannot
+isolate a timing change from the dependency update.
+
 The differences on this repeating pattern warrant a visual check before
 extending reduced decoding to other views.
 

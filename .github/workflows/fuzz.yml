@@ -22,6 +22,11 @@ on:
   schedule:
     - cron: "17 4 * * 1"
   workflow_dispatch:
+    inputs:
+      weekly:
+        description: Minimize the corpus and run the full weekly sweep
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -35,7 +40,7 @@ env:
   # the caller's `event_name`, so the release rerun is identified by its tag
   # ref rather than by `workflow_call`, which never appears here.
   FUZZ_SECONDS: >-
-    ${{ github.event_name == 'schedule' && '600'
+    ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.weekly)) && '600'
     || github.ref_type == 'tag' && '300'
     || github.event_name == 'push' && '180'
     || '60' }}
@@ -44,7 +49,11 @@ jobs:
   fuzz:
     name: ${{ matrix.target }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Cold builds and corpus minimization took over 13 minutes before
+    # the ten-minute weekly sweep even started in run 52223709429.
+    timeout-minutes: >-
+      ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.weekly))
+          && 35 || 20 }}
     strategy:
       fail-fast: false
       matrix:
@@ -108,7 +117,7 @@ jobs:
       # minimized corpus is what later runs restore. Committed seeds removed as
       # redundant here return with the next checkout.
       - name: Minimize accumulated corpus
-        if: github.event_name == 'schedule'
+        if: env.FUZZ_SECONDS == '600'
         run: >
           cargo +$FUZZ_TOOLCHAIN fuzz cmin "${{ matrix.target }}"
           "fuzz/corpus/${{ matrix.target }}"

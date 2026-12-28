@@ -888,6 +888,7 @@ impl Renderer {
             &screen_descriptor,
         );
 
+        let mut presented_single_image = false;
         {
             let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("viewr render pass"),
@@ -923,6 +924,7 @@ impl Renderer {
                 ) {
                     rpass.set_scissor_rect(viewport.x, viewport.y, viewport.width, viewport.height);
                     draw_image_quad(&mut rpass, image, &quad);
+                    presented_single_image = true;
                 }
             } else {
                 for draw in mosaic {
@@ -981,6 +983,7 @@ impl Renderer {
         };
         FrameOutput {
             result,
+            presented_single_image,
             repaint_after: Some(repaint_after),
         }
     }
@@ -991,6 +994,8 @@ impl Renderer {
 pub struct FrameOutput {
     /// Surface presentation outcome.
     pub result: FrameResult,
+    /// The submitted frame included a single image in a nonempty viewport.
+    pub presented_single_image: bool,
     /// Delay until the next egui repaint, or `None` when egui did not run.
     pub repaint_after: Option<Duration>,
 }
@@ -999,6 +1004,7 @@ impl FrameOutput {
     const fn without_egui(result: FrameResult) -> Self {
         Self {
             result,
+            presented_single_image: false,
             repaint_after: None,
         }
     }

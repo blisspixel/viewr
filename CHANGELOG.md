@@ -5,6 +5,14 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+- Wait for a full image frame before accepting Trash or permanent delete
+  in single-image view. This protects cached photos before their first
+  redraw and JPEG previews that fail to upgrade.
+- Composite transparent pixels over white paper in linear light before
+  Print Preview and gamut checks, matching the print and PDF tile renderer.
+- With `VIEWR_LOG=info`, measure the first successor frame and the full
+  decode separately after Delete in single-image view.
+
 - If a queued move to Trash cannot start, announce the number of photos
   left in place, including the one that failed to start.
 - Align adjoining Windows print tiles and trim marks on the same device

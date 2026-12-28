@@ -404,6 +404,21 @@ pub(crate) fn linear_to_srgb_byte(linear: f32) -> u8 {
     }
 }
 
+/// Composite a straight sRGB pixel onto white paper in linear light.
+/// Preview, PDF and printer tiles must see the same color before any proof.
+#[must_use]
+pub(crate) fn rgb_on_print_paper([r, g, b, a]: [u8; 4], linear: &[f32; 256]) -> [u8; 3] {
+    match a {
+        255 => [r, g, b],
+        0 => [255; 3],
+        alpha => {
+            let coverage = f32::from(alpha) / 255.0;
+            let paper = 1.0 - coverage;
+            [r, g, b].map(|c| linear_to_srgb_byte(linear[usize::from(c)] * coverage + paper))
+        }
+    }
+}
+
 /// Convert linear IEC 61966-2-1 sRGB (D65) to linear Display P3 (D65).
 #[cfg(test)]
 #[must_use]

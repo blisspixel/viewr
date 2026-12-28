@@ -1258,29 +1258,13 @@ pub fn render_print_tile_rgb24(source: &DecodedImage, crop: Rect) -> Result<RgbI
                 .map_err(|_| Error::Encode("print pixel offset overflowed".into()))?;
         for col in 0..crop.width {
             let off = row_start + usize::try_from(col).unwrap_or(0) * 4;
-            let [r, g, b, a] = [
+            let pixel = [
                 source.rgba[off],
                 source.rgba[off + 1],
                 source.rgba[off + 2],
                 source.rgba[off + 3],
             ];
-            match a {
-                255 => rgb.extend_from_slice(&[r, g, b]),
-                0 => rgb.extend_from_slice(&[255, 255, 255]),
-                alpha => {
-                    let a_norm = f32::from(alpha) / 255.0;
-                    let inv = 1.0 - a_norm;
-                    rgb.push(crate::color::linear_to_srgb_byte(
-                        linear[usize::from(r)] * a_norm + inv,
-                    ));
-                    rgb.push(crate::color::linear_to_srgb_byte(
-                        linear[usize::from(g)] * a_norm + inv,
-                    ));
-                    rgb.push(crate::color::linear_to_srgb_byte(
-                        linear[usize::from(b)] * a_norm + inv,
-                    ));
-                }
-            }
+            rgb.extend_from_slice(&crate::color::rgb_on_print_paper(pixel, linear));
         }
     }
 
@@ -1981,6 +1965,43 @@ mod tests {
                     scaling,
                 }
             );
+        }
+    }
+
+    #[test]
+    fn preview_matches_print_tile_for_every_alpha_level() {
+        let mut source = test_image(256, 1);
+        for (pixel, alpha) in source
+            .rgba
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(0..=255_u8)
+        {
+            pixel.copy_from_slice(&[19, 97, 208, alpha]);
+        }
+        let tile = render_print_tile_rgb24(
+            &source,
+            Rect {
+                x: 0,
+                y: 0,
+                width: 256,
+                height: 1,
+            },
+        )
+        .unwrap();
+        let display = crate::display_output::DisplayOutputNormalizer::identity();
+        let (preview, percent) = display.print_preview(&source.rgba, None).unwrap();
+        assert!(percent.is_none());
+        assert_eq!(preview.len(), 256 * 4);
+        for (shown, printed) in preview
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(tile.rgb.as_chunks::<3>().0)
+        {
+            assert_eq!(shown[3], 255);
+            assert_eq!(&shown[..3], printed);
         }
     }
 

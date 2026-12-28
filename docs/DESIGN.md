@@ -523,6 +523,9 @@ and unsupported containers, remain visibly read-only.
   application queue and advances again. Platform Trash calls and receipt capture remain serialized, so
   exact source and Undo evidence cannot race. A selected image that is still
   loading is never queued, and the shortcut reports that it must finish opening.
+  A cache hit still waits for the first rendered frame in single-image view.
+  If a reduced JPEG preview remains after a failed full decode, both Trash
+  and permanent delete require a successful reload or a different selection.
   Success then reconciles the canonical playlist and shows a
   three-second non-blocking notice in top chrome instead of over the image. A
   failure leaves the source in the playlist without pulling the user away from
@@ -774,7 +777,10 @@ generative fill, and an unbounded Poisson solve are outside this focused tool.
 - Session-only soft-proofing in Print preview simulates local bounded RGB, CMYK,
   or Grayscale `.icc`/`.icm` printer profiles (`<= 10 MiB`, regular-file open)
   or the built-in Grayscale (Gamma 2.2) target with Relative Colorimetric or
-  Perceptual intent and an out-of-gamut highlight overlay. Soft-proofing affects
+  Perceptual intent and an out-of-gamut highlight overlay. The preview
+  composites transparency over white in linear light before proofing and
+  display conversion. The gamut percentage describes the whole slot preview,
+  including pixels outside the print crop. Soft-proofing affects
   only the Print preview textures; printed and PDF output remain sRGB and zero
   profile paths or settings are persisted.
 

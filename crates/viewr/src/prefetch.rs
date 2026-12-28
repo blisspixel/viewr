@@ -759,6 +759,18 @@ impl PrefetchCache {
         self.current_bytes
     }
 
+    /// Include the displayed pixels once, even when the cache shares them.
+    pub(crate) fn bytes_with_displayed(&self, displayed: Option<&DecodedImage>) -> usize {
+        let extra = displayed.filter(|image| {
+            !self
+                .images
+                .values()
+                .any(|cached| std::ptr::eq(cached.as_ref(), *image))
+        });
+        self.bytes()
+            .saturating_add(extra.map_or(0, |image| image.rgba.len()))
+    }
+
     /// True when empty.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -1106,6 +1118,16 @@ mod tests {
             working_color: WorkingColorEncoding::SRGB_RGBA8,
             decode_proof: None,
         }
+    }
+
+    #[test]
+    fn displayed_pixels_shared_with_cache_are_counted_once() {
+        let mut cache = PrefetchCache::with_limits(2, 64);
+        let displayed = Arc::new(bytes(1, 16));
+        assert!(cache.insert("a".into(), Arc::clone(&displayed)));
+        assert_eq!(cache.bytes_with_displayed(None), 16);
+        assert_eq!(cache.bytes_with_displayed(Some(&displayed)), 16);
+        assert_eq!(cache.bytes_with_displayed(Some(&bytes(1, 16))), 32);
     }
 
     #[test]

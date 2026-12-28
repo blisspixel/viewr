@@ -21,7 +21,14 @@ DRAIN = re.compile(
     r"abandoned=([0-9]{1,2}), max_wait_ms=([0-9]{1,20}), total_ms=([0-9]{1,20})"
 )
 RESTORE = re.compile(
-    r"trash restore timing: submitted=1, restored=1, failures=0, total_ms=[0-9]{1,20}"
+    r"trash restore timing: submitted=1, restored=1, failures=0, total_ms=([0-9]{1,20})"
+)
+FRAME = re.compile(
+    r"trash frame: first_us=([0-9]{1,20}), full_us=([0-9]{1,20}), peak_rgba_bytes=([0-9]{1,20})"
+)
+MARKER = re.compile(
+    r"trash (?:drain|frame|restore timing|restore worker|restore guarded result|receipt unavailable)"
+    r"|curation worker|source-bound file action|queued Trash worker"
 )
 
 
@@ -57,20 +64,102 @@ def _digest(hashes: dict[int, str]) -> str:
     return hashlib.sha256(manifest.encode("ascii")).hexdigest()
 
 
-def _summaries(log: Path, expect_restore: bool) -> str:
+def _workers(records: list[str], expect_restore: bool) -> int:
+    """Cross-check each terminal summary against the serialized worker events."""
+    # Drain summaries follow reconciliation, so walk records backwards.
+    events = reversed(records)
+    if expect_restore and (
+        next(events, None)
+        != "curation worker reconciled: operation=Restore, submitted=1"
+        or not RESTORE.fullmatch(next(events, ""))
+        or next(events, None) != "trash restore worker started: submitted=1"
+    ):
+        raise ValueError("missing or incomplete restore worker activity")
+    missing = 0
+    for record in events:
+        drain = DRAIN.fullmatch(record)
+        if not drain:
+            raise ValueError("unexpected or incomplete curation worker activity")
+        for _ in range(int(drain[1])):
+            if (
+                next(events, None)
+                != "curation worker reconciled: operation=Trash, submitted=1"
+            ):
+                raise ValueError("missing Trash reconciliation before drain")
+            start = next(events, "")
+            if re.fullmatch(r"trash receipt unavailable: category=[a-z_]+", start):
+                missing += 1
+                start = next(events, "")
+            if start != "curation worker started: operation=Trash, submitted=1":
+                raise ValueError("missing or unexpected Trash worker start")
+    if expect_restore and missing == 20:
+        raise ValueError("restore reported without a recoverable move")
+    return missing
+
+
+def _frames(samples: list[tuple[int, int, int]], required: bool) -> str:
+    if len(samples) > 20 or (required and len(samples) != 20):
+        raise ValueError(f"expected 20 complete frame records, found {len(samples)}")
+    summary = f"frames={len(samples)}"
+    if len(samples) != 20:
+        return summary
+
+    def median(column: int) -> int:
+        values = sorted(sample[column] for sample in samples)
+        return (values[9] + values[10]) // 2
+
+    peak = max(sample[2] for sample in samples)
+    return f"{summary}, median_first_us={median(0)}, median_full_us={median(1)}, peak_rgba_bytes={peak}"
+
+
+def _summaries(
+    log: Path,
+    expect_restore: bool,
+    *,
+    require_workers: bool = False,
+    serial: bool = False,
+    require_frames: bool = False,
+) -> str:
     parent = evidence._require_directory(log.parent, "log directory")
     path = evidence._require_regular_file(log, "log", root=parent, direct_child=True)
     lines = evidence._read_bounded_bytes(path, 1024 * 1024, "log").decode("utf-8")
     drains = moved = queued = peak = longest = 0
-    restored = False
+    drain_sum = max_drain = 0
+    restore_ms = None
+    records = []
+    samples = []
+    restoring = False
+    frame_before_workers = False
+    frames_in_order = True
     for line in lines.splitlines():
-        marker = re.search(r"trash (?:drain|restore timing)", line)
+        marker = MARKER.search(line)
         if not marker:
             continue
         record = line[marker.start() :]
+        if record.startswith("trash restore"):
+            restoring = True
+        if record.startswith("trash frame"):
+            if not records:
+                frame_before_workers = True
+            frame = FRAME.fullmatch(record)
+            if restoring or not frame:
+                raise ValueError("malformed or out-of-order frame")
+            first, full, rgba = map(int, frame.groups())
+            if first > full or rgba == 0:
+                raise ValueError("inconsistent frame timing or memory")
+            samples.append((first, full, rgba))
+            continue
+        if (
+            record.startswith("curation worker started:")
+            and records
+            and records[-1].startswith("trash drain:")
+        ):
+            # A new admission replaces any outstanding successor timer.
+            frames_in_order &= len(samples) == moved
+        records.append(record)
         if record.startswith("trash drain"):
             drain = DRAIN.fullmatch(record)
-            if restored or not drain:
+            if restore_ms is not None or not drain:
                 raise ValueError("malformed or out-of-order drain")
             count, waiting, high, done, failed, spawn, unknown, lost, wait, total = map(
                 int, drain.groups()
@@ -89,25 +178,62 @@ def _summaries(log: Path, expect_restore: bool) -> str:
             ):
                 raise ValueError("inconsistent drain counts or timings")
             moved += done
+            # Only the latest successor can remain unpresented at a drain.
+            frames_in_order &= moved - 1 <= len(samples) <= moved
             queued += waiting
             peak = max(peak, high)
             longest = max(longest, wait)
+            drain_sum += total
+            max_drain = max(max_drain, total)
             drains += 1
-        else:
-            if restored or not RESTORE.fullmatch(record):
+        elif record.startswith("trash restore timing"):
+            restore = RESTORE.fullmatch(record)
+            if restore_ms is not None or not restore:
                 raise ValueError("expected one successful single-photo restore")
-            restored = True
+            restore_ms = int(restore[1])
     if moved != 20:
         raise ValueError(f"expected 20 confirmed moves, found {moved}")
-    if restored != expect_restore:
+    if (restore_ms is not None) != expect_restore:
         raise ValueError("missing or unexpected restore summary")
-    return f"drains={drains}, moved={moved}, queued={queued}, peak_pending={peak}, max_wait_ms={longest}"
+    if serial and queued:
+        raise ValueError("serial run includes queued moves")
+    summary = (
+        f"drains={drains}, moved={moved}, queued={queued}, peak_pending={peak}, max_wait_ms={longest}, "
+        f"drain_sum_ms={drain_sum}, max_drain_ms={max_drain}"
+    )
+    if restore_ms is not None:
+        summary += f", restore_ms={restore_ms}"
+    summary += ", " + _frames(samples, require_frames)
+    if len(samples) == 20 and not frames_in_order:
+        raise ValueError("inconsistent successor frame order across drains")
+    if len(records) == drains + int(expect_restore):
+        if require_workers:
+            raise ValueError("worker records required")
+        return summary + ", workers=unverified"
+    missing = _workers(records, expect_restore)
+    if frame_before_workers:
+        raise ValueError("frame precedes the first Trash worker")
+    return summary + f", workers=verified, missing_receipts={missing}"
 
 
 def check(
-    original: Path, digest: str, working: Path, log: Path, restored: int | None
+    original: Path,
+    digest: str,
+    working: Path,
+    log: Path,
+    restored: int | None,
+    *,
+    require_workers: bool = False,
+    serial: bool = False,
+    require_frames: bool = False,
 ) -> str:
-    summary = _summaries(log, restored is not None)
+    summary = _summaries(
+        log,
+        restored is not None,
+        require_workers=require_workers,
+        serial=serial,
+        require_frames=require_frames,
+    )
     expected = _hashes(original, set(PHOTOS))
     if _digest(expected) != digest:
         raise ValueError("originals do not match the recorded baseline")
@@ -141,6 +267,21 @@ def main(argv: list[str] | None = None) -> None:
     verify.add_argument("working", type=Path)
     verify.add_argument("log", type=Path)
     verify.add_argument(
+        "--require-workers",
+        action="store_true",
+        help="reject timing summaries without worker records",
+    )
+    verify.add_argument(
+        "--require-frames",
+        action="store_true",
+        help="require 20 complete successor frame records",
+    )
+    verify.add_argument(
+        "--serial",
+        action="store_true",
+        help="require zero queued moves for the deliberate run",
+    )
+    verify.add_argument(
         "--restored",
         type=int,
         choices=range(4, 24),
@@ -152,7 +293,16 @@ def main(argv: list[str] | None = None) -> None:
             print(_digest(_hashes(args.original, set(PHOTOS))))
         else:
             print(
-                check(args.original, args.digest, args.working, args.log, args.restored)
+                check(
+                    args.original,
+                    args.digest,
+                    args.working,
+                    args.log,
+                    args.restored,
+                    require_workers=args.require_workers,
+                    serial=args.serial,
+                    require_frames=args.require_frames,
+                )
             )
     except (ValueError, OSError) as error:
         parser.error(str(error))

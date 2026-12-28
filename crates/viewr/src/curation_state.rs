@@ -265,6 +265,65 @@ pub(crate) enum CurationTerminalState {
     NeedsAttention,
 }
 
+/// Local, opt-in measurement independent of worker settlement. A newer load
+/// invalidates both samples, even when it revisits the same photo.
+pub(crate) struct TrashFrameTiming {
+    started: Instant,
+    generation: u64,
+    first: Option<Duration>,
+    peak_bytes: usize,
+}
+
+impl TrashFrameTiming {
+    pub(crate) fn start(started: Instant, generation: u64, retained_bytes: usize) -> Self {
+        Self {
+            started,
+            generation,
+            first: None,
+            peak_bytes: retained_bytes,
+        }
+    }
+
+    /// A winning prefetch cancels the foreground decode for this same
+    /// successor. Follow that one generation change, never an intervening load.
+    pub(crate) fn selected_prefetch_won(&mut self, foreground_generation: u64) {
+        if self.generation == foreground_generation {
+            self.generation = foreground_generation.wrapping_add(1);
+        }
+    }
+
+    /// A missing sample is a retained old frame or a blank canvas. A false
+    /// sample is the successor at reduced IDCT resolution.
+    pub(crate) fn observe(
+        active: &mut Option<Self>,
+        generation: u64,
+        presented_full: Option<bool>,
+        retained_bytes: usize,
+        now: Instant,
+    ) -> Option<String> {
+        let timing = active.as_mut()?;
+        if generation != timing.generation {
+            *active = None;
+            return None;
+        }
+        timing.peak_bytes = timing.peak_bytes.max(retained_bytes);
+        let full = presented_full?;
+        let elapsed = now.saturating_duration_since(timing.started);
+        let first = *timing.first.get_or_insert(elapsed);
+        if !full {
+            return None;
+        }
+        let report = format!(
+            "trash frame: first_us={}, full_us={}, peak_rgba_bytes={}",
+            first.as_micros(),
+            elapsed.as_micros(),
+            timing.peak_bytes
+        );
+        *active = None;
+        Some(report)
+    }
+}
+
 /// One contiguous run of accepted Trash moves. No file or receipt identity.
 pub(crate) struct TrashTiming {
     first: Instant,
@@ -805,6 +864,61 @@ pub(crate) fn restore_result_message(language: Language, counts: RestoreOutcomeC
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn trash_frame_waits_for_the_successor_and_reports_only_once() {
+        let start = Instant::now();
+        let mut active = Some(TrashFrameTiming::start(start, 7, 64));
+        let mut sample = |generation, full, bytes, us| {
+            TrashFrameTiming::observe(
+                &mut active,
+                generation,
+                full,
+                bytes,
+                start + Duration::from_micros(us),
+            )
+        };
+        assert_eq!(sample(7, None, 100, 1), None);
+        assert_eq!(sample(7, Some(false), 32, 12), None);
+        assert_eq!(sample(7, Some(false), 48, 15), None);
+        assert_eq!(
+            sample(7, Some(true), 80, 98).as_deref(),
+            Some("trash frame: first_us=12, full_us=98, peak_rgba_bytes=100")
+        );
+        assert_eq!(sample(7, Some(true), 128, 101), None);
+    }
+
+    #[test]
+    fn winning_prefetch_keeps_only_the_matching_successor_timer() {
+        let start = Instant::now();
+        let mut active = Some(TrashFrameTiming::start(start, u64::MAX, 64));
+        assert!(TrashFrameTiming::observe(&mut active, u64::MAX, Some(false), 80, start).is_none());
+        active.as_mut().unwrap().selected_prefetch_won(u64::MAX);
+        let later = start + Duration::from_micros(15);
+        assert_eq!(
+            TrashFrameTiming::observe(&mut active, 0, Some(true), 48, later).as_deref(),
+            Some("trash frame: first_us=0, full_us=15, peak_rgba_bytes=80")
+        );
+
+        active = Some(TrashFrameTiming::start(start, 7, 64));
+        active.as_mut().unwrap().selected_prefetch_won(8);
+        assert!(TrashFrameTiming::observe(&mut active, 9, Some(true), 48, later).is_none());
+        assert!(active.is_none());
+    }
+
+    #[test]
+    fn trash_frame_distinguishes_direct_full_loads_and_superseded_previews() {
+        let now = Instant::now();
+        let mut active = Some(TrashFrameTiming::start(now, 3, 64));
+        assert_eq!(
+            TrashFrameTiming::observe(&mut active, 3, Some(true), 24, now).as_deref(),
+            Some("trash frame: first_us=0, full_us=0, peak_rgba_bytes=64")
+        );
+        active = Some(TrashFrameTiming::start(now, 4, 8));
+        assert!(TrashFrameTiming::observe(&mut active, 4, Some(false), 12, now).is_none());
+        assert!(TrashFrameTiming::observe(&mut active, 5, Some(true), 64, now).is_none());
+        assert!(active.is_none());
+    }
+
     use super::*;
     use crate::locale::is_cataloged;
 

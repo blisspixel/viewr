@@ -77,6 +77,17 @@ they do not replace source review or platform signing.
   workflow identity recorded by GitHub. It does not make an unsigned executable a
   platform-signed application.
 
+### Repeating the weekly fuzz sweep
+
+Run `gh workflow run fuzz.yml --ref main -f weekly=true` to exercise corpus
+minimization and 600 seconds of fuzzing on each of the four targets.
+Check that each minimization step ran and each target printed final stats.
+The 35-minute job limit includes setup, compilation and minimization.
+[Run 52223709429](https://github.com/blisspixel/viewr/actions/runs/52223709429)
+spent up to 13 minutes 25 seconds reaching the fuzz step and exhausted
+the old 20-minute limit on all four runners. Ordinary manual runs still
+use the 60-second smoke profile and skip minimization.
+
 ## 1. Pin the source and toolchain
 
 Record the commit you intend to verify and ensure the repository is not silently

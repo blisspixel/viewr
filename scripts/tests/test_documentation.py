@@ -309,6 +309,13 @@ class DocumentationTests(unittest.TestCase):
                 "notarized",
                 "Representative-hardware",
             ),
+            "docs/releases/v0.8.14.md": (
+                "Volume-local Trash",
+                "GitHub build-provenance",
+                "not Authenticode-signed",
+                "notarized",
+                "Representative-hardware",
+            ),
             "docs/releases/v0.8.13.md": (
                 "Linux accessibility",
                 "GitHub build-provenance",
@@ -520,6 +527,8 @@ class DocumentationTests(unittest.TestCase):
         self.assertNotIn("`0.8.11`, verified candidate and tag-ready", publishing)
         self.assertNotIn("`0.8.12`, verified candidate and tag-ready", publishing)
         self.assertNotIn("`0.8.13`, verified candidate and tag-ready", publishing)
+        self.assertNotIn("`0.8.14`, verified candidate and tag-ready", publishing)
+        self.assertIn("`0.8.14`, the Trash and print candidate", publishing)
         self.assertIn("`0.8.13`, published D-Bus and display patch", publishing)
         self.assertIn("`0.8.12`, published culling and print patch", publishing)
         self.assertIn(

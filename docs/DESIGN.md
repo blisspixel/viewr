@@ -578,7 +578,7 @@ and unsupported containers, remain visibly read-only.
 
 ### Volume-local Trash
 
-These checks apply to source builds after v0.8.13. Opening an image
+These checks apply from v0.8.14 onward. Opening an image
 does not establish that its volume supports Trash. A locked drive must
 already be accessible to the OS. viewr never unlocks drives, detects
 encryption or treats a drive name as proof of protection.

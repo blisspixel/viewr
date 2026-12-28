@@ -5,6 +5,8 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+## 0.8.14 - 2026-12-28
+
 - Wait for a full image frame before accepting Trash or permanent delete
   in single-image view. This protects cached photos before their first
   redraw and JPEG previews that fail to upgrade.

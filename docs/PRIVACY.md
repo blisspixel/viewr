@@ -313,8 +313,8 @@ A promise you can verify beats a promise you have to trust.
   the optimistic removal. An uncertain result requests a folder rescan
   and blocks further removals while preserving the previous Undo.
   [Volume guards](DESIGN.md#volume-local-trash) prevent viewr from choosing
-  a cross-volume copy on Delete. In particular, the Linux source build
-  replaces the v0.8.13 dependency's home Trash fallback. This does not
+  a cross-volume copy on Delete. On Linux, v0.8.14 removes the
+  home Trash fallback used in v0.8.13. This does not
   establish whether a storage provider encrypts its contents.
   Repeated Delete accepts only fully presented images into a bounded in-memory
   FIFO containing the exact path, playlist context, and accepted-source handle
@@ -438,14 +438,14 @@ Normal browsing opens no Internet sockets. Installer scripts and an explicit
 - **Linux:** `strace -f -e trace=network viewr <folder>` should show only
   local Unix-domain sockets. An Internet socket returns `EPERM` when the
   packaged sandbox is active. A 2026-11-16 observation of that result was
-  made on an earlier preview. It is not a measurement of the v0.8.13
+  made on an earlier preview. It is not a measurement of the v0.8.14
   binaries.
 - **macOS:** Monitor `viewr` in `nettop` or a firewall while browsing a folder.
 - **Windows:** Filter Resource Monitor's Network tab to `viewr.exe` while
   browsing a folder.
 
 These checks describe what to look for. They are not a fresh measurement of
-the v0.8.13 archives.
+the v0.8.14 archives.
 
 ## Updates
 

@@ -5,6 +5,13 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+- Check the volume before moving a photo to Trash. Linux uses an
+  exclusive rename for Trash and Undo, without copying to home Trash.
+  Windows checks Recycle Bin availability and macOS checks the system
+  Trash location. If a provider cannot confirm a move, viewr refreshes
+  the folder and asks you to review it and the system Trash.
+- Update thiserror, zune-core and zune-jpeg patch releases.
+
 ## 0.8.13 - 2026-12-27
 
 - Keep Print Preview, the filmstrip and the canvas on the same display

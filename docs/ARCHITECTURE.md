@@ -832,10 +832,13 @@ Foreground load or preview work, crop, Save As, an active heal stroke, and a hea
 worker own current state, so delete and restore shortcuts wait with a specific
 reason instead of racing them. Windows embeds the Common Controls v6 activation
 manifest required by the native custom-button dialog and requests only the
-caller's current privilege. Windows receipt capture synchronously lists Trash once after the move; Linux
-performs a mount-scoped lookup that parses `/proc/mounts` as text and scans only
-the home Trash and the moved item's own mount point (avoiding unrelated FUSE or
-network mounts), and Undo reads only the single recorded `.trashinfo` file. The
+caller's current privilege. Windows checks the volume GUID and Recycle Bin
+before the move and lists the bin once after the move. Linux selects a
+freedesktop Trash using `/proc/mounts` and checks mount IDs on retained
+descriptors through `/proc/self/fdinfo`. It exclusively creates the
+`.trashinfo` record before moving the source with `RENAME_NOREPLACE`.
+Receipt binding and Undo read only that record. Undo uses the same
+exclusive rename boundary. There is no cross-device copy fallback. The
 moved item receives one fixed path-private capture result: bound, final listing
 failed, no new same-origin candidate, ambiguous identity-bound candidates, or
 retained-source identity mismatch. The matcher

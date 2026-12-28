@@ -585,6 +585,11 @@ impl std::fmt::Debug for ImageSource {
 }
 
 impl ImageSource {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn mount_id(&self) -> io::Result<u64> {
+        file_mount_id(&self.file)
+    }
+
     /// Open one source object for decoding and retain its identity handle.
     ///
     /// A directly selected final symlink remains viewable for compatibility, but
@@ -1500,6 +1505,11 @@ impl PathIdentitySource {
 }
 
 impl DirectorySource {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn mount_id(&self) -> io::Result<u64> {
+        file_mount_id(&self.file)
+    }
+
     /// Open a canonical directory without following its final component.
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
         let entry = std::fs::symlink_metadata(path)?;
@@ -1638,17 +1648,46 @@ impl DirectorySource {
         Ok(())
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn metadata(&self) -> io::Result<std::fs::Metadata> {
+        self.file.metadata()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn proc_path(&self) -> PathBuf {
+        use std::os::fd::AsRawFd;
+        PathBuf::from(format!("/proc/self/fd/{}", self.file.as_raw_fd()))
+    }
+
+    /// Trash and Undo must never degrade to copy, link or overwrite.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn rename_noreplace_to(
+        &self,
+        old_name: &OsStr,
+        destination: &Self,
+        new_name: &OsStr,
+    ) -> io::Result<()> {
+        let old = Self::validate_single_component_name(old_name)?;
+        let new = Self::validate_single_component_name(new_name)?;
+        if self.try_rename_noreplace_at(destination, &old, &new)? {
+            Ok(())
+        } else {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[allow(unsafe_code)] // one audited handle-relative renameat2 syscall boundary
     fn try_rename_noreplace_at(
         &self,
+        destination: &Self,
         c_old: &std::ffi::CString,
         c_new: &std::ffi::CString,
     ) -> io::Result<bool> {
         use std::os::unix::io::AsRawFd;
 
         let fd = self.file.as_raw_fd();
-        // SAFETY: `fd` is an open directory fd owned by `self`, and both
+        // SAFETY: Both directory handles remain borrowed for the call and
         // `c_old` and `c_new` are valid NUL-terminated single-component names.
         // `RENAME_NOREPLACE` performs an atomic no-overwrite rename.
         let status = unsafe {
@@ -1656,7 +1695,7 @@ impl DirectorySource {
                 libc::SYS_renameat2,
                 fd,
                 c_old.as_ptr(),
-                fd,
+                destination.file.as_raw_fd(),
                 c_new.as_ptr(),
                 libc::RENAME_NOREPLACE,
             )
@@ -1678,17 +1717,24 @@ impl DirectorySource {
     #[allow(unsafe_code)] // one audited handle-relative renameatx_np boundary
     fn try_rename_noreplace_at(
         &self,
+        destination: &Self,
         c_old: &std::ffi::CString,
         c_new: &std::ffi::CString,
     ) -> io::Result<bool> {
         use std::os::unix::io::AsRawFd;
 
         let fd = self.file.as_raw_fd();
-        // SAFETY: `fd` is an open directory fd owned by `self`, and both
+        // SAFETY: Both directory handles remain borrowed for the call and
         // `c_old` and `c_new` are valid NUL-terminated single-component names.
         // `RENAME_EXCL` performs an atomic no-overwrite rename.
         let status = unsafe {
-            libc::renameatx_np(fd, c_old.as_ptr(), fd, c_new.as_ptr(), libc::RENAME_EXCL)
+            libc::renameatx_np(
+                fd,
+                c_old.as_ptr(),
+                destination.file.as_raw_fd(),
+                c_new.as_ptr(),
+                libc::RENAME_EXCL,
+            )
         };
         if status == 0 {
             return Ok(true);
@@ -1706,6 +1752,7 @@ impl DirectorySource {
     #[cfg(all(unix, not(target_os = "linux"), not(target_os = "macos")))]
     fn try_rename_noreplace_at(
         &self,
+        _destination: &Self,
         _c_old: &std::ffi::CString,
         _c_new: &std::ffi::CString,
     ) -> io::Result<bool> {
@@ -1727,7 +1774,7 @@ impl DirectorySource {
 
         let c_old = Self::validate_single_component_name(old_name)?;
         let c_new = Self::validate_single_component_name(new_name)?;
-        if self.try_rename_noreplace_at(&c_old, &c_new)? {
+        if self.try_rename_noreplace_at(self, &c_old, &c_new)? {
             return Ok(());
         }
         let fd = self.file.as_raw_fd();
@@ -2467,6 +2514,78 @@ fn open_directory_no_follow(path: &Path) -> io::Result<std::fs::File> {
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
     options.open(path)
+}
+
+/// Query only the Recycle Bin of a local drive whose volume GUID also
+/// names both the retained file and the original parent. This rejects
+/// nested mounts, drive remaps and providers without a stable volume name.
+/// None means no supported volume could be established.
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)] // read-only volume and Recycle Bin queries
+pub(crate) fn windows_recycle_bin_status(path: &Path, source: &ImageSource) -> Option<i32> {
+    use std::os::windows::io::AsRawHandle;
+    use std::path::{Component, Prefix};
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetDriveTypeW, GetFinalPathNameByHandleW, GetVolumeNameForVolumeMountPointW,
+        VOLUME_NAME_GUID,
+    };
+    use windows_sys::Win32::UI::Shell::{SHQUERYRBINFO, SHQueryRecycleBinW};
+
+    const DRIVE_REMOVABLE: u32 = 2;
+    const DRIVE_FIXED: u32 = 3;
+    let mut components = path.components();
+    let Some(Component::Prefix(prefix)) = components.next() else {
+        return None;
+    };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
+        return None;
+    };
+    if components.next() != Some(Component::RootDir) {
+        return None;
+    }
+    let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
+    // SAFETY: root is a terminated drive root for the duration of each call.
+    let drive = unsafe { GetDriveTypeW(root.as_ptr()) };
+    if !matches!(drive, DRIVE_FIXED | DRIVE_REMOVABLE) {
+        return None;
+    }
+    let mut volume = [0_u16; 64];
+    // SAFETY: volume is writable for the supplied count of UTF-16 units.
+    if unsafe {
+        GetVolumeNameForVolumeMountPointW(root.as_ptr(), volume.as_mut_ptr(), volume.len() as u32)
+    } == 0
+    {
+        return None;
+    }
+    let volume = &volume[..volume.iter().position(|&v| v == 0)?];
+    if volume.last() != Some(&u16::from(b'\\')) {
+        return None;
+    }
+    let parent = DirectorySource::open(path.parent()?).ok()?;
+    for file in [&source.file, &parent.file] {
+        let mut name = vec![0_u16; 32_768];
+        // SAFETY: file owns a live handle and name is writable for the
+        // supplied UTF-16 capacity. A short buffer fails closed below.
+        let len = unsafe {
+            GetFinalPathNameByHandleW(
+                file.as_raw_handle(),
+                name.as_mut_ptr(),
+                name.len() as u32,
+                VOLUME_NAME_GUID,
+            )
+        } as usize;
+        if len >= name.len() || !name[..len].starts_with(volume) {
+            return None;
+        }
+    }
+    let mut info = SHQUERYRBINFO {
+        cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32,
+        i64Size: 0,
+        i64NumItems: 0,
+    };
+    // SAFETY: root remains terminated and info is initialized, writable
+    // and sized for the target architecture. Neither pointer escapes.
+    Some(unsafe { SHQueryRecycleBinW(root.as_ptr(), &raw mut info) })
 }
 
 #[cfg(target_os = "windows")]
@@ -4150,6 +4269,42 @@ pub fn open_file_no_atime(path: &Path) -> io::Result<std::fs::File> {
         options.read(true);
         options.open(path)
     }
+}
+
+/// Bind mounts can share a device number. Use the mounted object
+/// referenced by the retained descriptor, even if its path was rebound.
+#[cfg(target_os = "linux")]
+fn file_mount_id(file: &std::fs::File) -> io::Result<u64> {
+    use std::os::fd::AsRawFd;
+    let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", file.as_raw_fd()))?;
+    info.lines()
+        .find_map(|s| s.strip_prefix("mnt_id:")?.trim().parse().ok())
+        .ok_or_else(|| io::ErrorKind::Unsupported.into())
+}
+
+/// Local wall time required by the freedesktop Trash specification.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+pub(crate) fn trash_local_time() -> io::Result<String> {
+    let mut local = std::mem::MaybeUninit::<libc::tm>::uninit();
+    // SAFETY: time accepts a null output. localtime_r writes the borrowed
+    // tm before returning non-null. No pointer escapes this call.
+    let local = unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        if now == -1 || libc::localtime_r(&raw const now, local.as_mut_ptr()).is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        local.assume_init()
+    };
+    Ok(format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+        local.tm_year + 1900,
+        local.tm_mon + 1,
+        local.tm_mday,
+        local.tm_hour,
+        local.tm_min,
+        local.tm_sec
+    ))
 }
 
 #[cfg(test)]

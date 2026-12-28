@@ -570,6 +570,32 @@ and unsupported containers, remain visibly read-only.
   Platform Trash and restore failures cross a fixed path-free category boundary
   before entering interface copy or operator diagnostics.
 
+### Volume-local Trash
+
+These checks apply to source builds after v0.8.13. Opening an image
+does not establish that its volume supports Trash. A locked drive must
+already be accessible to the OS. viewr never unlocks drives, detects
+encryption or treats a drive name as proof of protection.
+
+- Linux writes the freedesktop receipt in a private Trash on the source
+  mount. Both moves use exclusive rename. A name collision during Undo
+  leaves the existing file alone. Missing mount information, redirected
+  Trash directories and unsupported rename operations can prevent a move.
+- Windows checks the retained file, parent and drive root against the same
+  volume GUID and queries the Recycle Bin. Unsupported remote paths and
+  mounted folders with a different underlying volume are refused.
+- macOS resolves the system Trash for the source volume. On other volumes
+  viewr requires an accessible private Trash and an exclusive rename.
+  Finder Put Back may be unavailable there. Use Undo in viewr or move the
+  file out of Trash manually.
+
+If a file is busy, close the other app and retry. If the volume is
+read-only or lacks a supported Trash, leave the file in place. Delete
+never retries as permanent deletion. If a provider loses contact during
+a move, check the folder and system Trash before restarting viewr.
+Until restart the app blocks further removals. You can still use an
+earlier valid Undo while reviewing the outcome.
+
 ### Crop
 - Enter crop mode with `C` or select Crop from the Tools panel. Crop immediately
   dims outside a centered default rectangle. The aspect popover provides Free,

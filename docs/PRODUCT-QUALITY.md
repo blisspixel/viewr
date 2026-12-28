@@ -523,3 +523,28 @@ is unrecorded. A known critical or high-severity product-quality defect still
 blocks publication. v0.6.0 through v0.8.10 were tagged without these records,
 and the v0.8.13 preview discloses the same gap. Automated gates do not substitute
 for the hardware records.
+
+## Trash on mounted volumes
+
+For [#477](https://github.com/blisspixel/viewr/issues/477), use only
+disposable synthetic files and scratch volumes. Record the exact candidate
+digest, OS, filesystem, provider, Trash availability and outcome. Leave any
+unavailable environment open. Never use personal drives.
+
+| Platform | Ordinary control | Additional fixtures | Native qualification |
+| --- | --- | --- | --- |
+| Linux | Local filesystem | Unlocked LUKS, FUSE, distinct bind mount and removable media | Open |
+| Windows | Local NTFS | Unlocked BitLocker, virtual disk, mounted folder and removable media | Open |
+| macOS | Local APFS | Mounted encrypted disk image and removable media | Open |
+
+1. Save source hashes and a listing of each disposable Trash. Move a
+   control image and verify its sole new receipt, volume and exact Undo.
+2. Keep an earlier Undo available. Exercise absent or unwritable Trash,
+   read-only storage, a busy file, unstable identity and a redirected
+   destination. For a refusal check source bytes, folder membership,
+   earlier Undo and absence of copies or receipts outside the volume.
+3. Occupy the original name before Undo. Confirm both files survive.
+   Remove the disposable collision and retry the exact receipt.
+4. Simulate provider loss during a move in a disposable test environment.
+   Record any partial outcome. Check the folder refresh, pending queue,
+   recovery warning and blocked removals. Verify diagnostics omit paths.

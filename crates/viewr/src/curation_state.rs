@@ -6,8 +6,8 @@
 
 use std::time::{Duration, Instant};
 
-use crate::curate::{GuardedActionError, TrashRestoreError};
-use crate::locale::Language;
+use crate::curate::{GuardedActionError, TrashFailure, TrashRestoreError};
+use crate::locale::{Language, Localized, tr};
 
 /// Catalog keys for the copy this seam composes.
 ///
@@ -44,6 +44,13 @@ mod key {
         "Safe file identity could not be verified. Nothing was moved.";
     pub(super) const DELETE_UNAVAILABLE: &str =
         "Safe file identity could not be verified. Nothing was deleted.";
+    pub(super) const TRASH_VOLUME: &str = "Trash is unavailable on this volume. Check the volume in your file manager. Nothing was moved.";
+    pub(super) const TRASH_DENIED: &str =
+        "Check write access to the folder and Trash, then try again. Nothing was moved.";
+    pub(super) const TRASH_BUSY: &str =
+        "The file is busy. Close it in other apps and try again. Nothing was moved.";
+    pub(super) const TRASH_SOURCE_MISSING: &str =
+        "The file is missing. Reopen the folder to check its contents. Nothing was moved.";
     pub(super) const TRASH_FAILED: &str = "Trash failed: {error}. Nothing was moved.";
     pub(super) const DELETE_FAILED: &str = "Delete failed: {error}. Nothing was deleted.";
 
@@ -120,6 +127,10 @@ mod key {
         DELETE_UNSUPPORTED,
         TRASH_UNAVAILABLE,
         DELETE_UNAVAILABLE,
+        TRASH_VOLUME,
+        TRASH_DENIED,
+        TRASH_BUSY,
+        TRASH_SOURCE_MISSING,
         TRASH_FAILED,
         DELETE_FAILED,
         TRASHED_WITH_UNDO,
@@ -173,23 +184,41 @@ pub(crate) enum CurationKind {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct CurationRecovery {
-    trash: bool,
+    /// A pending review also retains the number of abandoned moves, since
+    /// the durable warning takes priority over transient notifications.
+    trash_abandoned: Option<usize>,
     permanent_delete: bool,
     restore: bool,
 }
 
 impl CurationRecovery {
-    pub(crate) fn record(&mut self, kind: CurationKind) {
+    pub(crate) fn record(&mut self, kind: CurationKind, abandoned: usize) {
         match kind {
-            CurationKind::Trash => self.trash = true,
+            CurationKind::Trash => self.trash_abandoned = Some(abandoned),
             CurationKind::PermanentDelete => self.permanent_delete = true,
             CurationKind::Restore => self.restore = true,
         }
     }
 
+    /// A provider may lose contact after accepting a move. A folder scan
+    /// can repair membership but cannot prove the fate of the Trash item.
+    #[must_use]
+    pub(crate) fn record_trash_failure(
+        &mut self,
+        error: &GuardedActionError,
+        abandoned: usize,
+    ) -> TrashDrain {
+        if matches!(error, GuardedActionError::Trash(TrashFailure::Uncertain)) {
+            self.record(CurationKind::Trash, abandoned);
+            TrashDrain::Unknown
+        } else {
+            TrashDrain::MoveFailed
+        }
+    }
+
     pub(crate) fn clear(&mut self, kind: CurationKind) {
         match kind {
-            CurationKind::Trash => self.trash = false,
+            CurationKind::Trash => self.trash_abandoned = None,
             CurationKind::PermanentDelete => self.permanent_delete = false,
             CurationKind::Restore => self.restore = false,
         }
@@ -198,7 +227,7 @@ impl CurationRecovery {
     #[must_use]
     pub(crate) const fn contains(self, kind: CurationKind) -> bool {
         match kind {
-            CurationKind::Trash => self.trash,
+            CurationKind::Trash => self.trash_abandoned.is_some(),
             CurationKind::PermanentDelete => self.permanent_delete,
             CurationKind::Restore => self.restore,
         }
@@ -212,8 +241,14 @@ impl CurationRecovery {
 
     #[must_use]
     pub(crate) fn status(self, language: Language) -> Option<String> {
-        self.highest_risk()
-            .map(|kind| curation_recovery_message(language, kind).to_owned())
+        let kind = self.highest_risk()?;
+        let failure = Localized::from_translated_seam(curation_recovery_message(language, kind));
+        let abandoned = if kind == CurationKind::Trash {
+            self.trash_abandoned.unwrap_or_default()
+        } else {
+            0
+        };
+        Some(queued_trash_abandoned_message(language, failure, abandoned).into_string())
     }
 
     fn highest_risk(self) -> Option<CurationKind> {
@@ -417,6 +452,31 @@ fn join_restore_clauses(language: Language, clauses: &[String]) -> String {
     )
 }
 
+/// Append how many queued Trash moves were abandoned to an already localized
+/// failure, with singular and plural sentences owned by each language.
+pub(crate) fn queued_trash_abandoned_message(
+    language: Language,
+    failure: Localized,
+    abandoned: usize,
+) -> Localized {
+    if abandoned == 0 {
+        failure
+    } else if abandoned == 1 {
+        language.fill(
+            tr!("{failure} 1 queued file was not sent to Trash."),
+            &[("failure", failure.as_str())],
+        )
+    } else {
+        language.fill(
+            tr!("{failure} {count} queued files were not sent to Trash."),
+            &[
+                ("failure", failure.as_str()),
+                ("count", &abandoned.to_string()),
+            ],
+        )
+    }
+}
+
 /// Source-bound destructive action that failed before or during mutation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum GuardedSourceAction {
@@ -453,6 +513,13 @@ pub(crate) fn guarded_source_action_failure_message(
         (GuardedSourceAction::PermanentDelete, GuardedActionError::Unavailable) => {
             key::DELETE_UNAVAILABLE
         }
+        (_, GuardedActionError::Trash(failure)) => match failure {
+            TrashFailure::Unavailable => key::TRASH_VOLUME,
+            TrashFailure::Denied => key::TRASH_DENIED,
+            TrashFailure::Busy => key::TRASH_BUSY,
+            TrashFailure::Missing => key::TRASH_SOURCE_MISSING,
+            TrashFailure::Uncertain => key::TRASH_RECOVERY,
+        },
         (GuardedSourceAction::Trash, GuardedActionError::OperationFailed(platform)) => {
             return failure_with_error(language, key::TRASH_FAILED, platform);
         }
@@ -799,7 +866,7 @@ mod tests {
             let mut recovery = CurationRecovery::default();
             for (bit, kind) in KINDS.into_iter().enumerate() {
                 if mask & (1 << bit) != 0 {
-                    recovery.record(kind);
+                    recovery.record(kind, 0);
                 }
             }
 
@@ -831,6 +898,38 @@ mod tests {
         assert!(missing.is_empty(), "uncataloged curation copy: {missing:?}");
     }
 
+    fn collect_source_action_failures(language: Language, produced: &mut Vec<String>) {
+        for action in [
+            GuardedSourceAction::Trash,
+            GuardedSourceAction::PermanentDelete,
+        ] {
+            for error in [
+                GuardedActionError::Changed,
+                GuardedActionError::Missing,
+                GuardedActionError::Unsupported,
+                GuardedActionError::Unavailable,
+                GuardedActionError::Trash(TrashFailure::Unavailable),
+                GuardedActionError::Trash(TrashFailure::Denied),
+                GuardedActionError::Trash(TrashFailure::Busy),
+                GuardedActionError::Trash(TrashFailure::Missing),
+                GuardedActionError::Trash(TrashFailure::Uncertain),
+                GuardedActionError::OperationFailed("access denied".to_owned()),
+            ] {
+                produced.push(guarded_source_action_failure_message(
+                    language, action, &error,
+                ));
+            }
+        }
+        for abandoned in [1, 2] {
+            let failure = Localized::from_translated_seam(curation_recovery_message(
+                language,
+                CurationKind::Trash,
+            ));
+            produced
+                .push(queued_trash_abandoned_message(language, failure, abandoned).into_string());
+        }
+    }
+
     /// Destructive-action copy is translated, and every placeholder is filled.
     ///
     /// The catalog falls back to English silently, so comparing against the
@@ -852,22 +951,7 @@ mod tests {
         for count in [0_usize, 1, 2] {
             produced.push(file_count(language, count));
         }
-        for action in [
-            GuardedSourceAction::Trash,
-            GuardedSourceAction::PermanentDelete,
-        ] {
-            for error in [
-                GuardedActionError::Changed,
-                GuardedActionError::Missing,
-                GuardedActionError::Unsupported,
-                GuardedActionError::Unavailable,
-                GuardedActionError::OperationFailed("access denied".to_owned()),
-            ] {
-                produced.push(guarded_source_action_failure_message(
-                    language, action, &error,
-                ));
-            }
-        }
+        collect_source_action_failures(language, &mut produced);
         for has_receipt in [false, true] {
             for preserved in [false, true] {
                 produced
@@ -1188,6 +1272,89 @@ mod tests {
         assert!(pseudo.contains("access denied"));
         assert!(pseudo.contains(crate::locale::PSEUDO_MARKS.0));
         assert!(!pseudo.contains("{error}"));
+    }
+
+    #[test]
+    fn persistent_warning_distinguishes_uncertain_move_from_unsubmitted_queue() {
+        let mut recovery = CurationRecovery::default();
+        let error = GuardedActionError::Trash(TrashFailure::Uncertain);
+        for (count, suffix) in [
+            (1, " 1 queued file was not sent to Trash."),
+            (2, " 2 queued files were not sent to Trash."),
+        ] {
+            assert!(matches!(
+                recovery.record_trash_failure(&error, count),
+                TrashDrain::Unknown
+            ));
+            let expected = format!("{}{suffix}", key::TRASH_RECOVERY);
+            assert_eq!(recovery.status(EN), Some(expected));
+            for (language, singular) in [
+                (Language::Spanish, "Un archivo en cola"),
+                (Language::French, "Un fichier en attente"),
+                (Language::German, "Eine Datei in der Warteschlange"),
+            ] {
+                let translated = recovery.status(language).unwrap();
+                assert!(
+                    translated
+                        .starts_with(curation_recovery_message(language, CurationKind::Trash))
+                );
+                assert!(translated.contains(if count == 1 { singular } else { "2 " }));
+                assert!(!translated.contains('{'));
+                assert!(!translated.contains(suffix));
+            }
+            recovery.clear(CurationKind::Trash);
+            assert_eq!(recovery.status(EN), None);
+        }
+    }
+
+    #[test]
+    fn definite_trash_failures_allow_retry_but_uncertain_moves_require_review() {
+        let mut recovery = CurationRecovery::default();
+        for (cause, expected) in [
+            (
+                TrashFailure::Unavailable,
+                "Trash is unavailable on this volume. Check the volume in your file manager. Nothing was moved.",
+            ),
+            (
+                TrashFailure::Denied,
+                "Check write access to the folder and Trash, then try again. Nothing was moved.",
+            ),
+            (
+                TrashFailure::Busy,
+                "The file is busy. Close it in other apps and try again. Nothing was moved.",
+            ),
+            (
+                TrashFailure::Missing,
+                "The file is missing. Reopen the folder to check its contents. Nothing was moved.",
+            ),
+        ] {
+            let error = GuardedActionError::Trash(cause);
+            assert_eq!(
+                guarded_source_action_failure_message(EN, GuardedSourceAction::Trash, &error),
+                expected
+            );
+            assert!(matches!(
+                recovery.record_trash_failure(&error, 0),
+                TrashDrain::MoveFailed
+            ));
+            assert_eq!(recovery.source_removal_preflight(EN), None);
+        }
+
+        let error = GuardedActionError::Trash(TrashFailure::Uncertain);
+        assert!(matches!(
+            recovery.record_trash_failure(&error, 0),
+            TrashDrain::Unknown
+        ));
+        // A successful Undo for an earlier move must not dismiss this warning.
+        recovery.clear(CurationKind::Restore);
+        let message = guarded_source_action_failure_message(EN, GuardedSourceAction::Trash, &error);
+        assert_eq!(message, key::TRASH_RECOVERY);
+        assert!(!message.contains("Nothing was moved"));
+        assert_eq!(
+            recovery.source_removal_preflight(EN),
+            Some(message.as_str())
+        );
+        assert_eq!(recovery.status(EN), Some(message));
     }
 
     #[test]

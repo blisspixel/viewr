@@ -188,11 +188,11 @@ service.
 
 ## Decision 6: Deletes: the `trash` crate + sandbox
 
-**Chosen:** the [`trash`](https://lib.rs/crates/trash) crate. Deleting the current
-image moves it to the **OS trash / recycle bin**, never a raw unlink. viewr is a
-curation tool, not a shredder; mistakes must be recoverable. A deliberate,
-separate gesture (Shift+Delete with confirmation) offers permanent deletion for
-users who explicitly want it.
+Windows uses the [`trash`](https://lib.rs/crates/trash) crate's recycle-only
+Shell operation. Linux uses its freedesktop item representation with a
+viewr-owned exclusive rename to keep files on the source mount. macOS
+resolves Trash through Foundation. See [volume checks](DESIGN.md#volume-local-trash).
+Shift+Delete with confirmation is a separate permanent operation.
 
 ## Decision 7: Security posture: sandboxed, no network
 

@@ -556,6 +556,7 @@ pub(crate) struct ChromeInput {
     pub has_unsaved_pixel_edits: bool,
     pub has_undo_trash: bool,
     pub restore_recovery_unsettled: bool,
+    pub removal_recovery_unsettled: bool,
     pub save_recovery_unsettled: bool,
     pub crop_recovery_unsettled: bool,
     pub preview_recovery_unsettled: bool,
@@ -772,9 +773,10 @@ impl ChromeViewModel {
             ChromeControl::Reload => {
                 current && !self.input.heal_painting && !self.input.rating_discovery_busy
             }
-            ChromeControl::PermanentDelete | ChromeControl::Resize => {
-                self.exclusive_current_action_ready()
+            ChromeControl::PermanentDelete => {
+                self.exclusive_current_action_ready() && !self.input.removal_recovery_unsettled
             }
+            ChromeControl::Resize => self.exclusive_current_action_ready(),
             ChromeControl::EditTransform => self.transform_action_ready(),
             ChromeControl::OpenWith => {
                 self.exclusive_current_action_ready()
@@ -797,7 +799,9 @@ impl ChromeViewModel {
                     && !self.input.is_cropping
             }
             ChromeControl::MoveToTrash => {
-                self.trash_submission_ready() && !self.input.restore_recovery_unsettled
+                self.trash_submission_ready()
+                    && !self.input.restore_recovery_unsettled
+                    && !self.input.removal_recovery_unsettled
             }
             ChromeControl::UndoTrash => {
                 self.input.has_undo_trash
@@ -1745,6 +1749,7 @@ mod tests {
             has_unsaved_pixel_edits: false,
             has_undo_trash: true,
             restore_recovery_unsettled: false,
+            removal_recovery_unsettled: false,
             save_recovery_unsettled: false,
             crop_recovery_unsettled: false,
             preview_recovery_unsettled: false,

@@ -1385,6 +1385,30 @@ const MESSAGES: &[Message] = &[
         german: "Die sichere Identität der Datei konnte nicht überprüft werden. Es wurde nichts gelöscht.",
     },
     Message {
+        english: "Trash is unavailable on this volume. Check the volume in your file manager. Nothing was moved.",
+        spanish: "La papelera no está disponible en este volumen. Revise el volumen en su gestor de archivos. No se movió nada.",
+        french: "La corbeille est indisponible sur ce volume. Vérifiez le volume dans votre gestionnaire de fichiers. Rien n’a été déplacé.",
+        german: "Der Papierkorb ist auf diesem Laufwerk nicht verfügbar. Prüfen Sie das Laufwerk im Dateimanager. Es wurde nichts verschoben.",
+    },
+    Message {
+        english: "Check write access to the folder and Trash, then try again. Nothing was moved.",
+        spanish: "Compruebe los permisos de escritura en la carpeta y la papelera e inténtelo de nuevo. No se movió nada.",
+        french: "Vérifiez les droits d’écriture dans le dossier et la corbeille, puis réessayez. Rien n’a été déplacé.",
+        german: "Prüfen Sie den Schreibzugriff auf Ordner und Papierkorb und versuchen Sie es erneut. Es wurde nichts verschoben.",
+    },
+    Message {
+        english: "The file is busy. Close it in other apps and try again. Nothing was moved.",
+        spanish: "El archivo está en uso. Ciérrelo en otras aplicaciones e inténtelo de nuevo. No se movió nada.",
+        french: "Ce fichier est en cours d’utilisation. Fermez-le dans les autres applications et réessayez. Rien n’a été déplacé.",
+        german: "Die Datei wird verwendet. Schließen Sie sie in anderen Anwendungen und versuchen Sie es erneut. Es wurde nichts verschoben.",
+    },
+    Message {
+        english: "The file is missing. Reopen the folder to check its contents. Nothing was moved.",
+        spanish: "No se encuentra el archivo. Vuelva a abrir la carpeta para comprobar su contenido. No se movió nada.",
+        french: "Le fichier est introuvable. Rouvrez le dossier pour vérifier son contenu. Rien n’a été déplacé.",
+        german: "Die Datei fehlt. Öffnen Sie den Ordner erneut, um den Inhalt zu prüfen. Es wurde nichts verschoben.",
+    },
+    Message {
         english: "Trash failed: {error}. Nothing was moved.",
         spanish: "Error al mover a la papelera: {error}. No se movió nada.",
         french: "Échec de la mise à la corbeille : {error}. Rien n’a été déplacé.",
@@ -3390,12 +3414,6 @@ const MESSAGES: &[Message] = &[
         spanish: "{failure} {count} archivos en cola no se enviaron a la papelera.",
         french: "{failure} {count} fichiers en attente n’ont pas été mis à la corbeille.",
         german: "{failure} {count} Dateien in der Warteschlange wurden nicht in den Papierkorb verschoben.",
-    },
-    Message {
-        english: "The move to Trash needs attention.",
-        spanish: "El traslado a la papelera requiere atención.",
-        french: "La mise à la corbeille nécessite votre attention.",
-        german: "Das Verschieben in den Papierkorb erfordert Ihre Aufmerksamkeit.",
     },
     Message {
         english: "Could not refresh heal source: {error}",

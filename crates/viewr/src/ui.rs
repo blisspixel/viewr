@@ -516,6 +516,8 @@ pub(crate) struct UiFrameOwned {
     pub has_unsaved_pixel_edits: bool,
     /// Whether a prior Restore must reconcile before Undo ownership can be replaced.
     pub restore_recovery_unsettled: bool,
+    /// A Trash or permanent-delete outcome requires review before more removals.
+    pub removal_recovery_unsettled: bool,
     /// Hand tool is currently dragging.
     pub is_panning: bool,
     /// Space is held for the temporary pan tool.
@@ -572,7 +574,7 @@ pub(crate) struct UiFrameOwned {
     pub curation_status: Option<String>,
     /// Whether the curation owner can accept another displayed image for Trash.
     pub trash_move_busy: bool,
-    /// Durable recovery guidance after an indeterminate curation worker loss.
+    /// Durable guidance when a worker or provider leaves a curation outcome unknown.
     pub curation_recovery_status: Option<String>,
     /// A folder scan is still deciding the active playlist scope.
     pub folder_scan_busy: bool,
@@ -786,6 +788,7 @@ impl UiFrameOwned {
             has_unsaved_pixel_edits: self.has_unsaved_pixel_edits,
             has_undo_trash: self.has_undo_trash,
             restore_recovery_unsettled: self.restore_recovery_unsettled,
+            removal_recovery_unsettled: self.removal_recovery_unsettled,
             save_recovery_unsettled: self.save_recovery_unsettled,
             crop_recovery_unsettled: self.crop_recovery_unsettled,
             preview_recovery_unsettled: self.preview_recovery_unsettled,
@@ -9745,6 +9748,7 @@ mod tests {
             has_undo_trash: true,
             has_unsaved_pixel_edits: false,
             restore_recovery_unsettled: false,
+            removal_recovery_unsettled: false,
             is_panning: false,
             space_held: false,
             is_loading: false,
@@ -9888,6 +9892,24 @@ mod tests {
         let bounds = node.bounds().expect("Undo Trash action bounds");
         assert!(bounds.x0 >= 0.0 && bounds.x1 <= 238.0);
         assert!(bounds.y0 >= 0.0 && bounds.y1 <= 80.0);
+    }
+
+    #[test]
+    fn uncertain_removal_disables_both_delete_controls_but_keeps_the_prior_undo() {
+        let mut frame = accessibility_test_frame();
+        assert!(control_enabled(&frame, ChromeControl::PermanentDelete));
+        frame.removal_recovery_unsettled = true;
+        assert!(!control_enabled(&frame, ChromeControl::MoveToTrash));
+        assert!(!control_enabled(&frame, ChromeControl::PermanentDelete));
+        assert!(control_enabled(&frame, ChromeControl::UndoTrash));
+        assert!(control_enabled(&frame, ChromeControl::Resize));
+        assert!(
+            frame
+                .chrome_view_model()
+                .undo_trash()
+                .help
+                .contains("latest safely recoverable")
+        );
     }
 
     #[test]

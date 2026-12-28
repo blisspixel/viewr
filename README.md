@@ -166,6 +166,13 @@ receipt, and native catalog review) live in [Roadmap](docs/ROADMAP.md),
 [Publishing](docs/PUBLISHING.md). See [Contributing](CONTRIBUTING.md) and
 [CHANGELOG.md](CHANGELOG.md) for source builds and history.
 
+**Before deleting from a mounted volume:** v0.8.13 on Linux can fall back
+to home Trash if the volume has no usable Trash. A file could leave an
+unlocked encrypted volume. Avoid Delete in that build where storage
+boundaries matter. The source build adds [volume checks](docs/DESIGN.md#volume-local-trash)
+and refuses unsupported moves. [Native qualification](https://github.com/blisspixel/viewr/issues/477)
+is still open.
+
 ### What is next and why
 
 - **Next milestone (`v0.9.0`, publisher-authenticated RC):** Windows

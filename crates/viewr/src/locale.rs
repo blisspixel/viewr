@@ -3560,12 +3560,6 @@ const MESSAGES: &[Message] = &[
         german: "Das Verschieben in den Papierkorb konnte nicht gestartet werden. Es wurde nichts verschoben.",
     },
     Message {
-        english: "Could not start the next queued move to Trash. That file was not moved.",
-        spanish: "No se pudo iniciar el siguiente traslado en cola a la papelera. Ese archivo no se movió.",
-        french: "Impossible de lancer la prochaine mise à la corbeille en attente. Ce fichier n’a pas été déplacé.",
-        german: "Das nächste Verschieben in den Papierkorb aus der Warteschlange konnte nicht gestartet werden. Diese Datei wurde nicht verschoben.",
-    },
-    Message {
         english: "Could not start permanent delete. Nothing was deleted.",
         spanish: "No se pudo iniciar la eliminación definitiva. No se eliminó nada.",
         french: "Impossible de lancer la suppression définitive. Rien n’a été supprimé.",

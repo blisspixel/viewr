@@ -314,6 +314,13 @@ Run the same workflow on every platform:
 
 ### Two-up culling with Unrated
 
+The AccessKit regression test
+`two_up_unrated_replacement_keeps_focus_on_the_new_right_photo` models the
+transition from three photos to two. It checks that focus follows the new
+right photo, the left photo keeps its identity, and the counts and alignment
+status change. Use the native run below to check the actual rating write,
+filter transition and speech.
+
 For [#364](https://github.com/blisspixel/viewr/issues/364), use the candidate
 fixture artifact from [Product quality](PRODUCT-QUALITY.md#candidate-fixture-artifact).
 Keep the original intact. Make two fresh copies of `compare/` in separate

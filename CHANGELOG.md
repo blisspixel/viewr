@@ -5,6 +5,11 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+- If a queued move to Trash cannot start, announce the number of photos
+  left in place, including the one that failed to start.
+- Align adjoining Windows print tiles and trim marks on the same device
+  pixels. Exact-size printing requires the driver to confirm 100% scaling.
+
 - Check the volume before moving a photo to Trash. Linux uses an
   exclusive rename for Trash and Undo, without copying to home Trash.
   Windows checks Recycle Bin availability and macOS checks the system

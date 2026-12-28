@@ -526,7 +526,10 @@ and unsupported containers, remain visibly read-only.
   Success then reconciles the canonical playlist and shows a
   three-second non-blocking notice in top chrome instead of over the image. A
   failure leaves the source in the playlist without pulling the user away from
-  the neighbor already shown. `U` owns the latest safely recoverable Trash
+  the neighbor already shown. If the next worker cannot start, viewr restores
+  the unsubmitted photos to the playlist in reverse removal order. One status
+  announcement counts both the failed submission and the untouched queue.
+  `U` owns the latest safely recoverable Trash
   action. Windows and Linux identify each move by its
   sole new Trash item identifier only when that item's native identity matches the
   live accepted-source handle; macOS uses the exact resulting URL with the same
@@ -757,9 +760,11 @@ generative fill, and an unbounded Poisson solve are outside this focused tool.
   selected stock and orientation before opening `PrintDlgExW`, preserves printer
   and device selection (`DEVNAMES` and `DEVMODEW`) across Apply and
   reconfirmation loops unless paper stock or orientation changes in viewr, and runs
-  strict post-dialog `recheck_printer_settings` (blocking unknown or non-100%
-  scaling, N-up, borderless auto-expand, and clipping margins with zero spooled
-  jobs). Even a change smaller than the driver's half-point rounding tolerance
+  a strict post-dialog `recheck_printer_settings`. Exact size requires the
+  driver to return `DM_SCALE` with 100%. An unchanged default value without
+  that flag, N-up or borderless auto-expand cannot confirm exact size.
+  Viewr maps opposite corners to printer pixels using the same rounding as
+  trim marks so adjacent tiles share an edge. Clipped jobs are blocked. Even a change smaller than the driver's half-point rounding tolerance
   requires a new check that every tile and trim mark fits. Windows pairs
   `SetStretchBltMode(HALFTONE)` with `SetBrushOrgEx`, prescales
   tiles exceeding 2x printer device dimensions in linear `Lanczos3`, and streams

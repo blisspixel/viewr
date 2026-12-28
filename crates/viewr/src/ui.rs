@@ -10883,6 +10883,83 @@ mod tests {
     }
 
     #[test]
+    fn two_up_unrated_replacement_keeps_focus_on_the_new_right_photo() {
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        let mut frame = compare_accessibility_frame();
+        frame.rating.filter = crate::ratings::RatingFilter::Unrated;
+        let compare = frame.compare.as_mut().expect("compare state");
+        compare.alignment = crate::compare::AlignmentMode::PixelAligned;
+        for (index, name) in ["1-sun.jpg", "2-moon.jpg"].into_iter().enumerate() {
+            let pane = &mut compare.panes[index];
+            pane.catalog_index = index;
+            pane.file_name = name.to_owned();
+            pane.projection_position = index + 1;
+            pane.projection_total = 3;
+            pane.rating = crate::ratings::RatingState::Unrated;
+        }
+
+        // Render successive selection states in the same accessibility tree.
+        let check = |frame: &mut UiFrameOwned, selected: usize, labels: [&str; 2], status: &str| {
+            let compare = frame.compare.as_mut().expect("compare state");
+            for (index, pane) in compare.panes.iter_mut().enumerate() {
+                pane.selected = index == selected;
+            }
+            let mut update = None;
+            for _ in 0..2 {
+                let output = run_frame(&context, accessibility_input(), |ui| {
+                    let _ = render(ui, frame);
+                });
+                update = output.platform_output.accesskit_update;
+            }
+            let update = update.expect("compare tree");
+            let ids = labels.map(|label| {
+                let (id, node) = update
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| node.label() == Some(label))
+                    .expect("current compare pane");
+                assert_eq!(node.role(), egui::accesskit::Role::ListItem);
+                assert_eq!(node.description(), Some("Unrated"));
+                assert_eq!(node.is_selected(), Some(label == labels[selected]));
+                *id
+            });
+            assert_eq!(update.focus, ids[selected]);
+            assert!(update.nodes.iter().any(|(_, node)| {
+                node.value() == Some(status) && node.live() == Some(egui::accesskit::Live::Polite)
+            }));
+            (ids, update)
+        };
+        let initial = [
+            "Left compare pane, 1-sun.jpg, photo 1 of 3",
+            "Right compare pane, 2-moon.jpg, photo 2 of 3",
+        ];
+        let pixel = "Two-up compare  100%  |  Pixel-aligned";
+        let ([sun, moon], _) = check(&mut frame, 0, initial, pixel);
+        assert_eq!(check(&mut frame, 1, initial, pixel).0, [sun, moon]);
+
+        // Rating Moon removes it from Unrated. Star takes its projection position.
+        let compare = frame.compare.as_mut().expect("compare state");
+        compare.panes[0].projection_total = 2;
+        compare.panes[1].projection_total = 2;
+        compare.panes[1].catalog_index = 2;
+        compare.panes[1].file_name = "3-star.jpg".to_owned();
+        compare.alignment = crate::compare::AlignmentMode::Relative;
+        let remaining = [
+            "Left compare pane, 1-sun.jpg, photo 1 of 2",
+            "Right compare pane, 3-star.jpg, photo 2 of 2",
+        ];
+        let relative = "Two-up compare  100%  |  Relative alignment (different sizes)";
+        let (ids, update) = check(&mut frame, 1, remaining, relative);
+        assert_eq!(ids[0], sun);
+        assert_ne!(ids[1], moon);
+        assert!(update.nodes.iter().all(|(id, _)| *id != moon));
+        for selected in [0, 1] {
+            assert_eq!(check(&mut frame, selected, remaining, relative).0, ids);
+        }
+    }
+
+    #[test]
     fn two_up_compare_names_both_panes_tracks_focus_and_announces_alignment() {
         let context = egui::Context::default();
         context.enable_accesskit();

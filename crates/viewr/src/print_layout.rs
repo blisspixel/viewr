@@ -1143,25 +1143,27 @@ pub const fn classify_win32_driver_scaling(
     const DM_NUP: u32 = 64;
     const DM_SCALE: u32 = 16;
     const DMNUP_SYSTEM: u32 = 1;
+    const DMNUP_ONEUP: u32 = 2;
 
     if borderless_auto_expand {
         return DriverScalingStatus::BorderlessAutoExpand;
     }
-    if (dm_fields & DM_NUP) != 0 && dm_nup == DMNUP_SYSTEM {
-        return DriverScalingStatus::ScaledPercent(0);
-    }
-    if (dm_fields & DM_SCALE) != 0 {
-        if dm_scale == 100 {
-            DriverScalingStatus::Exact100Percent
-        } else if dm_scale > 0 {
-            DriverScalingStatus::ScaledPercent(dm_scale)
-        } else {
-            DriverScalingStatus::Unknown
+    if (dm_fields & DM_NUP) != 0 {
+        match dm_nup {
+            DMNUP_SYSTEM => return DriverScalingStatus::ScaledPercent(0),
+            DMNUP_ONEUP => {}
+            _ => return DriverScalingStatus::Unknown,
         }
-    } else if dm_scale == 100 {
-        DriverScalingStatus::Exact100Percent
-    } else {
-        DriverScalingStatus::Unknown
+    }
+    // The dialog starts with dmScale = 100. A driver that clears DM_SCALE
+    // can leave that request in memory without confirming it.
+    if (dm_fields & DM_SCALE) == 0 {
+        return DriverScalingStatus::Unknown;
+    }
+    match dm_scale {
+        100 => DriverScalingStatus::Exact100Percent,
+        1.. => DriverScalingStatus::ScaledPercent(dm_scale),
+        _ => DriverScalingStatus::Unknown,
     }
 }
 
@@ -1354,37 +1356,21 @@ pub fn device_rect_for_page_rect(
     dest_pt: RectPt,
     snapshot: &PrinterGeometrySnapshot,
 ) -> Option<DeviceRectPx> {
-    if snapshot.dpi_x <= 0 || snapshot.dpi_y <= 0 {
-        return None;
-    }
-    let x_f = ((dest_pt.x_pt - snapshot.printable_rect_pt.left_pt) / POINTS_PER_INCH)
-        * f64::from(snapshot.dpi_x);
-    let y_f = ((dest_pt.y_pt - snapshot.printable_rect_pt.top_pt) / POINTS_PER_INCH)
-        * f64::from(snapshot.dpi_y);
-    let w_f = (dest_pt.width_pt / POINTS_PER_INCH) * f64::from(snapshot.dpi_x);
-    let h_f = (dest_pt.height_pt / POINTS_PER_INCH) * f64::from(snapshot.dpi_y);
-    if !x_f.is_finite() || !y_f.is_finite() || !w_f.is_finite() || !h_f.is_finite() {
-        return None;
-    }
-    let x = x_f.round();
-    let y = y_f.round();
-    let w = w_f.round();
-    let h = h_f.round();
-    if w < 1.0 || h < 1.0 || w > f64::from(i32::MAX) || h > f64::from(i32::MAX) {
-        return None;
-    }
-    if x < f64::from(i32::MIN)
-        || x > f64::from(i32::MAX)
-        || y < f64::from(i32::MIN)
-        || y > f64::from(i32::MAX)
-    {
-        return None;
-    }
-    Some(DeviceRectPx {
-        x: x as i32,
-        y: y as i32,
-        width: w as i32,
-        height: h as i32,
+    // Round both edges like the trim marks. Rounding the extent separately
+    // can leave a one-pixel seam or overlap between zero-gap tiles.
+    let (x, y) = device_point_for_page_point(dest_pt.x_pt, dest_pt.y_pt, snapshot)?;
+    let (right, bottom) = device_point_for_page_point(
+        dest_pt.x_pt + dest_pt.width_pt,
+        dest_pt.y_pt + dest_pt.height_pt,
+        snapshot,
+    )?;
+    let width = right.checked_sub(x)?;
+    let height = bottom.checked_sub(y)?;
+    (width > 0 && height > 0).then_some(DeviceRectPx {
+        x,
+        y,
+        width,
+        height,
     })
 }
 
@@ -1832,28 +1818,13 @@ mod tests {
             width_pt: us_page.width_pt - 18.0,
             height_pt: us_page.height_pt - 18.0,
         };
-        let plan = plan_single_photo(
-            (3000, 2000),
-            us_page,
-            us_printable,
-            PageOrientation::Landscape,
-            PrintSizingMode::ExactSize {
-                width_pt: 1.8 * POINTS_PER_INCH,
-                height_pt: 1.8 * POINTS_PER_INCH,
-                lock_aspect: false,
-                offset_x: 0.0,
-                offset_y: 0.0,
-            },
-        )
-        .expect("plan");
-
         let exact_snapshot = PrinterGeometrySnapshot {
             page_size_pt: us_page,
             orientation: PageOrientation::Landscape,
             printable_rect_pt: us_printable,
             dpi_x: 300,
             dpi_y: 300,
-            scaling: DriverScalingStatus::Exact100Percent,
+            scaling: classify_win32_driver_scaling(16, 100, 0, false),
         };
         let recompute = |snap: PrinterGeometrySnapshot| {
             plan_single_photo(
@@ -1871,6 +1842,7 @@ mod tests {
             )
         };
 
+        let plan = recompute(exact_snapshot).expect("plan");
         assert_eq!(
             recheck_printer_settings(&plan, PrintDialogAction::Print, exact_snapshot, recompute),
             RecheckOutcome::SubmitOneJob
@@ -1882,6 +1854,35 @@ mod tests {
         assert_eq!(
             recheck_printer_settings(&plan, PrintDialogAction::Cancel, exact_snapshot, recompute),
             RecheckOutcome::Cancelled
+        );
+
+        let unverified = PrinterGeometrySnapshot {
+            scaling: classify_win32_driver_scaling(0, 100, 0, false),
+            ..exact_snapshot
+        };
+        assert_eq!(
+            recheck_printer_settings(&plan, PrintDialogAction::Print, unverified, recompute),
+            RecheckOutcome::BlockedIncompatibleScaling {
+                snapshot: unverified,
+                scaling: DriverScalingStatus::Unknown,
+            }
+        );
+        let fit = plan_single_photo(
+            (3000, 2000),
+            us_page,
+            us_printable,
+            PageOrientation::Landscape,
+            PrintSizingMode::Fit,
+        )
+        .expect("fit plan");
+        assert_eq!(
+            recheck_printer_settings(
+                &fit,
+                PrintDialogAction::Print,
+                unverified,
+                |_| unreachable!()
+            ),
+            RecheckOutcome::SubmitOneJob
         );
 
         let metric_page = PaperStock::Photo10x15Cm.page_size(PageOrientation::Landscape);
@@ -2050,6 +2051,90 @@ mod tests {
     }
 
     #[test]
+    fn zero_gap_metric_tiles_share_device_edges_with_trim_marks() {
+        let orientation = PageOrientation::Landscape;
+        let page_size_pt = PaperStock::Photo4x6In.page_size(orientation);
+        let printable_rect_pt = PrintableRectPt {
+            left_pt: 7.2,
+            top_pt: 7.2,
+            width_pt: page_size_pt.width_pt - 14.4,
+            height_pt: page_size_pt.height_pt - 14.4,
+        };
+        let side = MeasurementUnit::Millimeters.to_points(46.0);
+        let plan = plan_multi_photo_sheet(&MultiPhotoSheetConfig {
+            page_size_pt,
+            printable_rect_pt,
+            orientation,
+            tile_width_pt: side,
+            tile_height_pt: side,
+            gap_pt: 0.0,
+            trim_marks: true,
+            slots: vec![
+                MultiPhotoSlotSpec {
+                    source_size: (1200, 1200),
+                    offset_x: 0.0,
+                    offset_y: 0.0,
+                };
+                3
+            ],
+        })
+        .expect("three tiles fit");
+        let snapshot = PrinterGeometrySnapshot {
+            page_size_pt,
+            printable_rect_pt,
+            orientation,
+            dpi_x: 300,
+            dpi_y: 600,
+            scaling: DriverScalingStatus::Exact100Percent,
+        };
+        // Each side spans about 543.307 horizontal pixels. The center tile
+        // needs the extra pixel to reach the third tile's left edge.
+        let edges = [55, 598, 1142, 1685];
+        assert_eq!(plan.tiles.len(), 3);
+        for (tile, pair) in plan.tiles.iter().zip(edges.windows(2)) {
+            let rect = device_rect_for_page_rect(tile.dest_pt, &snapshot).expect("device tile");
+            assert_eq!([rect.x, rect.x + rect.width], pair);
+            assert_eq!([rect.y, rect.y + rect.height], [597, 1683]);
+        }
+        for edge in edges {
+            assert!(plan.trim_mark_lines.iter().any(|line| {
+                (line.x0_pt - line.x1_pt).abs() < LAYOUT_EPSILON_PT
+                    && device_point_for_page_point(line.x0_pt, line.y0_pt, &snapshot)
+                        .is_some_and(|(x, _)| x == edge)
+            }));
+        }
+    }
+
+    #[test]
+    fn device_rect_rejects_collapsed_edges_and_overflow() {
+        let orientation = PageOrientation::Landscape;
+        let page_size_pt = PaperStock::Photo4x6In.page_size(orientation);
+        let snapshot = PrinterGeometrySnapshot {
+            page_size_pt,
+            printable_rect_pt: PrintableRectPt {
+                left_pt: 0.0,
+                top_pt: 0.0,
+                width_pt: page_size_pt.width_pt,
+                height_pt: page_size_pt.height_pt,
+            },
+            orientation,
+            dpi_x: 72,
+            dpi_y: 72,
+            scaling: DriverScalingStatus::Exact100Percent,
+        };
+        let max = f64::from(i32::MAX);
+        for (x_pt, width_pt) in [(0.0, 0.1), (max, 1.0), (-1.0, max + 1.0)] {
+            let dest = RectPt {
+                x_pt,
+                y_pt: 0.0,
+                width_pt,
+                height_pt: 1.0,
+            };
+            assert_eq!(device_rect_for_page_rect(dest, &snapshot), None);
+        }
+    }
+
+    #[test]
     fn win32_driver_scaling_classifier_detects_exact_scaled_nup_and_borderless() {
         assert_eq!(
             classify_win32_driver_scaling(16, 100, 0, false),
@@ -2061,7 +2146,15 @@ mod tests {
         );
         assert_eq!(
             classify_win32_driver_scaling(0, 100, 0, false),
+            DriverScalingStatus::Unknown
+        );
+        assert_eq!(
+            classify_win32_driver_scaling(16 | 64, 100, 2, false),
             DriverScalingStatus::Exact100Percent
+        );
+        assert_eq!(
+            classify_win32_driver_scaling(16 | 64, 100, 0, false),
+            DriverScalingStatus::Unknown
         );
         assert_eq!(
             classify_win32_driver_scaling(0, 0, 0, false),

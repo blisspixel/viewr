@@ -532,8 +532,26 @@ The tag workflow verifies every attested asset before it clears the draft:
 ```text
 gh attestation verify <asset> --repo blisspixel/viewr \
   --signer-workflow blisspixel/viewr/.github/workflows/release.yml \
-  --source-ref refs/tags/<tag> --deny-self-hosted-runners
+  --source-ref refs/tags/<tag> --source-digest <commit> \
+  --signer-digest <commit> --deny-self-hosted-runners
 ```
+
+Both workflow checks use the tag push's full commit SHA for the source and
+the workflow that signed the assets. To check against a separately recorded
+review decision, take the full lowercase SHA from the approved final tag
+commit in step 7 and run:
+
+```sh
+python -B scripts/release_artifact.py verify-published --tag "$tag" \
+  --repo blisspixel/viewr --expected-commit "$reviewed_commit"
+```
+
+Use a trusted checkout of the verifier. Reading the expected SHA back from
+the release being checked cannot detect a different revision under that tag.
+Omitting the option retains the repository, workflow, tag and hosted-runner
+checks. Offline `--dir` rejects the option because it cannot check attestations.
+These checks still rely on GitHub provenance. Independent publisher identity
+and rollback protection remain open under [#446](https://github.com/blisspixel/viewr/issues/446).
 
 If any asset fails, the job fails and the release stays a draft. After publication,
 a separate job downloads the 14 public assets (starting with v0.8.8; 12 for

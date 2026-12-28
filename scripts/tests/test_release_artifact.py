@@ -757,6 +757,8 @@ class ReleaseArtifactTests(unittest.TestCase):
         self.assertIn("name: Verify the published release", workflow)
         self.assertLess(undraft, workflow.index("name: Verify the published release"))
         self.assertIn("scripts/release_artifact.py verify-published", workflow)
+        for option in ("--source-digest", "--signer-digest", "--expected-commit"):
+            self.assertIn(f'{option} "$GITHUB_SHA"', workflow)
         self.assertIn('--tag "$GITHUB_REF_NAME"', workflow)
         self.assertIn("--repo blisspixel/viewr", workflow)
 
@@ -1501,9 +1503,48 @@ class ReleaseArtifactTests(unittest.TestCase):
                 release_artifact.SUPPORTED_TARGETS,
             )
 
+    def test_expected_commit_rejects_invalid_or_offline_requests_before_download(
+        self,
+    ) -> None:
+        tag = f"v{TEST_WORKSPACE_VERSION}"
+        with mock.patch("subprocess.run") as run:
+            for invalid in (
+                "",
+                "a" * 39,
+                "a" * 41,
+                "A" * 40,
+                "g" * 40,
+                "a" * 40 + "\n",
+            ):
+                with (
+                    self.subTest(invalid=invalid),
+                    self.assertRaisesRegex(
+                        release_artifact.ReleaseError, "full lowercase"
+                    ),
+                ):
+                    release_artifact.verify_published_release(
+                        tag, expected_commit=invalid
+                    )
+            self.assertEqual(
+                release_artifact.main(
+                    [
+                        "verify-published",
+                        "--tag",
+                        tag,
+                        "--dir",
+                        ".",
+                        "--expected-commit",
+                        "a" * 40,
+                    ]
+                ),
+                1,
+            )
+            run.assert_not_called()
+
     def test_verify_published_release_invokes_gh_release_and_attestation_checks(
         self,
     ) -> None:
+        commit = "ab" * 20
         calls: list[list[str]] = []
 
         def fake_run(
@@ -1517,7 +1558,7 @@ class ReleaseArtifactTests(unittest.TestCase):
 
         with mock.patch("subprocess.run", side_effect=fake_run):
             manifests = release_artifact.verify_published_release(
-                f"v{TEST_WORKSPACE_VERSION}", "blisspixel/viewr"
+                f"v{TEST_WORKSPACE_VERSION}", "blisspixel/viewr", expected_commit=commit
             )
 
         self.assertEqual(set(manifests), release_artifact.SUPPORTED_TARGETS)
@@ -1541,9 +1582,42 @@ class ReleaseArtifactTests(unittest.TestCase):
         self.assertEqual(len(verify_asset_calls), 14)
         self.assertEqual(len(attestation_calls), 14)
         for call in attestation_calls:
+            for option in ("--source-digest", "--signer-digest"):
+                self.assertEqual(call[call.index(option) + 1], commit)
             self.assertIn("--deny-self-hosted-runners", call)
             self.assertIn(f"refs/tags/v{TEST_WORKSPACE_VERSION}", call)
             self.assertIn("blisspixel/viewr/.github/workflows/release.yml", call)
+
+        def reject_revision(
+            argv: list[str], **kwargs: object
+        ) -> subprocess.CompletedProcess[str]:
+            if argv[:3] == ["gh", "attestation", "verify"]:
+                self.assertEqual(argv[argv.index("--source-digest") + 1], wrong)
+                self.assertEqual(argv[argv.index("--signer-digest") + 1], wrong)
+                return subprocess.CompletedProcess(
+                    argv, 1, stdout="", stderr="revision mismatch"
+                )
+            return fake_run(argv, **kwargs)
+
+        wrong = "cd" * 20
+        errors = io.StringIO()
+        with (
+            mock.patch("subprocess.run", side_effect=reject_revision),
+            contextlib.redirect_stderr(errors),
+        ):
+            self.assertEqual(
+                release_artifact.main(
+                    [
+                        "verify-published",
+                        "--tag",
+                        f"v{TEST_WORKSPACE_VERSION}",
+                        "--expected-commit",
+                        wrong,
+                    ]
+                ),
+                1,
+            )
+        self.assertIn("revision mismatch", errors.getvalue())
 
         # Oversized sidecar must be rejected before unbounded reads.
         oversized_dir = self.repository / "published-oversized"

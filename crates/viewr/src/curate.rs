@@ -569,6 +569,7 @@ fn move_to_trash_unbound(
 
 /// Resolve the Trash environment before the last source check. Linux
 /// reserves an exact receipt. Windows lists the Recycle Bin after the move.
+#[cfg_attr(not(target_os = "linux"), derive(Clone, Copy))]
 struct TrashReceiptCapture {
     #[cfg(target_os = "linux")]
     home_trash: Option<PathBuf>,

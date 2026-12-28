@@ -10502,7 +10502,7 @@ impl App {
         );
         let Ok((result_rx, join)) = spawn else {
             log::error!("trash restore worker spawn failed: submitted={restore_submitted}");
-            self.show_toast(self.language.localize(tr!(
+            self.show_status_toast(self.language.localize(tr!(
                 "Could not start Trash restore. Undo receipts are unchanged; retry with U."
             )));
             return;
@@ -10603,7 +10603,10 @@ impl App {
             self.apply_restored_selection(selection);
         }
 
-        self.show_toast(Localized::from_translated_seam(restore_result_message(
+        if restores_active_playlist && manual_review > 0 {
+            self.refresh_folder_membership();
+        }
+        self.show_status_toast(Localized::from_translated_seam(restore_result_message(
             self.language,
             RestoreOutcomeCounts {
                 restored: restored_count,

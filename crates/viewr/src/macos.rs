@@ -210,7 +210,7 @@ pub(crate) fn move_to_trash(path: &Path, source: &ImageSource) -> Result<PathBuf
             .trashItemAtURL_resultingItemURL_error(&url, Some(&mut result))
             .map_err(|error| {
                 if check_source(path, source).is_ok() {
-                    native_failure(&error)
+                    native_failure(&error).with_source_present()
                 } else {
                     TrashFailure::Uncertain
                 }
@@ -283,7 +283,11 @@ fn move_on_other_volume(
             Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {
                 return Err(TrashFailure::Unavailable);
             }
-            Err(error) => return Err(posix_failure(error.raw_os_error().unwrap_or_default())),
+            Err(error) => {
+                return Err(
+                    posix_failure(error.raw_os_error().unwrap_or_default()).with_source_present()
+                );
+            }
         }
     }
     Err(TrashFailure::Unavailable)

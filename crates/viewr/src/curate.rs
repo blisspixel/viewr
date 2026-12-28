@@ -37,6 +37,16 @@ pub(crate) enum TrashFailure {
 }
 
 impl TrashFailure {
+    /// A native error may refer to a missing destination even when it
+    /// nominally reports a missing source.
+    #[cfg(any(test, target_os = "windows", target_os = "macos"))]
+    pub(crate) const fn with_source_present(self) -> Self {
+        match self {
+            Self::Missing => Self::Unavailable,
+            other => other,
+        }
+    }
+
     const fn category(self) -> &'static str {
         match self {
             Self::Unavailable => "trash_unavailable",
@@ -945,14 +955,19 @@ fn restore_from_trash_platform(receipt: &TrashReceipt) -> Result<(), TrashRestor
         return Err(TrashRestoreError::InvalidReceipt);
     }
     let relative_base = derive_trashinfo_relative_base(info_path);
-    let item = parse_trashinfo_file(info_path, relative_base.as_deref())?;
+    let (item, info_file) = open_trashinfo_file(info_path, relative_base.as_deref())?;
     if !same_trash_origin(&receipt.original_path, &item.original_path()) {
         return Err(TrashRestoreError::InvalidReceipt);
     }
     if !trash_item_matches_source(&item, restore_source) {
         return Err(TrashRestoreError::InvalidReceipt);
     }
-    linux_volume::restore(info_path, &receipt.original_path, restore_source)
+    linux_volume::restore(
+        info_path,
+        &info_file,
+        &receipt.original_path,
+        restore_source,
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -1086,10 +1101,11 @@ fn candidate_trash_dirs_for_paths(
             && (meta.mode() & 0o1000) != 0
         {
             let shared_user = shared_root.join(uid.to_string());
-            if let Ok(user_meta) = std::fs::symlink_metadata(&shared_user)
-                && user_meta.is_dir()
-                && user_meta.uid() == uid
-            {
+            let usable = match std::fs::symlink_metadata(&shared_user) {
+                Ok(meta) => meta.is_dir() && meta.uid() == uid,
+                Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+            };
+            if usable {
                 push_unique(shared_user, Some(topdir.to_path_buf()));
             }
         }
@@ -1216,6 +1232,14 @@ fn parse_trashinfo_file(
     info_path: &Path,
     relative_base: Option<&Path>,
 ) -> Result<trash::TrashItem, TrashRestoreError> {
+    open_trashinfo_file(info_path, relative_base).map(|(item, _)| item)
+}
+
+#[cfg(target_os = "linux")]
+fn open_trashinfo_file(
+    info_path: &Path,
+    relative_base: Option<&Path>,
+) -> Result<(trash::TrashItem, std::fs::File), TrashRestoreError> {
     use std::io::Read;
     use std::os::unix::ffi::OsStringExt;
 
@@ -1237,7 +1261,8 @@ fn parse_trashinfo_file(
         }
     })?;
     let mut contents = String::new();
-    file.take(MAX_TRASHINFO_BYTES + 1)
+    (&file)
+        .take(MAX_TRASHINFO_BYTES + 1)
         .read_to_string(&mut contents)
         .map_err(|_| TrashRestoreError::InvalidReceipt)?;
     if contents.len() as u64 > MAX_TRASHINFO_BYTES {
@@ -1287,12 +1312,15 @@ fn parse_trashinfo_file(
         .parent()
         .ok_or(TrashRestoreError::InvalidReceipt)?
         .to_path_buf();
-    Ok(trash::TrashItem {
-        id: info_path.as_os_str().to_os_string(),
-        name,
-        original_parent,
-        time_deleted: time_deleted.unwrap_or(0),
-    })
+    Ok((
+        trash::TrashItem {
+            id: info_path.as_os_str().to_os_string(),
+            name,
+            original_parent,
+            time_deleted: time_deleted.unwrap_or(0),
+        },
+        file,
+    ))
 }
 
 #[cfg(any(
@@ -1324,7 +1352,11 @@ fn restore_from_trash_snapshot(
     #[cfg(target_os = "windows")]
     windows_volume::check_restore(&receipt.original_path, restore_source)?;
     let item = restore_item_at_receipt(item, receipt);
-    trash::os_limited::restore_all([item]).map_err(|error| trash_restore_error(&error))
+    trash::os_limited::restore_all([item]).map_err(|error| trash_restore_error(&error))?;
+    if !restore_source.same_object_at_path(&receipt.original_path) {
+        return Err(TrashRestoreError::InvalidReceipt);
+    }
+    Ok(())
 }
 
 /// Restore to the receipt path, not the name the platform listing reported.
@@ -2160,6 +2192,19 @@ mod tests {
         assert!(debug.contains("has_restore_source: false"));
         assert!(!debug.contains("private"));
         assert!(!debug.contains("secret.png"));
+    }
+
+    #[test]
+    fn missing_platform_path_is_not_a_missing_verified_source() {
+        use super::TrashFailure;
+        assert_eq!(
+            TrashFailure::Missing.with_source_present(),
+            TrashFailure::Unavailable
+        );
+        assert_eq!(
+            TrashFailure::Uncertain.with_source_present(),
+            TrashFailure::Uncertain
+        );
     }
 
     #[cfg(not(target_os = "macos"))]

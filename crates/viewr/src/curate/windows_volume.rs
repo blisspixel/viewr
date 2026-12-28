@@ -87,7 +87,9 @@ fn outcome(
 ) -> Result<(), TrashFailure> {
     match (result, current) {
         (Ok(()), ImageSourceMatch::Missing) => Ok(()),
-        (Err(trash::Error::Os { code, .. }), ImageSourceMatch::Same) => Err(failure(*code)),
+        (Err(trash::Error::Os { code, .. }), ImageSourceMatch::Same) => {
+            Err(failure(*code).with_source_present())
+        }
         _ => Err(TrashFailure::Uncertain),
     }
 }
@@ -128,6 +130,14 @@ mod tests {
 
     #[test]
     fn postflight_rejects_contradictory_or_unverifiable_results() {
+        let missing = Err(trash::Error::Os {
+            code: shell::COPYENGINE_E_PATH_NOT_FOUND_SRC,
+            description: String::new(),
+        });
+        assert_eq!(
+            outcome(&missing, ImageSourceMatch::Same),
+            Err(TrashFailure::Unavailable)
+        );
         let denied = Err(trash::Error::Os {
             code: win::E_ACCESSDENIED,
             description: r"private\photo.jpg".to_owned(),

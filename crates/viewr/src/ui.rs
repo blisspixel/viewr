@@ -10179,6 +10179,18 @@ mod tests {
     }
 
     #[test]
+    fn prior_undo_status_remains_visible_during_move_recovery() {
+        let mut frame = accessibility_test_frame();
+        frame.curation_recovery_status = Some("Check the folder and Trash.".to_owned());
+        frame.toast = Some(ToastView {
+            text: "Restore destination occupied.".to_owned(),
+            announcement: ToastAnnouncement::PoliteStatus,
+        });
+        assert!(!super::top_bar_shows_toast(&frame));
+        assert!(super::should_render_canvas_toast(&frame));
+    }
+
+    #[test]
     fn curation_recovery_is_polite_and_yields_to_current_load_failure() {
         let recovery_context = egui::Context::default();
         recovery_context.enable_accesskit();

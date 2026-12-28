@@ -225,6 +225,7 @@ pub(super) fn move_file(path: &Path, source: &ImageSource) -> Result<OsString, F
 
 pub(super) fn restore(
     info_path: &Path,
+    receipt: &fs::File,
     path: &Path,
     source: &ImageSource,
 ) -> Result<(), TrashRestoreError> {
@@ -248,7 +249,9 @@ pub(super) fn restore(
     let info = volume.directory(info_dir).map_err(map)?;
     let info_name = info_path.file_name().ok_or(invalid)?;
     let pinned = info.proc_path().join(info_name);
-    let receipt = crate::fs::open_regular_file_no_follow(&pinned).map_err(map)?;
+    if !crate::fs::regular_path_matches_file(&pinned, receipt) {
+        return Err(invalid);
+    }
     if receipt.metadata().map_err(map)?.nlink() != 1 {
         return Err(TrashRestoreError::AmbiguousReceipt);
     }
@@ -259,13 +262,21 @@ pub(super) fn restore(
     {
         return Err(invalid);
     }
-    files
-        .rename_noreplace_to(name, &parent, original)
-        .map_err(map)?;
+    if let Err(error) = files.rename_noreplace_to(name, &parent, original) {
+        // A provider can lose acknowledgement after committing a rename.
+        // Only retain a retry while the very same item is still in Trash.
+        if files
+            .open_image_identity(name)
+            .is_ok_and(|entry| entry.same_object(source))
+        {
+            return Err(map(error));
+        }
+        return Err(invalid);
+    }
     if !source.same_object_at_path(path) {
         return Err(invalid);
     }
-    if crate::fs::regular_path_matches_file(&pinned, &receipt) {
+    if crate::fs::regular_path_matches_file(&pinned, receipt) {
         let _ = info.unlink_regular_entry(info_name);
     }
     Ok(())
@@ -305,23 +316,53 @@ mod tests {
                 .unwrap()
                 .contains("\nPath=a%20%25%0A%FF.jpg\nDeletionDate=")
         );
-        let item = super::super::parse_trashinfo_file(receipt, Some(&top)).unwrap();
+        let (item, handle) = super::super::open_trashinfo_file(receipt, Some(&top)).unwrap();
         assert_eq!(item.original_path(), path);
         assert!(super::super::trash_item_matches_source(&item, &source));
         assert!(!path.exists());
         assert!(!home.exists());
+        let saved = receipt.with_extension("saved");
+        fs::rename(receipt, &saved).unwrap();
+        fs::write(receipt, b"unrelated").unwrap();
+        assert_eq!(
+            restore(receipt, &handle, &path, &source),
+            Err(TrashRestoreError::InvalidReceipt)
+        );
+        assert_eq!(fs::read(receipt).unwrap(), b"unrelated");
+        assert!(!path.exists());
+        fs::remove_file(receipt).unwrap();
+        fs::rename(saved, receipt).unwrap();
         fs::write(&path, b"newer").unwrap();
         assert_eq!(
-            restore(receipt, &path, &source),
+            restore(receipt, &handle, &path, &source),
             Err(TrashRestoreError::DestinationOccupied)
         );
         assert_eq!(fs::read(&path).unwrap(), b"newer");
         fs::remove_file(&path).unwrap();
-        restore(receipt, &path, &source).unwrap();
+        restore(receipt, &handle, &path, &source).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"original");
         assert_eq!(fs::read(&occupied).unwrap(), b"older");
         assert!(!receipt.exists());
         assert!(!home.exists());
+    }
+
+    #[test]
+    fn first_move_can_create_private_directory_inside_sticky_shared_trash() {
+        let tmp = tempfile::tempdir().unwrap();
+        let shared = tmp.path().join(".Trash");
+        fs::create_dir(&shared).unwrap();
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o1777)).unwrap();
+        let parent = DirectorySource::open(tmp.path()).unwrap();
+        let volume = Volume::open(&parent).unwrap();
+        let trash = Trash::prepare(
+            &volume,
+            &tmp.path().join("photo.jpg"),
+            None,
+            &[tmp.path().to_owned()],
+        )
+        .unwrap();
+        assert_eq!(trash.root, shared.join(volume.uid.to_string()));
+        assert_eq!(trash.info.metadata().unwrap().mode() & 0o777, 0o700);
     }
 
     #[test]

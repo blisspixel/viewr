@@ -357,7 +357,7 @@ MANUAL_OBSERVATION_TERMS = {
         "spooler",
     ),
     "PQ-AD-01": ("doctor", "worker protocol", "windowing", "graphics"),
-    "PQ-AD-02": ("v0.8.12", "immutable", "updater", "security"),
+    "PQ-AD-02": ("v0.8.13", "immutable", "updater", "security"),
     "PQ-AD-03": ("Update modal", "network", "browser"),
     "PQ-AD-04": ("trust warning", "security controls"),
     "PQ-RC-01": ("malformed", "previous image", "Retry"),

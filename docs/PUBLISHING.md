@@ -192,7 +192,7 @@ Four version states must not be conflated:
    currently v0.8.13.
 2. **Workspace version:** the semantic version compiled into `viewr`, used in
    archive names, and recorded in `Cargo.toml` and `Cargo.lock`. It is currently
-   `0.8.14`, the Trash and print candidate.
+   `0.8.14`, verified candidate and tag-ready.
    Previously `0.8.13`, published D-Bus and display patch.
    Before that came `0.8.12`, published culling and print patch.
    Before that came `0.8.11`, the published XMP ratings, installers, updater, ZIP verification, crop/edit/heal/print, handle-relative commits, GPU RGBA16F, loupe, X11 ICC, and Compare-upgrade hardening update.
@@ -2145,6 +2145,30 @@ decode (0.43 ms). An isolated AT-SPI cache query returned the app and
 synthetic image names. The downloaded Linux viewer presented the alpha and
 Display P3 fixtures on an isolated Wayland compositor with integrated Vulkan
 graphics. Speech, physical monitor and print checks remain open.
+
+### v0.8.14 candidate
+
+[Main CI](https://github.com/blisspixel/viewr/actions/runs/52399601753),
+[fuzz](https://github.com/blisspixel/viewr/actions/runs/52399601361) and
+[CodeQL](https://github.com/blisspixel/viewr/actions/runs/52399600536) passed on
+`4fbcbbf47e1aec65901706c31cb5e73f6e81e3c8`.
+The non-publishing [candidate run 52402457278](https://github.com/blisspixel/viewr/actions/runs/52402457278)
+built five portable archives. Local verification covered the complete set,
+archive manifests, sidecars and all 44 entries in the synthetic fixture manifest.
+
+| Target | SHA-256 |
+| --- | --- |
+| aarch64-apple-darwin | `2338fb2754a8c3a4c4dc4d1e80e158eb2de5df4ba02309758586102380533f9e` |
+| aarch64-unknown-linux-gnu | `fe944d70929938b72db9af41a54b2444e6e81eb90e443a71026e5ed0c7394110` |
+| x86_64-apple-darwin | `a4b70bc948b41e6aa73cbbf85691ed56cc5adcff4edbeaf471654f07b5b2cbdf` |
+| x86_64-pc-windows-msvc | `64ed6bd57b97da87cbeda03b41dd54b3bdfb69dbdd0da41cd37667794a4831bf` |
+| x86_64-unknown-linux-gnu | `5459741b2f095a1258380af580627d216a08e99b42d663adea963de490dfc67c` |
+| fixtures | `da30ff646d030092c4f1e31ce28933ee1a25925e330b51ffd4fb1d9ddb83e2a6` |
+
+The extracted Linux x86-64 viewer reported 0.8.14. Doctor passed bounded
+worker IPC and its in-memory PNG check (0.12 ms). Two [culling runs](PERFORMANCE.md#linux-candidate-rehearsal-for-v0814)
+verified exact moves and Undo on disposable copies. Neither run exercised a
+queue backlog or an encrypted volume.
 
 ## Current limits
 

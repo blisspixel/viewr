@@ -237,6 +237,32 @@ bytes stop verification. Preserve the observed results even if a check
 cannot finish. Timing logs omit identity, so the checks cannot establish
 which native receipt was used or when a physical display showed a frame.
 
+### Linux candidate rehearsal for v0.8.14
+
+On the [candidate](PUBLISHING.md#v0814-candidate), the extracted Linux
+x86-64 executable had SHA-256
+`4a0704017c79d83ac30d53bec6177fc67badf9e07df563e9392a5d57962982bc`.
+The synthetic corpus digest was
+`ff6ff3b8d9ec9b98dd00742b540a834a55e9c70d733a3188a72e4184ccd7e415`.
+Both runs used a private 1280x800 headless Wayland desktop, separate home
+Trash locations and fresh copies of the same 24 files. This focused check
+rated 01 four stars and stepped to RAF 04 manually. It did not repeat the
+Unrated Compare or auto-advance steps.
+
+| Run | Median first frame | Median full decode frame | Sum of drains | Longest drain | Undo |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Wait for drain and full frame | 24.148 ms | 472.298 ms | 1856 ms | 169 ms | 75 ms |
+| Wait for full frame and check bytes | 24.557 ms | 498.636 ms | 1799 ms | 164 ms | 81 ms |
+
+Each run checked 20 moves against the original bytes in the private Trash.
+Both had 20 complete frame pairs, 20 separate successful worker drains,
+zero queued requests, zero missing receipts and a peak sample of 118,260,000
+RGBA bytes. Undo restored 23 byte for byte. Reopening the second copy showed
+23 as photo four of five and Home showed the four-star rating on 01.
+Injected input delays and file checks between moves limit burst pressure.
+These measurements establish no physical display, backlog or encrypted
+volume result.
+
 ### Linux candidate rehearsal for v0.8.13
 
 On the [candidate](PUBLISHING.md#v0813-candidate) at
@@ -609,8 +635,23 @@ loads on this busy host were 708 and 341 ms at 6000x4000, and 1627 and
 846 ms at 9552x6368. The runs used different host loads, so they cannot
 isolate a timing change from the dependency update.
 
-The differences on this repeating pattern warrant a visual check before
-extending reduced decoding to other views.
+The 6000x4000 fine-detail chart includes checkerboards, slanted stripes
+and alternating colors with widths of 1, 2, 4 and 8 pixels. A Linux x86-64
+release-profile run during [#482](https://github.com/blisspixel/viewr/pull/482)
+retained 42 PNGs for 21 comparisons across all sizes. On the large chart,
+all 15 hinted loads used reduced decoding. The full buffer was 96 MB.
+
+| Path | Retained RGBA (MB) | Mean absolute error | p95 | p99 | Max |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Thumbnail | 1.5 | 21.573 | 51 | 51 | 51 |
+| Collage | 24 | 9.136 | 51 | 56 | 64 |
+| Neighbor | 13.5 | 18.223 | 55 | 71 | 102 |
+
+The neighbor's 99th percentile rose from 24 on the gradient to 71 on
+the chart. Use the full image for fine-detail decisions. Keep the full
+upgrade and check real viewing conditions before extending this optimization.
+This deliberately repetitive synthetic chart is a stress case. The run
+shared a busy host with builds and supplies no latency budget.
 
 These are warm background loads with no UI or competing decode jobs.
 Host load varies, so small timing differences are inconclusive. The sizes

@@ -43,17 +43,17 @@ composition guides and straighten, and Print Preview with soft-proofing, see
 
 ## Install
 
-v0.8.13 is the preview described here. Its portable archives are checksummed and
+v0.8.14 is the preview described here. Its portable archives are checksummed and
 attested, but they are not Authenticode-signed on Windows or notarized on macOS.
 Normal operating-system trust warnings may appear; do not disable platform
 security controls to launch viewr. The representative-hardware and
 assistive-technology matrices remain open and are recorded in the
-[v0.8.13 release notes](docs/releases/v0.8.13.md).
+[v0.8.14 release notes](docs/releases/v0.8.14.md).
 
 ### Windows 10 or 11 (x64)
 
 ```powershell
-irm https://github.com/blisspixel/viewr/releases/download/v0.8.13/install.ps1 | iex
+irm https://github.com/blisspixel/viewr/releases/download/v0.8.14/install.ps1 | iex
 ```
 
 Installs per-user under `%LOCALAPPDATA%\Programs\viewr`, adds it to your user
@@ -63,17 +63,17 @@ services.
 ### macOS or Linux
 
 ```sh
-curl -fsSL https://github.com/blisspixel/viewr/releases/download/v0.8.13/install.sh | sh
+curl -fsSL https://github.com/blisspixel/viewr/releases/download/v0.8.14/install.sh | sh
 ```
 
 Installs under `~/.local` on Apple Silicon macOS, Intel macOS, and x86-64 and
 ARM64 glibc Linux (built on Ubuntu 24.04; measured GLIBC floor is 2.39, using
 desktop ID `io.github.blisspixel.viewr`).
 
-Each command uses an immutable v0.8.13 installer. It verifies the archive's
+Each command uses an immutable v0.8.14 installer. It verifies the archive's
 SHA-256 sidecar and internal per-file manifest before installing the newest
 stable release (pin with
-`VIEWR_VERSION=0.8.13` or `-Version 0.8.13`). For review-first install, manual
+`VIEWR_VERSION=0.8.14` or `-Version 0.8.14`). For review-first install, manual
 verification, `viewr update`, file associations, uninstall, Linux identity
 migration, or building from source, see [Installing viewr](docs/INSTALL.md).
 
@@ -151,14 +151,15 @@ sockets and network activity on Linux, macOS, and Windows are in
 
 ## Project status
 
-v0.8.13 is the current preview. It fixes a Linux D-Bus issue that could
-interrupt accessibility and desktop portal communication. The canvas,
-filmstrip and Print Preview use the same display profile. Returning to viewr
-checks for profile changes even if the window stayed on one monitor.
-Display conversion leaves the source image and exported PDF unchanged.
+v0.8.14 is the tag-ready preview. It checks the volume before moving a
+photo to Trash and waits for a full image frame before accepting Delete
+in single-image view. [Opt-in culling measurements](docs/PERFORMANCE.md#whole-loop-rehearsal)
+separate the first frame, full decode and Trash completion. Print Preview
+now composites transparency over white paper. Windows print tiles share
+pixel edges and exact-size printing requires confirmed 100% scaling.
 
-See the [v0.8.12 notes](docs/releases/v0.8.12.md) for Compare, histogram
-and print fixes and [opt-in Trash timings](docs/PERFORMANCE.md#local-curation-timing-evidence).
+See the [v0.8.13 notes](docs/releases/v0.8.13.md) for the Linux D-Bus
+security update and display profile fixes.
 
 Open acceptance gaps (representative hardware, screen readers, original-M1
 receipt, and native catalog review) live in [Roadmap](docs/ROADMAP.md),
@@ -166,12 +167,12 @@ receipt, and native catalog review) live in [Roadmap](docs/ROADMAP.md),
 [Publishing](docs/PUBLISHING.md). See [Contributing](CONTRIBUTING.md) and
 [CHANGELOG.md](CHANGELOG.md) for source builds and history.
 
-**Before deleting from a mounted volume:** v0.8.13 on Linux can fall back
-to home Trash if the volume has no usable Trash. A file could leave an
-unlocked encrypted volume. Avoid Delete in that build where storage
-boundaries matter. The source build adds [volume checks](docs/DESIGN.md#volume-local-trash)
-and refuses unsupported moves. [Native qualification](https://github.com/blisspixel/viewr/issues/477)
-is still open.
+**On Linux with v0.8.13**, avoid Delete where storage boundaries matter.
+If a mounted volume denies access to its Trash, that version can copy a
+photo from an unlocked encrypted volume to home Trash. v0.8.14 adds
+[volume checks](docs/DESIGN.md#volume-local-trash)
+and removes this fallback. [Native qualification](https://github.com/blisspixel/viewr/issues/477)
+on encrypted, virtual and removable volumes remains open.
 
 ### What is next and why
 

@@ -32,6 +32,7 @@ HEAD_SHA = "a" * 40
 REPOSITORY = "blisspixel/viewr"
 REQUIRED_JOBS = (
     "quality",
+    "quality-macos",
     "performance",
     "c-decoder-policy",
     "coverage",

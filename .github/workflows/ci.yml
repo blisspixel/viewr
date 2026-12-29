@@ -6,7 +6,10 @@ on:
     branches: [main]
   pull_request:
   schedule:
+    # Weekly supply-chain audit.
     - cron: "43 5 * * 1"
+    # Nightly full macOS coverage.
+    - cron: "30 10 * * *"
   workflow_dispatch:
 
 permissions:
@@ -16,13 +19,32 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Compares the pull request merge commit with its base, so no API permission
+  # is needed and the release workflow can still call this file.
+  changes:
+    if: github.event_name == 'pull_request'
+    name: Detect macOS-relevant changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      macos: ${{ steps.decide.outputs.macos }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Decide whether the macOS jobs run
+        id: decide
+        run: python3 -B scripts/macos_ci_changes.py --output "$GITHUB_OUTPUT"
+
   quality:
     if: github.event_name != 'schedule'
     name: fmt / clippy / test (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -139,14 +161,64 @@ jobs:
             packaging/flatpak/io.github.blisspixel.viewr.yml \
             viewr doctor
 
-      - name: Build and validate macOS App Sandbox bundle
-        if: runner.os == 'macOS'
-        run: bash scripts/build-macos-sandboxed-app.sh target/debug
-
       - name: Build and validate Windows AppContainer package
         if: runner.os == 'Windows'
         shell: pwsh
         run: scripts/build-windows-appcontainer.ps1 -BinaryDirectory target/debug
+
+  # A separate job because a job-level if cannot read the matrix context. Its
+  # name is the required check. A pull request skips it only when change
+  # detection succeeded and found no macOS-relevant path.
+  quality-macos:
+    needs: changes
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'schedule' || github.event.schedule == '30 10 * * *') &&
+      (github.event_name != 'pull_request' || needs.changes.result != 'success' ||
+      needs.changes.outputs.macos != 'false')
+    name: fmt / clippy / test (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Rust
+        run: rustup show
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Keep the cache key of the former matrix job.
+          shared-key: quality
+
+      - name: Validate Unix installer syntax
+        run: |
+          sh -n install.sh
+          bash -n scripts/ci-update-from-v0.7.4.sh
+          bash -n scripts/ci-update-from-v0.7.4-macos.sh
+
+      - name: Test release artifact contract
+        run: python -B -m unittest discover -s scripts/tests -v
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      # Pedantic clippy with warnings as errors. Do not pass --all-features on the
+      # whole workspace: viewr-decode's avif/heic/raw features need system C
+      # libraries and are opt-in for local builds (see docs/FORMATS.md).
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --all-targets --locked
+
+      - name: Documentation tests
+        run: cargo test --workspace --doc --locked
+
+      - name: Build workspace binaries
+        run: cargo build --workspace --all-targets --locked
+
+      - name: Build and validate macOS App Sandbox bundle
+        run: bash scripts/build-macos-sandboxed-app.sh target/debug
 
   performance:
     if: github.event_name != 'schedule'
@@ -408,8 +480,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: scripts/ci-update-from-v0.7.4.ps1
 
+  # Same gate as quality-macos.
   update-from-v074-macos:
-    if: github.event_name != 'schedule'
+    needs: changes
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'schedule' || github.event.schedule == '30 10 * * *') &&
+      (github.event_name != 'pull_request' || needs.changes.result != 'success' ||
+      needs.changes.outputs.macos != 'false')
     name: Update from published v0.7.4 (macOS)
     runs-on: macos-latest
     timeout-minutes: 45

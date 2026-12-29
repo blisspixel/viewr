@@ -77,6 +77,14 @@ they do not replace source review or platform signing.
   workflow identity recorded by GitHub. It does not make an unsigned executable a
   platform-signed application.
 
+### macOS checks on pull requests
+
+A pull request that changes only documentation or platform-neutral code listed
+in `scripts/macos_ci_changes.py` skips the two macOS CI jobs. The skipped
+`fmt / clippy / test (macos-latest)` check still satisfies the required check.
+Every push to `main`, every release run, and a nightly run at 10:30 UTC execute
+the full macOS jobs. See [macOS lane](ARCHITECTURE.md#macos-lane).
+
 ### Repeating the weekly fuzz sweep
 
 Run `gh workflow run fuzz.yml --ref main -f weekly=true` to exercise corpus

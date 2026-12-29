@@ -878,6 +878,31 @@ Declared floors and the original M1 baseline are in the
 [install guide](INSTALL.md). This lane does not change the plist, the Rust
 deployment target, the runner label, or the required check name.
 
+### Pull request gating
+
+`fmt / clippy / test (macos-latest)` and `Update from published v0.7.4 (macOS)`
+are their own jobs. On a pull request, the `Detect macOS-relevant changes` job
+compares the merge commit with its base through `scripts/macos_ci_changes.py`.
+Both macOS jobs are skipped only when every changed path is documentation or
+one of the platform-neutral files that script lists. Any other path runs them,
+including native, rendering, windowing, filesystem, packaging, installer, build,
+dependency, and workflow changes, every new or unlisted file, and any path
+containing `darwin`, `macos`, `apple`, or `metal`. A failed detection job also
+runs them. The skipped macOS quality job keeps its required check name.
+
+Linux, Windows, coverage, and the other non-macOS jobs do not wait on
+detection. Only the two macOS jobs do. That keeps docs-only pull requests off
+the hosted macOS queue. The cost is that a macOS-relevant pull request cannot
+claim a macOS runner until detection has finished, so a long Linux queue for
+the detection job delays the macOS hit path. Putting the classifier inside the
+macOS job instead would remove that hop and put every pull request back on the
+macOS queue, including docs-only ones. Detection stays a short checkout and
+script on `ubuntu-latest` for that reason.
+
+Pushes to `main`, manual dispatch, the release workflow's call, and the nightly
+schedule at 10:30 UTC always run both macOS jobs. The weekly supply-chain
+schedule still runs only `deny + audit (privacy invariant)`.
+
 ## Linux lane
 
 The quality matrix keeps `ubuntu-latest`. That label is the required check

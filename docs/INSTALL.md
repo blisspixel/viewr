@@ -220,8 +220,8 @@ together with an explicit version. Checksum, manifest, version, and doctor
 checks still run. An empty value keeps the public download. The macOS job
 requires a successful worker IPC probe through the installed command symlink
 and checks preserved preferences and the retained v0.7.4 tree.
-It does not register a file type or build the application bundle. A
-hosted Apple Silicon runner is not an original-M1 receipt.
+It does not register a file type or build the application bundle. The
+hosted run covers only the OS and package it exercises.
 
 Optional AVIF and HEIC support requires native libheif dependencies and a separate
 worker build:
@@ -349,9 +349,9 @@ installation, run `~/.local/share/viewr/releases/v0.8.4/viewr doctor` and
 check for a successful worker IPC probe. Use the same full path to open
 DNG and ARW previews. Keep both executables together.
 
-The intended hardware baseline is Apple Silicon ARM64, including the original M1.
-Intel qualification is not required for new baseline work. This is intent.
-It is not a record of a machine that has run viewr.
+The intended hardware baseline is Apple Silicon ARM64. Any Apple Silicon
+generation can be used for desktop validation. Intel qualification remains
+optional.
 
 `packaging/macos/Info.plist` sets `LSMinimumSystemVersion` to 12.0. That key
 applies to the sandbox bundle. The pinned Rust toolchain, 1.101.0, links
@@ -365,10 +365,9 @@ For the portable Apple Silicon archive, the declared floor is the 11.0 link targ
 These figures are declarations, not a runtime qualification.
 A build host's operating system is not the application floor.
 
-Original M1 hardware and those declared floors have no install, startup, or
-image-opening receipt. A newer Apple Silicon computer, the hosted arm64 lane,
-and a cross-compiled Intel archive are not those receipts. The product-quality
-macOS row stays open until those runs exist.
+Record the actual chip, OS build and package used for desktop testing.
+Install, launch and image opening at the declared minimum macOS versions
+remain unverified. A successful run on a later OS covers only that OS.
 
 Published archives stay `viewr-<version>-aarch64-apple-darwin.zip` and
 `viewr-<version>-x86_64-apple-darwin.zip`. Existing Intel releases remain

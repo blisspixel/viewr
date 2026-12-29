@@ -127,8 +127,8 @@ These gates narrow the working agreements for this repository.
     minors are breaking.
   - `vendor/jxl-color` and `vendor/jxl-render` stay the reviewed patches.
 - #185 needs a license decision before any sensor
-  RAW decoder. #202 still needs an original-M1 runtime receipt. Do not
-  backfill evidence rows this host did not collect.
+  RAW decoder. #202 accepts any Apple Silicon generation. Record the actual
+  macOS version and package. Do not backfill untested runtime rows.
 - Open an issue before a large behavior, dependency, format, or architecture
   change. Security-sensitive and destructive paths need a fresh-context review
   after the author's own checks.

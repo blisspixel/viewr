@@ -3,8 +3,7 @@
 # archive already packaged in target/release-artifacts. No release is published.
 #
 # This checks the portable Apple Silicon command. It does not register a file
-# type, build the application bundle, or record an original-M1 run. The hosted
-# macos-latest image is not that receipt.
+# type, build the application bundle or qualify older macOS versions.
 set -euo pipefail
 
 repo=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)

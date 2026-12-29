@@ -161,8 +161,8 @@ pixel edges and exact-size printing requires confirmed 100% scaling.
 See the [v0.8.13 notes](docs/releases/v0.8.13.md) for the Linux D-Bus
 security update and display profile fixes.
 
-Open acceptance gaps (representative hardware, screen readers, original-M1
-receipt, and native catalog review) live in [Roadmap](docs/ROADMAP.md),
+Open acceptance gaps (representative hardware, screen readers, macOS
+compatibility, and native catalog review) live in [Roadmap](docs/ROADMAP.md),
 [Product quality](docs/PRODUCT-QUALITY.md), and
 [Publishing](docs/PUBLISHING.md). See [Contributing](CONTRIBUTING.md) and
 [CHANGELOG.md](CHANGELOG.md) for source builds and history.
@@ -185,8 +185,8 @@ still applies.
   on Windows, macOS and Linux, including installation, rollback,
   Narrator, VoiceOver and Orca in [#364](https://github.com/blisspixel/viewr/issues/364),
   physical print and PDF checks in
-  [#397](https://github.com/blisspixel/viewr/issues/397), original M1 and minimum macOS
-  tests in [#202](https://github.com/blisspixel/viewr/issues/202), and
+  [#397](https://github.com/blisspixel/viewr/issues/397), Apple Silicon desktop
+  validation in [#202](https://github.com/blisspixel/viewr/issues/202), and
   language catalog review by native speakers. CI exercises the viewer and fuzzes image decoding,
   worker protocol frames, JPEG metadata stripping and XMP ratings. Only
   native tests can tell us what a screen reader announces, how a print

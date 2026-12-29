@@ -115,15 +115,12 @@ jobs:
     needs: changes
     if: |
       needs.changes.result == 'success' &&
-      (
-        (matrix.os != 'macos-latest' && github.event_name != 'schedule') ||
-        (matrix.os == 'macos-latest' && needs.changes.outputs.macos == 'true')
-      )
+      github.event_name != 'schedule'
     name: fmt / clippy / test (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -240,14 +237,59 @@ jobs:
             packaging/flatpak/io.github.blisspixel.viewr.yml \
             viewr doctor
 
-      - name: Build and validate macOS App Sandbox bundle
-        if: runner.os == 'macOS'
-        run: bash scripts/build-macos-sandboxed-app.sh target/debug
-
       - name: Build and validate Windows AppContainer package
         if: runner.os == 'Windows'
         shell: pwsh
         run: scripts/build-windows-appcontainer.ps1 -BinaryDirectory target/debug
+
+  # Separate from the Linux/Windows matrix so the job-level if can read
+  # needs.changes without using the matrix context (unavailable with needs).
+  # Keeps the required check name fmt / clippy / test (macos-latest).
+  quality-macos:
+    needs: changes
+    if: |
+      needs.changes.result == 'success' &&
+      needs.changes.outputs.macos == 'true'
+    name: fmt / clippy / test (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Rust
+        run: rustup show
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Validate Unix installer syntax
+        run: |
+          sh -n install.sh
+          bash -n scripts/ci-update-from-v0.7.4.sh
+          bash -n scripts/ci-update-from-v0.7.4-macos.sh
+
+      - name: Test release artifact contract
+        run: python -B -m unittest discover -s scripts/tests -v
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      # Pedantic clippy with warnings as errors. Do not pass --all-features on the
+      # whole workspace: viewr-decode's avif/heic/raw features need system C
+      # libraries and are opt-in for local builds (see docs/FORMATS.md).
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --all-targets --locked
+
+      - name: Documentation tests
+        run: cargo test --workspace --doc --locked
+
+      - name: Build workspace binaries
+        run: cargo build --workspace --all-targets --locked
+
+      - name: Build and validate macOS App Sandbox bundle
+        run: bash scripts/build-macos-sandboxed-app.sh target/debug
 
   performance:
     if: github.event_name != 'schedule'

@@ -977,9 +977,18 @@ mod tests {
     }
 
     fn display_p3_profile() -> Vec<u8> {
-        moxcms::ColorProfile::new_display_p3()
-            .encode()
-            .expect("encode Display P3 test profile")
+        // Parent and worker encode independently, possibly in different
+        // seconds. Keep the full ICC payload comparison deterministic.
+        let mut profile = moxcms::ColorProfile::new_display_p3();
+        profile.creation_date_time = moxcms::ColorDateTime {
+            year: 2020,
+            month: 1,
+            day_of_the_month: 1,
+            hours: 0,
+            minutes: 0,
+            seconds: 0,
+        };
+        profile.encode().expect("encode Display P3 test profile")
     }
 
     fn signal_ready() {

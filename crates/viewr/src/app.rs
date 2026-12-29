@@ -1447,7 +1447,11 @@ impl PrintDialogState {
     fn sync_soft_proof_out_of_gamut(&mut self) {
         self.soft_proof_out_of_gamut_percent = if self.soft_proof_profile.is_some() {
             self.slots
-                .get(self.selected_slot)
+                .get(if self.multi_photo {
+                    self.selected_slot
+                } else {
+                    0
+                })
                 .or_else(|| self.slots.first())
                 .and_then(|slot| slot.out_of_gamut_percent)
         } else {
@@ -1473,12 +1477,6 @@ impl PrintDialogState {
         }
     }
 
-    fn parse_positive(text: &str) -> Option<f64> {
-        let normalized = text.trim().replace(',', ".");
-        let value = normalized.parse::<f64>().ok()?;
-        (value.is_finite() && value > 0.0).then_some(value)
-    }
-
     fn parse_nonnegative(text: &str) -> Option<f64> {
         let normalized = text.trim().replace(',', ".");
         let value = normalized.parse::<f64>().ok()?;
@@ -1492,8 +1490,10 @@ impl PrintDialogState {
         bool,
     ) {
         if matches!(self.stock, crate::print_layout::PaperStock::Custom { .. }) {
-            let valid = Self::parse_positive(&self.custom_width_text)
-                .zip(Self::parse_positive(&self.custom_height_text))
+            let valid = crate::print_layout::parse_print_dimension(&self.custom_width_text)
+                .zip(crate::print_layout::parse_print_dimension(
+                    &self.custom_height_text,
+                ))
                 .and_then(|(cw, ch)| {
                     crate::print_layout::PaperStock::validate_custom_pt(
                         self.unit.to_points(cw),
@@ -1528,7 +1528,8 @@ impl PrintDialogState {
                 }
             }
             crate::ui::PrintSizingChoice::ExactSize => {
-                let Some(w_val) = Self::parse_positive(&self.width_text) else {
+                let Some(w_val) = crate::print_layout::parse_print_dimension(&self.width_text)
+                else {
                     return (
                         Err(crate::print_layout::PrintValidationError::InvalidExactDimensions),
                         true,
@@ -1536,7 +1537,9 @@ impl PrintDialogState {
                 };
                 let h_val = if self.lock_aspect {
                     w_val
-                } else if let Some(h) = Self::parse_positive(&self.height_text) {
+                } else if let Some(h) =
+                    crate::print_layout::parse_print_dimension(&self.height_text)
+                {
                     h
                 } else {
                     return (
@@ -1583,13 +1586,14 @@ impl PrintDialogState {
         Result<crate::print_layout::ResolvedPrintPlan, crate::print_layout::PrintValidationError>,
         bool,
     ) {
-        let Some(exact_width) = Self::parse_positive(&self.width_text) else {
+        let Some(exact_width) = crate::print_layout::parse_print_dimension(&self.width_text) else {
             return (
                 Err(crate::print_layout::PrintValidationError::InvalidExactDimensions),
                 true,
             );
         };
-        let Some(exact_height) = Self::parse_positive(&self.height_text) else {
+        let Some(exact_height) = crate::print_layout::parse_print_dimension(&self.height_text)
+        else {
             return (
                 Err(crate::print_layout::PrintValidationError::InvalidExactDimensions),
                 true,
@@ -16219,6 +16223,7 @@ fn apply_print_dialog_mutation(dialog: &mut PrintDialogState, action: crate::ui:
     match action {
         crate::ui::UiAction::PrintSetMultiPhoto(multi) => {
             dialog.multi_photo = multi;
+            dialog.sync_soft_proof_out_of_gamut();
             dialog.notice = None;
         }
         crate::ui::UiAction::PrintSetStock(stock) => {
@@ -16232,8 +16237,8 @@ fn apply_print_dialog_mutation(dialog: &mut PrintDialogState, action: crate::ui:
             dialog.custom_width_text = w;
             dialog.custom_height_text = h;
             if let (Some(wv), Some(hv)) = (
-                PrintDialogState::parse_positive(&dialog.custom_width_text),
-                PrintDialogState::parse_positive(&dialog.custom_height_text),
+                crate::print_layout::parse_print_dimension(&dialog.custom_width_text),
+                crate::print_layout::parse_print_dimension(&dialog.custom_height_text),
             ) {
                 dialog.stock = crate::print_layout::PaperStock::Custom {
                     width_pt: dialog.unit.to_points(wv),
@@ -16258,26 +16263,14 @@ fn apply_print_dialog_mutation(dialog: &mut PrintDialogState, action: crate::ui:
         }
         crate::ui::UiAction::PrintSetUnit(new_unit) => {
             if dialog.unit != new_unit {
-                let old_unit = dialog.unit;
-                if let Some(v) = PrintDialogState::parse_positive(&dialog.width_text) {
-                    let pts = old_unit.to_points(v);
-                    dialog.width_text = format!("{:.2}", new_unit.from_points(pts));
-                }
-                if let Some(v) = PrintDialogState::parse_positive(&dialog.height_text) {
-                    let pts = old_unit.to_points(v);
-                    dialog.height_text = format!("{:.2}", new_unit.from_points(pts));
-                }
-                if let Some(v) = PrintDialogState::parse_nonnegative(&dialog.gap_text) {
-                    let pts = old_unit.to_points(v);
-                    dialog.gap_text = format!("{:.2}", new_unit.from_points(pts));
-                }
-                if let Some(v) = PrintDialogState::parse_positive(&dialog.custom_width_text) {
-                    let pts = old_unit.to_points(v);
-                    dialog.custom_width_text = format!("{:.2}", new_unit.from_points(pts));
-                }
-                if let Some(v) = PrintDialogState::parse_positive(&dialog.custom_height_text) {
-                    let pts = old_unit.to_points(v);
-                    dialog.custom_height_text = format!("{:.2}", new_unit.from_points(pts));
+                for field in [
+                    &mut dialog.width_text,
+                    &mut dialog.height_text,
+                    &mut dialog.gap_text,
+                    &mut dialog.custom_width_text,
+                    &mut dialog.custom_height_text,
+                ] {
+                    dialog.unit.convert_field(field, new_unit);
                 }
                 dialog.unit = new_unit;
             }
@@ -18184,6 +18177,66 @@ mod test {
             repaint_deadline(now, Duration::from_millis(500)),
             now.checked_add(Duration::from_millis(500))
         );
+    }
+
+    fn synthetic_print_dialog() -> PrintDialogState {
+        let image = Arc::new(DecodedImage {
+            rgba: vec![255; 8 * 4 * 4],
+            width: 8,
+            height: 4,
+            color_profile: crate::decode::ColorProfileStatus::AssumedSrgb,
+            working_color: crate::color::WorkingColorEncoding::SRGB_RGBA8,
+            decode_proof: None,
+        });
+        PrintDialogState::new(1, None, "sample.png".to_owned(), image, None)
+    }
+
+    #[test]
+    fn print_soft_proof_follows_visible_photo_when_switching_sheet_modes() {
+        use crate::ui::UiAction;
+        let mut dialog = synthetic_print_dialog();
+        dialog.soft_proof_profile = Some(crate::color::SoftProofProfile::grayscale_gamma_2_2());
+        dialog.slots[0].out_of_gamut_percent = Some(12.0);
+        apply_print_dialog_mutation(&mut dialog, UiAction::PrintSetMultiPhoto(true));
+        apply_print_dialog_mutation(&mut dialog, UiAction::PrintAddCurrentSlot);
+        dialog.slots[1].out_of_gamut_percent = Some(24.0);
+        dialog.sync_soft_proof_out_of_gamut();
+        assert_eq!(dialog.soft_proof_out_of_gamut_percent, Some(24.0));
+        apply_print_dialog_mutation(&mut dialog, UiAction::PrintSetMultiPhoto(false));
+        assert_eq!(dialog.soft_proof_out_of_gamut_percent, Some(12.0));
+        apply_print_dialog_mutation(&mut dialog, UiAction::PrintSetMultiPhoto(true));
+        assert_eq!(dialog.soft_proof_out_of_gamut_percent, Some(24.0));
+    }
+
+    #[test]
+    fn print_unit_switch_keeps_an_exact_edge_inside_the_preview() {
+        use crate::print_layout::{MeasurementUnit, PaperStock};
+        use crate::ui::{PrintSizingChoice, UiAction};
+
+        let mut dialog = synthetic_print_dialog();
+        dialog.unit = MeasurementUnit::Millimeters;
+        dialog.sizing = PrintSizingChoice::ExactSize;
+        apply_print_dialog_mutation(
+            &mut dialog,
+            UiAction::PrintSetCustomPaperText("62,7".into(), "112,7".into()),
+        );
+        assert!(matches!(dialog.stock, PaperStock::Custom { .. }));
+        // 0.25-inch margins on both sides leave precisely 100 x 50 mm.
+        apply_print_dialog_mutation(
+            &mut dialog,
+            UiAction::PrintSetExactDimensionsText("100".into(), "50".into()),
+        );
+        let before = dialog.compute_plan().0.unwrap();
+        for unit in [MeasurementUnit::Inches, MeasurementUnit::Millimeters] {
+            apply_print_dialog_mutation(&mut dialog, UiAction::PrintSetUnit(unit));
+            let after = dialog.compute_plan().0.unwrap();
+            assert_eq!(after.page_size_pt, before.page_size_pt);
+            let a = before.tiles[0];
+            let b = after.tiles[0];
+            assert_eq!(a.source_crop, b.source_crop);
+            assert!((a.dest_pt.width_pt - b.dest_pt.width_pt).abs() < 1e-6);
+            assert!((a.dest_pt.height_pt - b.dest_pt.height_pt).abs() < 1e-6);
+        }
     }
 
     #[test]

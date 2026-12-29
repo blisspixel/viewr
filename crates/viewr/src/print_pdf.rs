@@ -16,13 +16,17 @@ use crate::decode::DecodedImage;
 use crate::error::Error;
 use crate::print_layout::{ResolvedPrintPlan, RgbImageBuffer, TrimMarksOutcome};
 
+fn rounded_pdf_number(value: f64) -> f64 {
+    (value * 10_000.0).round() / 10_000.0
+}
+
 fn format_pdf_number(value: f64) -> String {
     let bounded = if value.is_finite() {
         value.clamp(-1_000_000.0, 1_000_000.0)
     } else {
         0.0
     };
-    let rounded = (bounded * 10_000.0).round() / 10_000.0;
+    let rounded = rounded_pdf_number(bounded);
     if (rounded - rounded.round()).abs() < 1e-6 {
         format!("{}", rounded.round() as i64)
     } else {
@@ -120,8 +124,8 @@ fn validate_pdf_plan(plan: &ResolvedPrintPlan) -> Result<(), Error> {
     }
     if !plan.page_size_pt.width_pt.is_finite()
         || !plan.page_size_pt.height_pt.is_finite()
-        || plan.page_size_pt.width_pt <= 0.0
-        || plan.page_size_pt.height_pt <= 0.0
+        || rounded_pdf_number(plan.page_size_pt.width_pt) <= 0.0
+        || rounded_pdf_number(plan.page_size_pt.height_pt) <= 0.0
         || plan.page_size_pt.width_pt > crate::print_layout::MAX_PAPER_EDGE_PT
         || plan.page_size_pt.height_pt > crate::print_layout::MAX_PAPER_EDGE_PT
     {
@@ -129,17 +133,15 @@ fn validate_pdf_plan(plan: &ResolvedPrintPlan) -> Result<(), Error> {
             "PDF export page dimensions are invalid".into(),
         ));
     }
-    for placement in &plan.tiles {
-        let d = placement.dest_pt;
-        if !d.x_pt.is_finite()
-            || !d.y_pt.is_finite()
-            || !d.width_pt.is_finite()
-            || !d.height_pt.is_finite()
-            || d.width_pt <= 0.0
-            || d.height_pt <= 0.0
-        {
-            return Err(Error::Encode("PDF export tile geometry is invalid".into()));
-        }
+    // Even a positive dimension can become zero at PDF precision. A
+    // singular placement matrix would produce a blank image on the page.
+    if !plan.content_fits(plan.page_size_pt, plan.printable_rect_pt)
+        || plan.tiles.iter().any(|tile| {
+            rounded_pdf_number(tile.dest_pt.width_pt) <= 0.0
+                || rounded_pdf_number(tile.dest_pt.height_pt) <= 0.0
+        })
+    {
+        return Err(Error::Encode("PDF export tile geometry is invalid".into()));
     }
     Ok(())
 }
@@ -712,6 +714,39 @@ mod tests {
         plan.page_size_pt = page;
         plan.tiles[0].dest_pt.width_pt = f64::NAN;
         assert!(render_print_pdf(&plan, &[buf]).is_err());
+    }
+
+    #[test]
+    fn pdf_rejects_collapsed_and_clipped_placements_before_writing() {
+        let stock = PaperStock::Photo4x6In;
+        let orientation = PageOrientation::Landscape;
+        let page = stock.page_size(orientation);
+        let printable = stock.default_printable_rect(orientation);
+        let mut plan =
+            plan_single_photo((4, 4), page, printable, orientation, PrintSizingMode::Fit)
+                .expect("plan");
+        let tile = RgbImageBuffer {
+            width: 4,
+            height: 4,
+            rgb: vec![255; 48],
+        };
+        let tiles = std::slice::from_ref(&tile);
+        let original = plan.tiles[0].dest_pt;
+        plan.tiles[0].dest_pt.width_pt = 0.000_001;
+        assert!(render_print_pdf(&plan, tiles).is_err());
+        plan.tiles[0].dest_pt = original;
+        plan.tiles[0].dest_pt.y_pt += 0.1;
+        assert!(render_print_pdf(&plan, tiles).is_err());
+        plan.tiles[0].dest_pt = original;
+        plan.trim_mark_lines
+            .push(crate::print_layout::TrimMarkLinePt {
+                x0_pt: f64::NAN,
+                y0_pt: 10.0,
+                x1_pt: 15.0,
+                y1_pt: 10.0,
+            });
+        plan.trim_marks_outcome = TrimMarksOutcome::Fit;
+        assert!(render_print_pdf(&plan, tiles).is_err());
     }
 
     #[test]

@@ -1095,15 +1095,9 @@ class DocumentationTests(unittest.TestCase):
             self.assertIn("key: c-decoder-policy-ubuntu-26.04", workflow)
             self.assertIn("env-vars: VIEW_X265_VERSION", workflow)
             self.assertNotIn("key: c-decoder-policy\n", workflow)
-            if relative.endswith("dependabot-ci.yml"):
-                self.assertIn(
-                    "os: [ubuntu-latest, macos-latest, windows-latest]",
-                    workflow,
-                )
-            else:
-                self.assertIn("os: [ubuntu-latest, windows-latest]", workflow)
-                self.assertIn("name: fmt / clippy / test (macos-latest)", workflow)
-                self.assertIn("runs-on: macos-latest", workflow)
+            self.assertIn("os: [ubuntu-latest, windows-latest]", workflow)
+            self.assertIn("name: fmt / clippy / test (macos-latest)", workflow)
+            self.assertIn("quality-macos:", workflow)
         architecture = (REPOSITORY_ROOT / "docs/ARCHITECTURE.md").read_text(
             encoding="utf-8"
         )
@@ -1546,7 +1540,8 @@ class DocumentationTests(unittest.TestCase):
         self.assertIn("Detect macOS-relevant changes", ci)
         self.assertIn("dorny/paths-filter@", ci)
         self.assertIn('cron: "30 10 * * *"', ci)
-        self.assertIn("os: [ubuntu-latest, macos-latest, windows-latest]", called)
+        self.assertIn("os: [ubuntu-latest, windows-latest]", called)
+        self.assertIn("quality-macos:", called)
         self.assertIn("name: fmt / clippy / test (${{ matrix.os }})", ci)
 
         self.assertIn(

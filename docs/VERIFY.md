@@ -188,7 +188,7 @@ and Start Menu shortcut creation and removal while proving
 Apple Silicon command, preserved preferences, and the retained v0.7.4 tree.
 The sandbox must not gain a desktop entry or an application bundle. Launch
 Services lives outside that sandbox, so this is not file-association
-acceptance, and the hosted runner is not an original-M1 receipt.
+acceptance. The job covers only the reported macOS build.
 
 The Apple Silicon update job compares both installed executables against
 the build, requires the installed link to pass the worker IPC probe and

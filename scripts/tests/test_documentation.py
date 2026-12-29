@@ -1523,7 +1523,7 @@ class DocumentationTests(unittest.TestCase):
         self.assertIn("strictest declared floor is macOS 12.0", install)
         self.assertIn("declared floor is the 11.0 link target", install)
         self.assertIn("not a runtime qualification", install)
-        self.assertIn("original M1", install)
+        self.assertIn("Any Apple Silicon generation", " ".join(install.split()))
         self.assertIn(
             "viewr-<version>-aarch64-apple-darwin.zip",
             install,
@@ -1533,7 +1533,9 @@ class DocumentationTests(unittest.TestCase):
 
         self.assertIn("fmt / clippy / test (macos-latest)", architecture)
         self.assertIn("arm64 macOS 26", architecture)
-        self.assertIn("not an original M1", architecture)
+        self.assertIn(
+            "does not boot the declared minimum operating system", architecture
+        )
         self.assertIn("[install guide](INSTALL.md)", architecture)
         self.assertIn("os: [ubuntu-latest, windows-latest]", ci)
         self.assertIn("name: fmt / clippy / test (macos-latest)", ci)
@@ -1548,8 +1550,15 @@ class DocumentationTests(unittest.TestCase):
             "| macOS | Apple Silicon Retina laptop plus an external display, including a live move between them | Not yet recorded |",
             product_quality,
         )
-        self.assertIn("Original M1 runtime qualification", product_quality)
-        self.assertIn("do not fill either gap", product_quality)
+        self.assertIn("Any Apple Silicon generation", product_quality)
+        for row in (
+            "Portable floor | Apple Silicon, macOS 11.0, arm64 archive",
+            "Bundle floor | Apple Silicon, macOS 12.0, sandbox bundle",
+        ):
+            self.assertIn(row, product_quality)
+        for document in (install, architecture, product_quality):
+            self.assertNotRegex(document, r"(?i)original[- ]M1")
+        self.assertNotIn("| Original chip |", product_quality)
         for claim in (
             "tested on an original M1",
             "qualified on original M1",

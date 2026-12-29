@@ -8,6 +8,11 @@ full release and verification procedures below apply.
 
 ## Current repository state
 
+Any Apple Silicon generation is eligible for desktop validation. References
+to original M1 hardware in earlier release records describe the criteria
+at the time. The [current matrix](PRODUCT-QUALITY.md#manual-matrix) tracks
+the tested OS and package separately.
+
 This checklist describes the current repository controls. Live branch protection,
 workflow results, and release assets remain the source of truth:
 
@@ -509,7 +514,7 @@ signing, notarization or store review.
 5. Dispatch one non-publishing `Release artifacts` run for that commit. Verify
    all five archives and the fixture as one exact candidate. For v0.9 and 1.0,
    complete the representative-hardware, native assistive technology,
-   application-bundle, interactive association and original-M1
+   application-bundle, interactive association and Apple Silicon desktop
    evidence assigned in the [Roadmap](ROADMAP.md). The exact procedures remain in
    [Accessibility](ACCESSIBILITY.md) and [Product quality](PRODUCT-QUALITY.md).
 6. If a gate fails, correct the defect, repeat the complete automated validation,

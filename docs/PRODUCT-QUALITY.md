@@ -130,7 +130,7 @@ belong to the milestone and which are separate investigations.
 | Environment | What to verify |
 | --- | --- |
 | Interactive Windows desktop | Test installation, file associations, rollback and mixed DPI. Listen to [Narrator during Compare](ACCESSIBILITY.md#two-up-culling-with-unrated). Check the native print dialog, including cancellation and changes to driver settings. |
-| Apple Silicon desktop | Install and launch the bundle, test file associations and external display transitions, and listen to VoiceOver during Compare. Record [original M1 and minimum OS runs](#manual-matrix) separately. |
+| Apple Silicon desktop | Install and launch the bundle, test file associations and external display transitions, and listen to VoiceOver during Compare. Record the [tested OS and package](#manual-matrix). |
 | Linux desktop | Test Wayland, X11 or Xwayland, software rendering, Orca and the installed Flatpak. Verify portal cancellation, grants and confinement. |
 | Physical printer and ruler | Follow PQ-PW-11 on Windows. Measure both sides of the 1.8 inch square against 45.72 mm. Record the driver and scaling. Also check PDF export and sandbox grants on each applicable desktop. |
 | Disposable storage | Follow the [volume checklist](#native-volume-checklist) for BitLocker, encrypted APFS, LUKS and removable media. Never test on personal drives. |
@@ -172,25 +172,20 @@ As the [install guide](INSTALL.md) explains, Intel hardware qualification is
 optional for the new baseline. Cross-compilation does not demonstrate an
 Intel runtime result.
 
-Use the Apple M6 Mac mini for direct Apple Silicon performance checks when
-idle. An attached primary display can cover the external session. A headless
+An Apple Silicon Mac mini with an attached primary display can cover the
+external display session. Run performance checks when idle. A headless
 decode benchmark cannot stand in for either GUI session. Use a Retina laptop
 for the built-in panel and live display transitions. Keep public workflows
-on GitHub-hosted runners. No original M1 performance run is required.
+on GitHub-hosted runners.
 
-The install guide's intended baseline includes the original M1 and records
-the declared macOS floors. That statement does not complete this row.
-Original M1 runtime qualification and a run on the declared minimum
-operating system are still absent. The hosted `macos-latest` arm64 lane
-and the cross-compiled Intel archive do not fill either gap.
-
-For [#202](https://github.com/blisspixel/viewr/issues/202), retain a separate
-record for each configuration below. One run may cover two rows only when
-the chip, OS and package match both.
+Any Apple Silicon generation can cover the macOS desktop checks. For
+[#202](https://github.com/blisspixel/viewr/issues/202), record each
+[declared macOS floor](INSTALL.md) separately. Only a run on the specified
+OS version with the matching package qualifies that floor. Hosted CI on
+a newer OS and cross-compilation cannot establish minimum OS support.
 
 | Runtime check | Configuration | Status |
 | --- | --- | --- |
-| Original chip | Original M1, arm64, record exact macOS and package | Not yet recorded |
 | Portable floor | Apple Silicon, macOS 11.0, arm64 archive | Not yet recorded |
 | Bundle floor | Apple Silicon, macOS 12.0, sandbox bundle | Not yet recorded |
 

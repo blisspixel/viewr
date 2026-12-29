@@ -18,6 +18,8 @@ disappears. This spec is the converged result of two rounds of design critique
 3. Simple surface, deep engineering. The restraint on screen sits on top of the
    rigor in `STANDARDS.md`. Minimal is the visible result of the work, not the
    absence of it.
+4. Platform-neutral documentation edits are part of the same design source of
+   truth and do not by themselves require hosted macOS CI.
 
 ## Layout
 

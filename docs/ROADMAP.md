@@ -21,9 +21,9 @@ Two rules hold across every phase:
 | Published install target | Immutable [v0.8.14](https://github.com/blisspixel/viewr/releases/tag/v0.8.14) with [volume-local Trash and Undo](DESIGN.md#volume-local-trash), single-image removal after a full frame, print transparency and Windows print corrections |
 | Workspace version | `0.8.14`, published Trash and print patch |
 | Source after that tag | Release verification records and documentation. The [Linux culling measurements](PERFORMANCE.md#linux-candidate-rehearsal-for-v0814) used the candidate archives. |
-| Active milestone | **v0.9.0** publisher authentication (Windows Authenticode, macOS Developer ID signing and notarization, verified Linux package) plus remaining representative-hardware and assistive-technology acceptance rows |
-| Next version update | Advance to v0.9.0 only in a reviewed release-preparation change after signing credentials and acceptance gates are ready |
-| Next tag allowed | **v0.9.0** after publisher authentication and remaining acceptance gates close. Narrow patches for shipped defects follow the same verification process. |
+| Active milestone | **v0.9.0** desktop validation on representative hardware, including assistive technology, installation, rollback and sandbox checks |
+| Next version update | Advance to v0.9.0 in a reviewed change before collecting evidence on the frozen candidate |
+| Next tag allowed | **v0.9.0** once the product gates pass, if the maintainer chooses to publish. Narrow patches for shipped defects follow the same verification process. |
 | Later tags | Blocked until every earlier minor gate is closed |
 
 Phases 0 through 5 and Phase 7 are complete for their local repository scope.
@@ -34,9 +34,9 @@ baseline JPEG is a labelled preview.
 Phase 8 has local install paths, accessibility automation, native AccessKit,
 performance budgets, hosted multi-OS CI, and the current checksummed and attested
 but publisher-unsigned v0.8.14 archives. The v0.8.13, v0.8.12, v0.8.11, v0.8.10, v0.8.9, v0.8.8, v0.8.7, v0.8.6, v0.8.5, v0.8.4, v0.8.3, v0.8.2, v0.8.1, v0.8.0, v0.7.11, v0.7.10, v0.7.9, v0.7.8, v0.7.7, v0.7.6, v0.7.5, v0.7.4, v0.7.3, v0.7.2, v0.7.1, v0.7.0, v0.6.5, v0.6.4, v0.6.3, v0.6.2, v0.6.1, v0.6.0, v0.5.0, v0.4.0, v0.3.0,
-v0.2.0, and v0.1.x archives remain published history. Human assistive-technology evidence,
-platform signing and notarization, representative-hardware acceptance, and
-display fidelity remain open.
+v0.2.0, and v0.1.x archives remain published history.
+Human assistive-technology evidence, representative-hardware acceptance and
+display fidelity remain open. Platform signing and notarization are deferred.
 
 The shipped product already includes bounded GIF/WebP/APNG playback, bounded
 TIFF page and ICO frame navigation, eight-way
@@ -187,15 +187,15 @@ v0.8.13 D-Bus and display corrections [released, acceptance rows open]
 v0.8.14 Volume-local Trash and print corrections [released, acceptance rows open]
    |
    v
-v0.9.0  Publisher-authenticated RC        [next minor]
+v0.9.0  Product-quality release candidate [next minor]
    |
    v
-v1.0.0  Broadly recommended release
+v1.0.0  Stable viewer
    |
    +--> optional post-1.0 candidates (below)
 ```
 
-| Version | Role | Why this order | Required outcome before tagging |
+| Version | Role | Why this order | Required outcome |
 | --- | --- | --- | --- |
 | **v0.1.0** | Public foundation, released | Ship a usable, honest baseline | Released: fast file and folder viewing, bounded decoding, ratings and filters, Source Privacy, Trash and Undo, Open With on Windows, focused editing, privacy invariants, coverage floor, immutable checksummed archives, attestations, and explicit unsigned-preview limits. |
 | **v0.2.0** | Reliability architecture beta | Later features must not deepen unowned async races | Background details, animation, crop, save, thumbnails, and prefetch have one bounded job owner. Stale work cannot mutate a newer selection or edit. Failure paths are observable and recoverable. Native glue is thin. Race contracts are tested. Logic coverage stays at least 85 percent. |
@@ -205,14 +205,19 @@ v1.0.0  Broadly recommended release
 | **v0.6.0** | Integrated product-quality beta | Isolated green checks do not prove the product feels right | Primary first-time, power-user, admin, failure-recovery, and visual-polish paths pass on representative Windows, macOS, and Linux hardware. Startup, navigation, memory, mixed-DPI, multi-monitor, empty, loading, and error states meet budgets with no unresolved high-severity product-quality issue. |
 | **v0.7.0** | Accessibility preview | Implementation can be green while real AT fails | Automated semantic, contrast, keyboard, native Windows UI Automation, and cross-platform build checks pass. Release notes disclose missing Narrator, VoiceOver, Orca, and representative-hardware evidence. A known critical or high-severity defect still blocks publication. |
 | **v0.8.0** | Release-readiness beta | Install and update must be boring before trust theater | The release workflow verifies attestations before a draft is published, `scripts/release_artifact.py verify-published` repeats the 12-asset provenance and manifest check, and CI installs published v0.7.4, updates to the workspace candidate, verifies `viewr doctor`, reinstalls, rolls back to verified v0.7.4, re-updates, and uninstalls on Linux, Windows, and the portable Apple Silicon command (with Linux opt-in XDG associations and Windows isolated PATH/shortcut lifecycle checks). Application-bundle install, interactive Windows/macOS association acceptance, and an original-M1 receipt remain open. Keep missing representative-hardware and assistive-technology rows visible without claiming acceptance. Unsigned candidates remain acceptable only with an explicit trust boundary. |
-| **v0.9.0** | Publisher-authenticated release candidate | Signing is last because scope must be frozen first | Windows Authenticode-signed delivery; macOS Developer ID-signed, hardened, notarized, and stapled; normal Linux package verified on Wayland and X11. Full security, dependency, fuzz, coverage, performance, privacy, accessibility, packaging, upgrade, rollback, documentation, and hardware matrices pass on the exact candidate. |
-| **v1.0.0** | Broadly recommended release | Not a new feature tranche after v0.9 | Proven v0.9 scope ships. Docs match artifacts. Normal workflows need no developer tools. No known critical or high-severity defect remains. |
+| **v0.9.0** | Product-quality release candidate | Freeze scope to measure one build across all desktops | Full security, dependency, fuzz, coverage, performance, privacy, accessibility, packaging, upgrade, rollback, documentation and hardware matrices pass on the exact candidate. |
+| **v1.0.0** | Stable viewer | Confirm that the v0.9 results hold | Repeat the product checks on the final build. Docs match artifacts. Normal workflows need no developer tools. No known critical or high-severity defect remains. |
 
 ### Immediate focus
 
-**Immediate focus: v0.9 publisher authentication (Windows Authenticode, macOS
-Developer ID signing and notarization, verified Linux package) while closing the
-uncollected representative-hardware and assistive-technology rows.**
+**Immediate focus: v0.9 desktop validation** on Windows, macOS and Linux.
+Use [validation by environment](PRODUCT-QUALITY.md#validation-by-environment)
+to identify the machine, fixtures and observations each check needs.
+
+Both v0.9 and 1.0 can be completed with a non-publishing candidate run.
+Neither milestone requires a public tag, binary publication, a store listing,
+publisher credentials, platform signing or notarization. Any public release
+must still pass [release verification](PUBLISHING.md#release-verification).
 
 The product scope for v0.6.0 through v0.8.14 is public, but its artifact-bound
 Windows, macOS, and Linux acceptance rows and eight performance reports were not
@@ -223,7 +228,7 @@ is not a claim attached retroactively to the immutable published releases.
 
 | Next work | Issue | Gate / Timing | Why this order |
 | --- | --- | --- | --- |
-| Publisher authentication (Authenticode, Developer ID notarization, verified Linux package) and macOS bundle/association acceptance | [PUBLISHING.md](PUBLISHING.md) | v0.9.0 gate | CI tests the viewer and fuzzes decoding, protocol frames, JPEG metadata stripping and XMP ratings. Users still need platform verification of publisher identity. |
+| Native installation, sandbox and file-association acceptance | [Installation](INSTALL.md) | v0.9.0 gate | Validate the macOS bundle, interactive Windows and macOS association choices, and a local Linux package on Wayland and X11. Test the installed sandboxes. |
 | Original M1 runtime receipt and macOS minimum OS floor qualification | [#202](https://github.com/blisspixel/viewr/issues/202) | v0.9.0 gate | [Archive verification](VERIFY.md) checks both Mach-O deployment records. Test the [original chip and runtime floors](PRODUCT-QUALITY.md#manual-matrix) separately. |
 | Screen-reader qualification of keyboard two-up culling with Unrated filter | [#364](https://github.com/blisspixel/viewr/issues/364) | v0.9.0 gate | [AccessKit checks](ACCESSIBILITY.md#two-up-culling-with-unrated) cover focused right-pane replacement as the list shrinks. They do not catch real Narrator, VoiceOver, or Orca speech, focus, or translated-catalog issues. |
 | Physical print output, desktop print/PDF receipts, and sandbox confinement checks | [#397](https://github.com/blisspixel/viewr/issues/397) | v0.9.0 gate | [Linux PDF export](PRODUCT-QUALITY.md#linux-encrypted-fuse-and-pdf-results) matched the source crop. Native driver, physical output and installed sandbox checks remain open. |
@@ -247,10 +252,9 @@ is not a claim attached retroactively to the immutable published releases.
    migration and opt-in `xdg-mime` registration, isolated Windows PATH and Start
    menu lifecycle, and the repeatable 14-asset `scripts/release_artifact.py
    verify-published` provenance check.
-2. Add publisher authentication for v0.9.0 (Windows Authenticode signing, macOS
-   Developer ID signing and notarization, and a verified normal Linux package),
-   plus macOS application-bundle installation, Windows/macOS interactive file-
-   association acceptance, and an original-M1 runtime receipt.
+2. Check application-bundle installation on macOS, interactive file associations
+   on Windows and macOS, and startup on an original M1. Exercise a locally built
+   Linux Flatpak or equivalent package on Wayland and X11.
 3. Continue the three representative-platform rows and eight performance
    sessions in [PRODUCT-QUALITY.md](PRODUCT-QUALITY.md) against one exact
    candidate. Run the validator when all rows exist. Published v0.6 through v0.8
@@ -282,17 +286,17 @@ is not a claim attached retroactively to the immutable published releases.
    performance testing. Record the actual chip, OS, architecture, binary
    hash, launch, decode, rating and failure recovery for each run.
    Keep the declared deployment floor until the runtime evidence supports it.
-3. **Authenticate the frozen build.** Follow [Publishing](PUBLISHING.md).
-   Sign Windows binaries and installer, verify trust on a clean machine,
-   sign the hardened Mac bundle and nested worker, notarize, staple and
-   test Gatekeeper. Exercise Linux package isolation, portals and file
-   associations on Wayland and X11. Hash final deliverables after signing.
+3. **Verify the frozen build.** Record the commit, candidate run and hashes
+   of the final archives and executables. On clean desktops, record actual
+   OS trust prompts and verify installation, launch and worker confinement.
+   Exercise Linux package isolation, portals and file associations on Wayland
+   and X11. Keep system protections enabled.
 4. **Qualify one candidate.** Collect all three platform records and eight
    performance reports, including mixed DPI, display profiles and large
    folders. Bind Narrator, VoiceOver, Orca and M1 receipts to that build.
    Check upgrade, rollback, uninstall and default handlers. Run the evidence
-   gate and full release checks. Rebuild and repeat on changed artifacts.
-   Publish v0.9 only when the rows pass. For 1.0 repeat the gate, reconcile
+   validator and full candidate checks. Rebuild and repeat on changed artifacts.
+   Complete v0.9 only when the rows pass. For 1.0 repeat the gate, reconcile
    installation docs and resolve all critical and high findings.
 5. **Keep separate investigations isolated.** Before changing Trash, compare
    platform handle guarantees with staging, crash recovery and Undo behavior
@@ -309,9 +313,9 @@ is not a claim attached retroactively to the immutable published releases.
 
 ### Focused viewer polish
 
-Small usability and security fixes support the existing viewer scope while v0.9
-publisher authentication and acceptance rows remain open. They do not replace
-the open hardware or accessibility evidence gates.
+Small usability and security fixes support the existing viewer scope while
+v0.9 desktop validation remains open. Hardware and accessibility checks still
+require evidence from the candidate.
 
 | Item | State | Acceptance |
 | --- | --- | --- |
@@ -403,7 +407,7 @@ viewing-control changes add no preference, catalog, or activity history.
 | Volume-local Trash, culling and print corrections | `0.8.14` | Candidate commit `4fbcbbf47e1aec65901706c31cb5e73f6e81e3c8`, [candidate run 52402457278](https://github.com/blisspixel/viewr/actions/runs/52402457278) | Verified all five archives and 44 fixtures. [Release run 52416731197](https://github.com/blisspixel/viewr/actions/runs/52416731197) published 14 verified assets from `492bb0b2f03de4def78f7c93268c7ca04e150550`. Published Linux x86-64 `viewr doctor` passed its PNG check in 0.13 ms. Native acceptance remains open. |
 
 The semantic version is not changed on every development commit. Before a
-milestone evidence cycle starts, it is advanced once to the intended tag so the
+milestone evidence cycle starts, it is advanced once to the target version so the
 binary, archives, release notes, and records agree. Until that update, a manual
 candidate remains an exact-commit build of the current workspace version. The
 complete invalidation and status-only exception rules live in
@@ -416,7 +420,7 @@ complete invalidation and status-only exception rules live in
 3. Scope may be removed or explicitly deferred when evidence says it does not
    belong in 1.0. Acceptance criteria are not weakened to preserve a version label.
 4. There are no calendar promises or duration estimates.
-5. v1.0 is the release earned when the v0.9 candidate evidence holds.
+5. v1.0 is earned when the v0.9 evidence holds on the final candidate.
 
 ## Release gate
 
@@ -437,13 +441,12 @@ but completed history does not override an open gate here.
 | Integrated product quality | Shipped through v0.8.8; hardware matrix open | The representative-hardware acceptance evidence was not collected for the published tags. The matrix and candidate-artifact contract remain in [PRODUCT-QUALITY.md](PRODUCT-QUALITY.md). Three platform records, eight performance reports, and an accepted validator result are still needed to claim that evidence. This claim does not gate preview development. |
 | Human accessibility evidence | Automated coverage shipped; manual acceptance open | Automated semantics, contrast, and Windows UI Automation checks cover the preview. Narrator, VoiceOver, and Orca records need a new exact candidate before claiming native assistive-technology acceptance. Their absence does not gate preview publication. |
 | Release readiness | Shipped in v0.8.0; manual rows open | [v0.8.0](https://github.com/blisspixel/viewr/releases/tag/v0.8.0) published twelve checksummed, attested immutable assets verified locally and in `release.yml` via `scripts/release_artifact.py verify-published`. Linux, Windows, and macOS Apple Silicon CI jobs exercise install, update from v0.7.4, `viewr doctor`, reinstall, explicit rollback, and uninstall while preserving preferences and leaving default associations untouched. Linux CI also checks desktop-ID migration and disposable XDG opt-in PNG/JPEG associations, and Windows CI checks isolated PATH and Start menu shortcut lifecycle. Application-bundle install, interactive Windows/macOS association acceptance, original-M1, representative-hardware, and screen-reader rows remain explicitly open. |
-| Native platform trust | Deferred to v0.9 | Authenticode, Developer ID + notarization, normal Linux package proof. |
+| Native platform trust | Optional distribution work | Defer Authenticode and Developer ID signing and notarization. Disclose the actual trust status of every artifact. |
 
-The first public pre-1.0 release may remain clearly labeled as unsigned. A broadly
-recommended 1.0 must close the human accessibility, native platform trust,
-representative-hardware, and tagged-SDR display-correctness gates. RAW, HDR,
+v1.0 requires human accessibility, native installation, sandbox,
+representative-hardware and tagged-SDR display-correctness checks. RAW, HDR,
 advanced Spot Heal controls, clipboard image open, and touch gestures do not block
-that release unless evidence shows a core workflow depends on them.
+that milestone unless evidence shows a core workflow depends on them.
 
 ## What keeps viewr from exceptional
 
@@ -474,11 +477,10 @@ That is preload quality, not a thread-pool product. JPEG rating writes now
 cover Windows, macOS, and Linux for ordinary identity-bound files. Extra Unix
 hard links stay read-only.
 
-### Release-close gates, v0.7 through v0.9: accessibility and trusted distribution
+### Release-close gates, v0.7 through v0.9: accessibility and desktop installation
 
-Why later: accessible implementation remains a baseline throughout development,
-but artifact-bound human evidence and publisher authentication should be gathered
-against a stable product candidate. The current unsigned attested preview is
+Collect human accessibility and installation evidence on a stable product
+candidate. The current unsigned attested preview is
 v0.8.14. v0.1.0 remains the first immutable preview. Reliability, fidelity,
 coherence, and formats are complete. Integrated product quality is released as
 code but still owes its representative-hardware evidence.
@@ -507,15 +509,12 @@ code but still owes its representative-hardware evidence.
   documentation now agrees on the public unsigned v0.7.0 state, CI runs the exact
   locked all-target commands, and cargo-deny rejects unreviewed duplicate versions
   against an explicit transitive baseline without unexplained warnings.
-- [ ] For v0.9, produce and verify a signed Windows delivery, a Developer ID-signed and
-  notarized macOS application and disk image, and a normal Linux Flatpak or
-  equivalent package. Store publication remains optional.
+- [ ] For v0.9, verify the Windows installation, macOS application bundle and
+  a Linux Flatpak or equivalent package, including installed confinement checks.
 
-Definition of done for these release-close gates: a user can download,
-authenticate, install, exercise, update,
-and remove viewr without compiling it, changing defaults silently, or trusting an
-unrecorded manual build, and the core workflows have completed artifact-bound
-human accessibility evidence on all three platforms.
+Users must be able to verify, install, exercise, update and remove the
+candidate without compiling it or silently changing defaults. Record human
+accessibility results for that exact build on all three platforms.
 
 ### Priority 1, v0.2: make correctness easier to preserve
 
@@ -857,15 +856,15 @@ broad feature category. They prove and refine the accumulated viewer.
 - [ ] Repeat startup, animation, large-image, 50,000-file, mixed-DPI,
   multi-monitor, and profiled-display acceptance on representative hardware.
 - [ ] Prove clean install, same-version reinstall, update from each supported
-  pre-1.0 line, file-association opt-in, and injected rollback on the signed
-  release candidates. CI installs published v0.7.4 and updates it to the
+  pre-1.0 line, file-association opt-in and injected rollback on the exact
+  candidate. CI installs published v0.7.4 and updates it to the
   workspace candidate on Linux, Windows, and the portable Apple Silicon
   command. Those jobs check the Linux launcher migration, preserved
   preferences, staging cleanup, an unchanged Linux image handler, an unchanged
   Windows `HKCU\Software\Classes` tree, and the retained v0.7.4 macOS command.
   The macOS job does not accept a file association or an application bundle.
   Uninstall of an installer-owned tree is covered by the disposable Unix tests
-  and Windows smoke check. The signed-candidate lines here remain open.
+  and Windows smoke check. The interactive desktop checks remain open.
 - [x] Evaluate launcher-provided neighboring-file order without inventing a
   cross-platform promise. Current public builds do not consume a launcher
   order. A file-manager launch supplies the selected file, and viewr keeps
@@ -876,7 +875,8 @@ broad feature category. They prove and refine the accumulated viewer.
   supplies one.
 - [ ] Freeze scope for v0.9 and rerun the complete security, privacy, dependency,
   fuzz, coverage, performance, accessibility, packaging, documentation, and
-  release-provenance gates against the exact candidate artifacts.
+  provenance checks against the exact candidate artifacts. If publishing,
+  also verify the public assets and attestations.
 - [ ] Enter v1.0 with no known critical or high-severity product, security,
   accessibility, reliability, or distribution defect and no essential workflow
   that depends on developer tools.
@@ -1308,33 +1308,28 @@ install from source or a simple GitHub-style release artifact.
 - [x] Public, checksummed, manifest-verified, and attested v0.1.0 artifacts.
 - [ ] Manual screen-reader validation on Windows, macOS, and Linux with artifact-bound records.
 - [ ] Display-fidelity acceptance from Priority 2 remains open.
-- [ ] Publisher-authenticated native install surfaces once external signing and
-  notarization credentials are available.
+- [ ] Complete native installation, sandbox and file-association acceptance
+  for the exact candidate on all three desktops.
 - [ ] Pure-Rust developer tooling: transition repository quality validation, privacy
   checking, license auditing, and release packaging scripts from Python and PowerShell
   into a standalone companion Cargo workspace (`xtask`), keeping the runtime `viewr`
   binary lean and dependency-minimal while removing non-Rust scripting dependencies.
 
-Definition of done: a careful user can build or download a release artifact, set
-viewr as their image viewer if they choose, and never think about bloat again.
+A user can install a verified local build, choose viewr as their image viewer,
+and complete normal workflows without developer tools.
 **Store shelves are not required for 1.0.**
 
 ## Distribution scope
 
-Trusted direct installation is v0.9 release-candidate work. Store presence is not.
+The maintainer decides separately whether to publish. Test the artifacts
+from the non-publishing workflow locally. Keep public download links on the last verified
+immutable release until another one passes [Publishing](PUBLISHING.md).
 
-- [ ] Authenticode-sign direct Windows deliverables through a publicly trusted
-  signing path.
-- [ ] Developer ID-sign and notarize the direct macOS application or disk image,
-  with hardened runtime and a stapled ticket.
-- Microsoft Store MSIX / Partner Center publication
-- Mac App Store publication
-- Flathub (or other store) *publication* (local Flatpak *build* sketches may still
-  exist for sandbox testing)
-
-Signing credentials and notarization may require external accounts. They do not
-block v0.2 through v0.8 development or an explicitly unsigned pre-1.0 archive,
-but their absence remains visible and blocks v0.9 and a broadly recommended 1.0.
+Optional future distribution work includes Windows Authenticode, macOS
+Developer ID signing and notarization, Microsoft Store, Mac App Store and
+Flathub listings. Test any new delivery path before recommending it. Record
+what was actually signed and the prompts users can expect. Recheck final
+hashes and repeat affected acceptance tests if packaging changes the bytes.
 
 ## Beyond 1.0, candidates held to the same bar
 

@@ -119,6 +119,33 @@ readiness scope covers clean install, update, uninstall, rollback, and artifact
 provenance checks (automated in CI from v0.8.0 onward, with interactive
 association and bundle rows carried forward into v0.9.0).
 
+## Validation by environment
+
+Use one retained non-publishing candidate run for the milestone. Record the
+commit, workflow run, artifact SHA-256, OS build and observed results. Use
+synthetic fixtures. Leave missing devices and unobserved results open.
+[The roadmap](ROADMAP.md#what-is-next-and-why) identifies which checks
+belong to the milestone and which are separate investigations.
+
+| Environment | What to verify |
+| --- | --- |
+| Interactive Windows desktop | Test installation, file associations, rollback and mixed DPI. Listen to [Narrator during Compare](ACCESSIBILITY.md#two-up-culling-with-unrated). Check the native print dialog, including cancellation and changes to driver settings. |
+| Apple Silicon desktop | Install and launch the bundle, test file associations and external display transitions, and listen to VoiceOver during Compare. Record [original M1 and minimum OS runs](#manual-matrix) separately. |
+| Linux desktop | Test Wayland, X11 or Xwayland, software rendering, Orca and the installed Flatpak. Verify portal cancellation, grants and confinement. |
+| Physical printer and ruler | Follow PQ-PW-11 on Windows. Measure both sides of the 1.8 inch square against 45.72 mm. Record the driver and scaling. Also check PDF export and sandbox grants on each applicable desktop. |
+| Disposable storage | Follow the [volume checklist](#native-volume-checklist) for BitLocker, encrypted APFS, LUKS and removable media. Never test on personal drives. |
+| Color-managed displays | Run [display fidelity](#display-fidelity) on the native desktop. Record the panel and profile. Qualify 10-bit and P3 output separately from the SDR checks. |
+
+Before testing, [prepare a blank platform record](#recording-a-result).
+Use the [manual matrix](#manual-matrix) for the full desktop session and
+the [performance procedure](#candidate-binary-performance-procedure) for
+the separate timing reports. A single issue check can contribute evidence
+without completing the whole platform.
+
+Remote access can help stage fixtures and collect results. For claims about
+physical output, speech or display behavior, record what someone actually
+observed on the tested setup.
+
 ## Manual matrix
 
 Use disposable copies, never personal photos. Record operating-system version,

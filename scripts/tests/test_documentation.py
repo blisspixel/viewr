@@ -1353,17 +1353,34 @@ class DocumentationTests(unittest.TestCase):
             "| **v0.6.0** | Integrated product-quality beta |",
             "| **v0.7.0** | Accessibility preview |",
             "| **v0.8.0** | Release-readiness beta |",
-            "| **v0.9.0** | Publisher-authenticated release candidate |",
+            "| **v0.9.0** | Product-quality release candidate |",
         )
         positions = [roadmap.index(gate) for gate in ordered_gates]
         self.assertEqual(positions, sorted(positions))
-        self.assertIn("Immediate focus: v0.9 publisher authentication", roadmap)
+        self.assertIn("Immediate focus: v0.9 desktop validation", roadmap)
         self.assertIn("### Next steps to v0.9.0", roadmap)
         self.assertIn("### Version state and update points", roadmap)
-        self.assertIn("Native platform trust | Deferred to v0.9", roadmap)
+        self.assertIn("Native platform trust | Optional distribution work", roadmap)
         self.assertIn("explicitly unsigned pre-1.0 preview", standards)
-        self.assertIn("Publisher authentication remains a v0.9 and 1.0 gate", standards)
+        self.assertIn("Publisher signing is optional for v0.9 and 1.0", standards)
+        self.assertIn(
+            "Both v0.9 and 1.0 can be completed with a non-publishing candidate run.",
+            roadmap,
+        )
+        self.assertIn("verify the published assets", standards)
+        self.assertIn("Disclose unsigned binaries", standards)
+        self.assertNotIn("after signing credentials", roadmap)
+        self.assertNotIn(
+            "Publisher authentication remains a v0.9 and 1.0 gate", standards
+        )
         self.assertIn("## Version state policy", publishing)
+        self.assertIn("Steps 7 through 10 apply only when publishing", publishing)
+        self.assertIn("## Optional publisher signing", publishing)
+        quality = (REPOSITORY_ROOT / "docs/PRODUCT-QUALITY.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("## Validation by environment", quality)
+        self.assertIn("PRODUCT-QUALITY.md#validation-by-environment", roadmap)
         self.assertIn("full commit SHA plus one non-publishing", publishing)
         self.assertLess(
             publishing.index("`docs/releases/v<version>.md`"),

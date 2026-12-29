@@ -259,9 +259,10 @@ asset. Independent source-to-binary reproduction still requires a documented,
 controlled build environment and comparison against the unsigned executable
 produced there.
 
-Current release-readiness gaps, including platform signing, notarization,
-representative-hardware acceptance, and independent reproduction, remain tracked
-in `docs/ROADMAP.md`.
+Use the [roadmap](ROADMAP.md) to check representative-hardware acceptance.
+Both v0.9 and 1.0 can qualify on a non-publishing candidate. Platform signing
+and notarization are optional distribution choices. If a release is published,
+the [release checks](PUBLISHING.md#release-verification) still apply in full.
 
 Completed v0.6 representative-hardware records have their own local validation.
 One record may contain a failure so the observation is preserved honestly; only

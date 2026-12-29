@@ -182,6 +182,22 @@ The sandbox must not gain a desktop entry or an application bundle. Launch
 Services lives outside that sandbox, so this is not file-association
 acceptance, and the hosted runner is not an original-M1 receipt.
 
+The Apple Silicon update job compares both installed executables against
+the build, requires the installed link to pass the worker IPC probe and
+decodes a disposable two-pixel PPM through the CLI benchmark. It checks
+the fixture hash after decoding. Search the job log for `Portable CLI check`
+and `SHA-256 archive` to recover the checkout, OS build, chip, toolchain
+and tested digests. The App Sandbox build separately requires the signed
+bundle's worker IPC probe to pass.
+
+For macOS archives from v0.8.14 onward, the verifier reads the deployment
+command in both Mach-O executables. It requires exactly one macOS version
+record with the expected minimum, including a complete tool list for
+`LC_BUILD_VERSION`. Intel also permits `LC_VERSION_MIN_MACOSX`. The
+v0.8.14 viewer and worker both declare macOS 11.0 on arm64 and 10.12 on
+Intel. These are linker settings. The [runtime matrix](PRODUCT-QUALITY.md#manual-matrix)
+tracks launch and display checks separately.
+
 ## 3. Build the exact target
 
 Build both workspace binaries from locked dependencies:

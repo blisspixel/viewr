@@ -181,12 +181,17 @@ class ReleaseArtifactTests(unittest.TestCase):
             header[112:120] = (0x1000).to_bytes(8, "little")
             return bytes(header) + payload
         cpu = 0x0100000C if target == "aarch64-apple-darwin" else 0x01000007
-        header = bytearray(128)
+        deployment = (
+            struct.pack("<8I", 0x32, 32, 1, 0xB0000, 0x1A0500, 1, 3, 1)
+            if target == "aarch64-apple-darwin"
+            else struct.pack("<4I", 0x24, 16, 0xA0C00, 0x1A0500)
+        )
+        header = bytearray(128) + deployment
         header[:4] = b"\xcf\xfa\xed\xfe"
         header[4:8] = cpu.to_bytes(4, "little")
         header[12:16] = (2).to_bytes(4, "little")
-        header[16:20] = (2).to_bytes(4, "little")
-        header[20:24] = (96).to_bytes(4, "little")
+        header[16:20] = (3).to_bytes(4, "little")
+        header[20:24] = (96 + len(deployment)).to_bytes(4, "little")
         header[32:36] = (0x19).to_bytes(4, "little")
         header[36:40] = (72).to_bytes(4, "little")
         header[40:56] = b"__TEXT".ljust(16, b"\0")
@@ -500,14 +505,78 @@ class ReleaseArtifactTests(unittest.TestCase):
         truncated_entry[108:112] = (16).to_bytes(4, "little")
         assert_invalid(macos, truncated_entry, "truncated Mach-O entry-point")
         truncated_commands = bytearray(self.binary_bytes(macos, b"payload"))
+        truncated_commands[16:20] = (2).to_bytes(4, "little")
         truncated_commands[20:24] = (16).to_bytes(4, "little")
         truncated_commands[32:36] = (0).to_bytes(4, "little")
         truncated_commands[36:40] = (12).to_bytes(4, "little")
         assert_invalid(macos, truncated_commands, "truncated Mach-O load command")
         malformed_commands = bytearray(self.binary_bytes(macos, b"payload"))
         malformed_commands.extend(b"\0" * 8)
-        malformed_commands[20:24] = (104).to_bytes(4, "little")
+        malformed_commands[20:24] = (120).to_bytes(4, "little")
         assert_invalid(macos, malformed_commands, "malformed Mach-O load commands")
+
+    def test_macos_deployment_commands(self) -> None:
+        arm = "aarch64-apple-darwin"
+        intel = "x86_64-apple-darwin"
+        for target, offset, value in (
+            (arm, 128, 0),  # Missing deployment command
+            (arm, 132, 16),  # Truncated LC_BUILD_VERSION
+            (arm, 136, 2),  # iOS
+            (arm, 140, 0xC0000),  # macOS 12
+            (arm, 148, 2),  # Missing build tool record
+            (intel, 128, 0x25),  # LC_VERSION_MIN_IPHONEOS
+            (intel, 132, 8),  # Truncated LC_VERSION_MIN_MACOSX
+            (intel, 136, 0xA0D00),  # macOS 10.13
+        ):
+            with self.subTest(target=target, offset=offset, value=value):
+                binary = bytearray(self.binary_bytes(target, b"payload"))
+                struct.pack_into("<I", binary, offset, value)
+                with self.assertRaisesRegex(
+                    release_artifact.ReleaseError, "macOS deployment"
+                ):
+                    release_artifact._require_binary_target_bytes(
+                        bytes(binary),
+                        len(binary),
+                        target,
+                        "test binary",
+                        archive_version="0.8.14",
+                    )
+
+        binary = bytearray(self.binary_bytes(arm, b"payload"))
+        struct.pack_into("<II", binary, 16, 4, 128)
+        binary[128:160] = struct.pack("<4I", 0x24, 16, 0xB0000, 0) * 2
+        with self.assertRaisesRegex(
+            release_artifact.ReleaseError, "invalid macOS deployment"
+        ):
+            release_artifact._require_binary_target_bytes(
+                bytes(binary), len(binary), arm, "test binary"
+            )
+
+        binary = bytearray(self.binary_bytes(intel, b"payload"))
+        binary[144:144] = binary[128:144]
+        struct.pack_into("<II", binary, 16, 4, 128)
+        with self.assertRaisesRegex(
+            release_artifact.ReleaseError, "duplicate macOS deployment"
+        ):
+            release_artifact._require_binary_target_bytes(
+                bytes(binary), len(binary), intel, "test binary"
+            )
+
+    def test_macos_deployment_preserves_historical_archive_verification(self) -> None:
+        target = "aarch64-apple-darwin"
+        binary = bytearray(self.binary_bytes(target, b"payload"))
+        struct.pack_into("<I", binary, 128, 0)
+        release_artifact._require_binary_target_bytes(
+            bytes(binary),
+            len(binary),
+            target,
+            "historical binary",
+            archive_version="0.8.13",
+        )
+        with self.assertRaisesRegex(release_artifact.ReleaseError, "macOS deployment"):
+            release_artifact._require_binary_target_bytes(
+                bytes(binary), len(binary), target, "new binary"
+            )
 
     def test_verifier_revalidates_exact_archived_binary_formats(self) -> None:
         target = "x86_64-unknown-linux-gnu"
@@ -910,6 +979,11 @@ class ReleaseArtifactTests(unittest.TestCase):
         self.assertIn("Application Support/viewr", macos)
         self.assertIn("this update check runs on Apple Silicon", macos)
         self.assertIn('"$VIEWR_BIN_DIR/viewr" doctor', macos)
+        self.assertIn('worker_hash=$(file_sha256 "$installed_release-decode")', macos)
+        self.assertIn('"$VIEWR_BIN_DIR/viewr" benchmark "$sandbox/input"', macos)
+        self.assertIn("^receipt[.]ppm[[:space:]]+2[[:space:]]", macos)
+        self.assertIn("sw_vers -productVersion", macos)
+        self.assertIn("sysctl -n machdep.cpu.brand_string", macos)
         self.assertIn('sh "$repo/install.sh" uninstall', macos)
 
         self.assertEqual(windows.count("gh release download v0.7.4"), 1)

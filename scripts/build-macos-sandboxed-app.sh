@@ -63,6 +63,7 @@ codesign --force --sign - \
   "$BUNDLE"
 codesign --verify --deep --strict "$BUNDLE"
 plutil -lint "$BUNDLE/Contents/Info.plist"
-"$BUNDLE/Contents/MacOS/viewr" doctor >/dev/null
+doctor_report=$(unset VIEWR_DECODE_BIN; "$BUNDLE/Contents/MacOS/viewr" doctor)
+grep -Fq 'worker IPC: bounded in-memory probe passed' <<<"$doctor_report"
 
 echo "App Sandbox bundle validated: $BUNDLE"

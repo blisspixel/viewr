@@ -67,6 +67,9 @@ gh attestation verify "$published_installer" \
   --deny-self-hosted-runners
 python -B scripts/release_artifact.py verify "$published_archive"
 
+# Read the toolchain identity while rustup can still find its real home.
+toolchain=$(rustc -V)
+revision=$(git rev-parse HEAD)
 export HOME="$sandbox/home"
 export VIEWR_INSTALL_ROOT="$sandbox/install"
 export VIEWR_BIN_DIR="$sandbox/bin"
@@ -129,6 +132,31 @@ associations=$(find "$HOME" "$VIEWR_INSTALL_ROOT" \( -name '*.desktop' -o -name 
 # A missing optional worker only warns. Require actual IPC via the installed link.
 doctor_report=$(unset VIEWR_DECODE_BIN; "$VIEWR_BIN_DIR/viewr" doctor)
 grep -Fq 'worker IPC: bounded in-memory probe passed' <<<"$doctor_report"
+
+# Exercise a file decode through the installed command, distinct from
+# doctor's in-memory test. The isolated directory has exactly one image.
+worker_hash=$(file_sha256 "$installed_release-decode")
+[ "$worker_hash" = "$(file_sha256 "$repo/target/release/viewr-decode")" ]
+mkdir "$sandbox/input"
+fixture="$sandbox/input/receipt.ppm"
+printf 'P6\n2 1\n255\n\377\000\000\000\377\000' > "$fixture"
+before=$(file_sha256 "$fixture")
+probe=$(unset VIEWR_DECODE_BIN; "$VIEWR_BIN_DIR/viewr" benchmark "$sandbox/input")
+grep -Eq '^receipt[.]ppm[[:space:]]+2[[:space:]]' <<<"$probe"
+[ "$before" = "$(file_sha256 "$fixture")" ]
+
+# Retain the exact tested machine and build in the job log without filenames
+# from the host. This checks the CLI and does not exercise a GUI window.
+os_version=$(sw_vers -productVersion)
+os_build=$(sw_vers -buildVersion)
+chip=$(sysctl -n machdep.cpu.brand_string)
+archive_hash=$(file_sha256 "$candidate_archive")
+printf 'Portable CLI check: commit=%s macOS=%s build=%s arch=%s chip=%s toolchain=%s\n' \
+  "$revision" "$os_version" "$os_build" "$arch" \
+  "$chip" "$toolchain"
+printf 'SHA-256 archive=%s viewer=%s worker=%s\n' \
+  "$archive_hash" "$installed_hash" "$worker_hash"
+printf 'Installed %s: doctor and bounded IPC passed, 2-pixel PPM decoded unchanged\n' "$installed_version"
 
 # Same-version reinstall stays idempotent.
 VIEWR_VERSION=0.8.14 VIEWR_LOCAL_RELEASE="$candidate_dir" sh "$repo/install.sh"

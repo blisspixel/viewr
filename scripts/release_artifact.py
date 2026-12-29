@@ -735,8 +735,38 @@ def _binary_names(target: str) -> tuple[str, str]:
     return f"viewr{suffix}", f"viewr-decode{suffix}"
 
 
+def _version_core(version: str) -> tuple[int, ...]:
+    if len(version) + 1 > MAX_RELEASE_TAG_LEN:
+        raise ReleaseError("release version exceeds tag length limit")
+    return tuple(int(part) for part in re.split(r"[-+]", version)[0].split("."))
+
+
+# Mach-O deployment versions encode major.minor.patch in 16.8.8 bits.
+MACOS_DEPLOYMENT = {
+    "aarch64-apple-darwin": 0x000B0000,  # 11.0
+    "x86_64-apple-darwin": 0x000A0C00,  # 10.12
+}
+
+
+def _macos_minimum(command: bytes, target: str, description: str) -> int:
+    kind, size = struct.unpack_from("<II", command)
+    if kind == 0x32 and size >= 24:  # LC_BUILD_VERSION
+        platform, minimum, _sdk, tools = struct.unpack_from("<4I", command, 8)
+        if platform == 1 and size == 24 + 8 * tools:
+            return minimum
+    elif kind == 0x24 and size == 16 and target == "x86_64-apple-darwin":
+        # Intel deployment predates LC_BUILD_VERSION.
+        return struct.unpack_from("<I", command, 8)[0]
+    raise ReleaseError(f"invalid macOS deployment command for {target}: {description}")
+
+
 def _require_binary_target_bytes(
-    header: bytes, file_size: int, target: str, description: str
+    header: bytes,
+    file_size: int,
+    target: str,
+    description: str,
+    *,
+    archive_version: str | None = None,
 ) -> None:
     if target == "x86_64-pc-windows-msvc":
         if len(header) < 64 or header[:2] != b"MZ":
@@ -872,6 +902,12 @@ def _require_binary_target_bytes(
             f"binary is not a structurally valid thin 64-bit Mach-O for {target}: {description}"
         )
     command_offset = 32
+    check_deployment = archive_version is None or _version_core(archive_version) >= (
+        0,
+        8,
+        14,
+    )
+    minimum_os: int | None = None
     executable_segments: list[tuple[int, int]] = []
     entry_file_offset: int | None = None
     for _ in range(command_count):
@@ -924,9 +960,20 @@ def _require_binary_target_bytes(
             entry_file_offset = int.from_bytes(
                 header[command_offset + 8 : command_offset + 16], "little"
             )
+        elif check_deployment and command in (0x24, 0x25, 0x2F, 0x30, 0x32):
+            # LC_VERSION_MIN_* (including non-macOS platforms) or LC_BUILD_VERSION.
+            if minimum_os is not None:
+                raise ReleaseError(f"duplicate macOS deployment command: {description}")
+            minimum_os = _macos_minimum(
+                header[command_offset:next_command], target, description
+            )
         command_offset = next_command
     if command_offset != commands_end:
         raise ReleaseError(f"binary has malformed Mach-O load commands: {description}")
+    if check_deployment and minimum_os != MACOS_DEPLOYMENT[target]:
+        raise ReleaseError(
+            f"missing or incorrect macOS deployment target for {target}: {description}"
+        )
     if entry_file_offset is None or not any(
         start <= entry_file_offset < end for start, end in executable_segments
     ):
@@ -1386,7 +1433,11 @@ def _validated_manifest(
             )
         if path.startswith("bin/"):
             _require_binary_target_bytes(
-                bytes(member_header), member.file_size, target, f"archive member {path}"
+                bytes(member_header),
+                member.file_size,
+                target,
+                f"archive member {path}",
+                archive_version=version,
             )
         seen_paths.add(path)
     if seen_paths != expected_paths:
@@ -1638,7 +1689,7 @@ def verify_release_set(
 def published_targets(version: str) -> frozenset[str]:
     """Return the targets that a published version must contain."""
 
-    core = tuple(int(part) for part in re.split(r"[-+]", version)[0].split("."))
+    core = _version_core(version)
     return frozenset(
         target
         for target in SUPPORTED_TARGETS

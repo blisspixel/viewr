@@ -537,6 +537,44 @@ unavailable environment open. Never use personal drives.
 | Windows | Local NTFS | Unlocked BitLocker, virtual disk, mounted folder and removable media | Open |
 | macOS | Local APFS | Mounted encrypted disk image and removable media | Open |
 
+### Linux encrypted FUSE and PDF results
+
+Both checks used the published v0.8.14 Linux x86-64 portable viewer
+(SHA-256 `4a0704017c79d83ac30d53bec6177fc67badf9e07df563e9392a5d57962982bc`)
+in private headless Sway sessions with synthetic candidate fixtures.
+
+**Trash and Undo** on Linux 7.3.10-5-omarchy with gocryptfs 2.7.0
+
+1. With three JPEG copies in `test/` and no existing Trash, Delete moved
+   `1-sun.jpg` to the encrypted mount's `.Trash-$uid/files`. The receipt
+   recorded `Path=test/1-sun.jpg`. The hash and inode matched.
+2. With the destination directory set to mode 0500, Delete on `2-moon.jpg`
+   returned `trash_access_denied`. Moon stayed in the folder and playlist.
+3. A copy of Star at Sun's original path blocked Undo. Both hashes survived.
+   Moving the copy aside and retrying U restored Sun's original inode.
+   All three source hashes matched.
+4. After remounting read-only, Delete returned `trash_access_denied`.
+   All three hashes still matched. The volume Trash held no files and
+   the isolated XDG data directory remained empty.
+
+These checks leave LUKS, bind mounts, removable storage, provider loss
+and the other native platforms open.
+
+**PQ-PW-11 PDF export** with the GTK portal
+
+On a copy of `compare/1-sun.jpg`, the run exercised Fit, Fill and Exact
+size on 4 x 6 inch landscape stock without marks. Cancelling SaveFile
+created no PDF. Retrying succeeded with zero portal Print calls. The
+source SHA-256 stayed unchanged. The PDF SHA-256 was
+`17bbc32789e5e6684505d03a158882afac0abd86ff32eae1d7a0856004b9e1c2`.
+
+Both `scripts/check_print_pdf.py` and `qpdf --check` passed. The 432 x 288
+point page placed the 129.6 point square at (151.2, 79.2) with
+`/PrintScaling /None`. The 640 x 640 raster extracted by pdfimages matched
+the centered source crop with zero mean absolute error. Ghostscript rendered
+a centered 648 pixel square at 360 dpi. Physical scale, printer jobs and
+installed sandbox behavior still need independent checks.
+
 ### Repeat the Linux redirect test
 
 Run `cargo test --locked -p viewr --lib redirected_trash -- --nocapture`.

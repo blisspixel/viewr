@@ -605,6 +605,70 @@ Exercise a clean install, same-version reinstall, update, application launch, fi
 open, explicit uninstall, and rollback from an injected activation failure. Verify
 that the installed main executable and worker belong to the same release.
 
+### Independent update trust qualification
+
+[#446](https://github.com/blisspixel/viewr/issues/446) remains a proposal.
+v0.8.14 uses GitHub release attestations, SHA-256 sidecars and archive
+manifests. The updater can run a fixed-version installer that selects a newer
+archive. A check inside the downloaded script runs too late to authenticate
+that script.
+
+**Proposed policy**
+
+1. Provision the verifier and publisher root independently of the release,
+   including for first install. A verified platform package could supply
+   both. Never trust a new root solely because the download includes it.
+2. Before executing installer bytes, verify a bounded signed record binding
+   product, channel, release sequence, version, target, commit, filenames,
+   lengths and digest algorithms and values. Authenticate the installer
+   version and digest separately from the archive version and digest. Pin
+   the approved target even if the latest redirect changes.
+3. Enforce local policy version, signer roles and signature profile. Require
+   current and replacement roots to approve a root change. During migration,
+   require **both** signatures in the overlap profile. Never retry a failed
+   check under a weaker profile.
+4. Preserve sidecar and exact manifest checks before activating the viewer
+   and worker together. Qualify Authenticode, Developer ID and notarization,
+   and Linux package trust separately.
+
+Reject older release sequences on update. Same-version repair requires
+the approved digest. Allow manual downgrade only to an explicitly selected,
+authenticated version with consent. Preserve the highest trusted policy and
+release sequence across downgrade. Failed activation restores the prior
+working pair. Protected counter storage and recovery across reinstall remain
+open. An installed version alone cannot detect replay after downgrade.
+
+**Transport evidence**
+
+| Path | HTTPS capability | Negotiated protocol and group |
+| --- | --- | --- |
+| Linux x86-64 lookup and installer | Supported on the review host. `curl -q --version` listed HTTPS, curl 8.23.0 and OpenSSL 4.1.1. | Unknown |
+| macOS system curl | Unknown pending native check | Unknown |
+| Windows system curl.exe for lookup | Unknown pending native check | Unknown |
+| Windows PowerShell and .NET for installation | Unknown pending native check | Unknown |
+
+Record OS build, tool version and TLS provider. Only record negotiation
+from the actual client against a controlled local fixture. Transport
+evidence cannot establish publisher identity.
+
+**Offline acceptance**
+
+Use synthetic assets, test-only roots and a disposable installation.
+Accept the legacy profile under its own policy, a valid overlap release
+and a valid successor. Refuse wrong signer, version, target or installer,
+stripped or unknown profile, revoked key, stale sequence, earlier policy,
+altered package and mismatched worker. Check nonzero exit, no script
+execution on bootstrap failure and unchanged executable hashes, active
+links, preferences and counters on refusal. Exercise failed activation
+and deliberate downgrade separately. Preserve user-run updates, read-only
+`--check` and network denial in packaged sandboxes.
+
+Independent root distribution, key recovery and a maintained cross-platform
+post-quantum verification provider remain unqualified. Require compatible
+verification on the oldest supported systems before enabling a new profile.
+
+### Publication history
+
 For v0.1.0, [main CI run 30642307317](https://github.com/blisspixel/viewr/actions/runs/30642307317)
 passed all seven jobs and [fuzz run 30642307463](https://github.com/blisspixel/viewr/actions/runs/30642307463)
 passed both targets on commit `86d3eef920ec5e523fbc6dbc286c4dcbd68e7f1b`.

@@ -220,11 +220,22 @@ python -B scripts/check_culling.py check <original> <baseline-sha256> <copy> <lo
 python -B scripts/check_culling.py check <original> <baseline-sha256> <copy> <log> --require-workers --require-frames --restored 23
 ```
 
-Append `--serial` to both commands for the deliberate run. The strict
+Append `--serial` to both commands for the deliberate run. For a rapid
+run intended to demonstrate queue pressure, append `--require-backlog`
+at both checkpoints instead. This requires worker and frame events and at
+least one queued move. A zero millisecond wait can still reflect a queued
+move. A zero-queue run remains useful as a rehearsal.
+
+The strict
 options require complete worker lifecycles and 20 successor frame pairs.
 The checker reports missing receipt counts, the median of each frame time
 in whole microseconds, the highest sampled RGBA total, longest drain,
 sum of drain durations and restore time. The sum excludes gaps between drains.
+Use `queued_drains`, `largest_batch`, `max_first_us` and `max_full_us` to
+distinguish bursts and slow frames from the medians. With worker events,
+`latest_recoverable` infers the last move with a receipt in the prescribed
+04 through 23 order. The restored photo must match it. Record any departure
+from that order separately.
 For older logs, omit the flags for unavailable evidence. Worker events are
 checked whenever present.
 
@@ -588,6 +599,12 @@ Animated images have independent 256 MiB and 1,000-frame caps and exist only for
 the current image.
 
 ### JPEG preview tradeoffs
+
+The JPEG marker walk keeps buffered bytes when skipping segments. Run
+`cargo test --locked -p viewr --lib speculative_jpeg_reads` to check the
+underlying byte count for both scaled and full decoding. This guards
+against reloading a buffer per marker. It does not measure elapsed time
+or address the fine-detail losses below.
 
 To compare [display-size JPEG decoding](https://github.com/blisspixel/viewr/issues/416)
 with full decoding, run this test in a POSIX shell. It creates temporary synthetic JPEGs

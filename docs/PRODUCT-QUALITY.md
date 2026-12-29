@@ -297,7 +297,15 @@ original export before sending it to a driver or another PDF editor.
 python -B scripts/check_print_pdf.py <exported.pdf>
 ```
 
-Record the printed SHA-256 with the result. The checker accepts only this
+Record both the PDF and RGB SHA-256 values. To check the actual pixels,
+add `--expected-rgb-sha256 <digest>`. Use an independently checked centered
+640 x 640 crop of the 960 x 640 fixture, starting at (160, 0). Hash the
+packed RGB8 bytes in row order, top to bottom, without a header or padding.
+A different JPEG decoder can round samples differently. Inspect any
+difference before accepting the result. Never derive the expected value
+from the PDF under test.
+
+The checker accepts only this
 single-photo viewr export layout, up to 2 MiB. It checks the page tree,
 image placement, 640 x 640 RGB raster size, print scaling preference and
 object offsets. Inspect the crop visually against the source. The checker

@@ -11,7 +11,7 @@ from pathlib import Path
 from scripts import check_print_pdf as checker
 
 
-def fixture(*, icc=False, size=640 * 640 * 3):
+def fixture(*, icc=False, size=640 * 640 * 3, first=0):
     def stream(data):
         return f"/Length {len(data)} >>\nstream\n".encode() + data
 
@@ -33,7 +33,7 @@ def fixture(*, icc=False, size=640 * 640 * 3):
         b"<< /Type /XObject /Subtype /Image /Width 640 /Height 640 /ColorSpace "
         + (b"[/ICCBased 5 0 R]" if icc else b"/DeviceRGB")
         + b" /BitsPerComponent 8 /Filter /FlateDecode "
-        + stream(zlib.compress(bytes(size)))
+        + stream(zlib.compress(bytes([first]) + bytes(size - 1)))
         + b"\nendstream"
     )
     pdf = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
@@ -57,6 +57,26 @@ class CheckPrintPdf(unittest.TestCase):
                     checker.main([str(pdf)])
                 self.assertIn(hashlib.sha256(original).hexdigest(), output.getvalue())
                 self.assertEqual(pdf.read_bytes(), original)
+
+    def test_crop_digest_detects_a_changed_sample_even_with_valid_geometry(self):
+        digest = hashlib.sha256(bytes(640 * 640 * 3)).hexdigest()
+        with tempfile.TemporaryDirectory() as folder:
+            pdf = Path(folder) / "export.pdf"
+            args = [str(pdf), "--expected-rgb-sha256", digest.upper()]
+            for icc in (False, True):
+                pdf.write_bytes(fixture(icc=icc))
+                with contextlib.redirect_stdout(io.StringIO()) as output:
+                    checker.main(args)
+                self.assertIn(f"RGB SHA-256 {digest}", output.getvalue())
+                pdf.write_bytes(fixture(icc=icc, first=1))
+                self.assertNotEqual(checker.check_pdf(pdf.read_bytes()), digest)
+                for expected in (digest, "", "g" * 64):
+                    with (
+                        contextlib.redirect_stderr(io.StringIO()),
+                        self.assertRaises(SystemExit) as result,
+                    ):
+                        checker.main([*args[:-1], expected])
+                    self.assertEqual(result.exception.code, 2)
 
     def test_wrong_geometry_and_misdirected_references(self):
         original = fixture()

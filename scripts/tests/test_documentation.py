@@ -1374,6 +1374,13 @@ class DocumentationTests(unittest.TestCase):
             "Publisher authentication remains a v0.9 and 1.0 gate", standards
         )
         self.assertIn("## Version state policy", publishing)
+        self.assertIn("Steps 7 through 10 apply only when publishing", publishing)
+        self.assertIn("## Optional publisher signing", publishing)
+        quality = (REPOSITORY_ROOT / "docs/PRODUCT-QUALITY.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("## Validation by environment", quality)
+        self.assertIn("PRODUCT-QUALITY.md#validation-by-environment", roadmap)
         self.assertIn("full commit SHA plus one non-publishing", publishing)
         self.assertLess(
             publishing.index("`docs/releases/v<version>.md`"),

@@ -136,6 +136,12 @@ belong to the milestone and which are separate investigations.
 | Disposable storage | Follow the [volume checklist](#native-volume-checklist) for BitLocker, encrypted APFS, LUKS and removable media. Never test on personal drives. |
 | Color-managed displays | Run [display fidelity](#display-fidelity) on the native desktop. Record the panel and profile. Qualify 10-bit and P3 output separately from the SDR checks. |
 
+Before testing, [prepare a blank platform record](#recording-a-result).
+Use the [manual matrix](#manual-matrix) for the full desktop session and
+the [performance procedure](#candidate-binary-performance-procedure) for
+the separate timing reports. A single issue check can contribute evidence
+without completing the whole platform.
+
 Remote access can help stage fixtures and collect results. For claims about
 physical output, speech or display behavior, record what someone actually
 observed on the tested setup.

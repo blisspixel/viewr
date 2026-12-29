@@ -26,6 +26,11 @@ UNDO = (
 )
 FRAME = "trash frame: first_us=100, full_us=150, peak_rgba_bytes=2000\n"
 
+SERIAL = (
+    "trash drain: accepted=1, queued=0, peak_pending=0, moved=1, "
+    "failed=0, spawn_failed=0, unknown=0, abandoned=0, max_wait_ms=0, total_ms=4\n"
+)
+
 
 class CullingTest(unittest.TestCase):
     def setUp(self):
@@ -90,11 +95,7 @@ class CullingTest(unittest.TestCase):
             self.check(20)
 
     def test_waiting_for_each_move(self):
-        serial = (
-            "trash drain: accepted=1, queued=0, peak_pending=0, moved=1, "
-            "failed=0, spawn_failed=0, unknown=0, abandoned=0, max_wait_ms=0, total_ms=4\n"
-        )
-        self.log.write_text(20 * serial, encoding="utf-8")
+        self.log.write_text(20 * SERIAL, encoding="utf-8")
         self.assertIn("drains=20, moved=20, queued=0", self.check())
         self.assertIn(
             "workers=unverified", culling._summaries(self.log, False, serial=True)
@@ -113,6 +114,28 @@ class CullingTest(unittest.TestCase):
         summary = culling._summaries(self.log, True, require_workers=True)
         self.assertIn("workers=verified, missing_receipts=1", summary)
         self.assertIn("drain_sum_ms=681, max_drain_ms=201, restore_ms=12", summary)
+
+    def test_restored_photo_must_be_latest_recoverable_move(self):
+        # A byte-perfect earlier photo cannot prove the expected Undo.
+        name = "photo-18.jpg"
+        (self.copy / name).write_bytes((self.original / name).read_bytes())
+        self.log.write_text(5 * BURST + UNDO, encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "expected Undo of photo-23.jpg"):
+            self.check(18)
+
+        # Missing receipts on 19 through 23 span two batches. An unrelated
+        # earlier missing receipt affects the total, not the latest Undo.
+        first = BURST.replace(START, START + MISSING, 1)
+        fourth = 3 * (START + DONE) + START + MISSING + DONE + DRAIN
+        last = BURST.replace(START, START + MISSING)
+        self.log.write_text(first + 2 * BURST + fourth + last + UNDO, encoding="utf-8")
+        self.assertIn("missing_receipts=6, latest_recoverable=18", self.check(18))
+        with self.assertRaisesRegex(ValueError, "expected Undo of photo-18.jpg"):
+            self.check(23)
+
+    def test_no_recoverable_move_before_undo(self):
+        self.log.write_text(5 * BURST.replace(START, START + MISSING), encoding="utf-8")
+        self.assertIn("missing_receipts=20, latest_recoverable=none", self.check())
 
     def test_reject_incomplete_or_extra_worker_activity(self):
         for log in [
@@ -139,14 +162,20 @@ class CullingTest(unittest.TestCase):
             f"trash frame: first_us={i}, full_us={100 - i}, peak_rgba_bytes={8000 - i}\n"
             for i in range(20)
         ]
-        # First frame before reconciliation, last after drain.
+        # A peak of two queued moves, with the last successor after drain.
         log = (
             "".join(
                 START
-                + ("" if i == 19 else frame)
+                + frames[i]
+                + frames[i + 1]
+                + frames[i + 2]
                 + DONE
-                + (DRAIN if i % 4 == 3 else "")
-                for i, frame in enumerate(frames)
+                + 2 * (START + DONE)
+                + START
+                + (frames[i + 3] if i < 16 else "")
+                + DONE
+                + DRAIN
+                for i in range(0, 20, 4)
             )
             + frames[-1]
             + UNDO
@@ -174,6 +203,78 @@ class CullingTest(unittest.TestCase):
             "frames=20, median_first_us=9, median_full_us=90, peak_rgba_bytes=8000",
             output.getvalue(),
         )
+
+        self.assertIn("max_first_us=19, max_full_us=100", output.getvalue())
+
+    def test_backlog_requires_real_queue_and_complete_evidence(self):
+        single = START + FRAME + DONE + SERIAL
+        self.log.write_text(20 * single, encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "no backlog observed: .*queued=0"):
+            culling._summaries(self.log, False, require_backlog=True)
+        with self.assertRaisesRegex(ValueError, "mutually exclusive"):
+            culling._summaries(self.log, False, serial=True, require_backlog=True)
+        self.log.write_text(5 * BURST, encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "20 complete frame"):
+            culling._summaries(self.log, False, require_backlog=True)
+        self.log.write_text(5 * (4 * FRAME + DRAIN), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "worker records required"):
+            culling._summaries(self.log, False, require_backlog=True)
+
+        # Timings truncate to milliseconds. A positive queue count with
+        # zero reported wait is still a genuine backlog.
+        batch = START + 2 * FRAME + DONE + 2 * (START + FRAME + DONE) + START + DONE
+        batch += DRAIN.replace("wait_ms=74", "wait_ms=0")
+        self.log.write_text(16 * single + batch, encoding="utf-8")
+        args = [
+            "check",
+            str(self.original),
+            self.digest,
+            str(self.copy),
+            str(self.log),
+            "--require-backlog",
+        ]
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            culling.main(args)
+        self.assertIn("queued_drains=1, largest_batch=4", output.getvalue())
+        self.assertIn("workers=verified", output.getvalue())
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            culling.main(args + ["--serial"])
+
+    def test_queue_peak_must_match_successor_frames_at_dequeue(self):
+        for batch in (
+            # A synchronous worker handoff cannot contain successor frames.
+            START + DONE + 3 * FRAME + 2 * (START + DONE) + START + FRAME + DONE,
+            START
+            + MISSING
+            + 3 * FRAME
+            + DONE
+            + 2 * (START + DONE)
+            + START
+            + FRAME
+            + DONE,
+            # Too many early frames to fit the reported queue peak.
+            START + FRAME * 4 + DONE + 3 * (START + DONE),
+            # At most one successor can be pending without a frame.
+            4 * (START + FRAME + DONE),
+            # The second move needs the first successor to be presented.
+            START
+            + DONE
+            + START
+            + 3 * FRAME
+            + DONE
+            + START
+            + FRAME
+            + DONE
+            + START
+            + DONE,
+        ):
+            with (
+                self.subTest(batch=batch),
+                self.assertRaisesRegex(ValueError, "frame order"),
+            ):
+                self.log.write_text(5 * (batch + DRAIN), encoding="utf-8")
+                culling._summaries(self.log, False, require_backlog=True)
 
     def test_complete_frame_counts_must_follow_admissions(self):
         for log in [

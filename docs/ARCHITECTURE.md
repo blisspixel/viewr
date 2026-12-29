@@ -862,21 +862,9 @@ polish.
 
 ## macOS lane
 
-The native macOS quality job uses the `macos-latest` label and keeps the
-required check name `fmt / clippy / test (macos-latest)` as its own job (not
-a matrix cell) so a job-level `if` can read path-filter outputs. Pull requests
-run that job only when the change set is macOS-relevant: native or
-platform-specific code, rendering or windowing backends, packaging, build
-config, dependency manifests and lockfiles, workflows, or any path containing
-darwin, macos, apple, or metal. Docs-only and clearly platform-neutral pull
-requests skip the hosted macOS jobs through that job-level `if` so the
-required check name still reports (skipped counts as success). Push to
-`main`, `workflow_dispatch`, `workflow_call`, and the nightly schedule always
-run full macOS coverage. The weekly Monday schedule still runs the privacy
-supply-chain job and also requests macOS. The Linux and Windows quality jobs
-stay on the `fmt / clippy / test (${{ matrix.os }})` matrix with
-`ubuntu-latest` and `windows-latest`. GitHub's runner image table maps
-`macos-latest` to arm64 macOS 26, as read on 2026-11-02. The job builds and
+The native quality job uses the `macos-latest` label and keeps the required
+check name `fmt / clippy / test (macos-latest)`. GitHub's runner image table
+maps that label to arm64 macOS 26, as read on 2026-11-02. The job builds and
 tests that Apple Silicon lane, including the ad-hoc App Sandbox bundle. The
 runner image does not name the chip, so the lane is not an original M1
 receipt, and it does not boot the declared minimum operating system.
@@ -889,6 +877,22 @@ published. It is not Intel hardware acceptance.
 Declared floors and the original M1 baseline are in the
 [install guide](INSTALL.md). This lane does not change the plist, the Rust
 deployment target, the runner label, or the required check name.
+
+### Pull request gating
+
+`fmt / clippy / test (macos-latest)` and `Update from published v0.7.4 (macOS)`
+are their own jobs. On a pull request, the `Detect macOS-relevant changes` job
+compares the merge commit with its base through `scripts/macos_ci_changes.py`.
+Both macOS jobs are skipped only when every changed path is documentation or
+one of the platform-neutral files that script lists. Any other path runs them,
+including native, rendering, windowing, filesystem, packaging, installer, build,
+dependency, and workflow changes, every new or unlisted file, and any path
+containing `darwin`, `macos`, `apple`, or `metal`. A failed detection job also
+runs them. The skipped macOS quality job keeps its required check name.
+
+Pushes to `main`, manual dispatch, the release workflow's call, and the nightly
+schedule at 10:30 UTC always run both macOS jobs. The weekly supply-chain
+schedule still runs only `deny + audit (privacy invariant)`.
 
 ## Linux lane
 

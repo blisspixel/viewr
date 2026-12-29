@@ -4,7 +4,7 @@ Start with the document that matches the task.
 
 ## Using viewr
 
-- [Install and update](INSTALL.md): source builds, immutable v0.8.13
+- [Install and update](INSTALL.md): source builds, immutable v0.8.14
   installer scripts, manual downloads, default-app setup, platform
   integration, and uninstall.
 - [Controls](CONTROLS.md): the full keyboard, mouse, and menu shortcut table.
@@ -20,7 +20,7 @@ Start with the document that matches the task.
 - [Product quality](PRODUCT-QUALITY.md): first-time, power-user, admin,
   failure-recovery, and visual-polish matrix plus the candidate-artifact and
   evidence-validation contract for v0.6. Representative hardware evidence is
-  still open; the v0.8.13 preview discloses this evidence gap.
+  still open; the v0.8.14 preview discloses this evidence gap.
 - [Performance](PERFORMANCE.md): measured budgets and current evidence.
 
 ## Understanding and contributing

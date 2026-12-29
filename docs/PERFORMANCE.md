@@ -653,6 +653,26 @@ upgrade and check real viewing conditions before extending this optimization.
 This deliberately repetitive synthetic chart is a stress case. The run
 shared a busy host with builds and supplies no latency budget.
 
+For [#416](https://github.com/blisspixel/viewr/issues/416), the reference
+[SSIMULACRA 2 implementation](https://github.com/libjxl/libjxl/tree/5a7da83447212fe4900fc29ce97430b881caa67e/tools)
+from libjxl 0.13.0 was built outside the repository. Each of the 21 pairs
+was scored with the full-decode resize first and the hinted resize second.
+The camera-size scores below use the same comparison sizes as the error
+measurements. Higher scores indicate closer agreement with the reference.
+
+| Chart | Thumbnail | Collage | Neighbor |
+| --- | ---: | ---: | ---: |
+| Gradient 6000x4000 | 82.63 | 87.25 | 86.22 |
+| Gradient 9552x6368 | 83.10 | 87.25 | 82.17 |
+| Gradient 6001x4000 | 100.00 | 100.00 | 100.00 |
+| Fine detail 6000x4000 | 54.81 | -19.55 | -35.98 |
+
+All three unaligned large-image comparisons scored 100 after falling back
+to the full decode. The negative scores on the aligned detail chart show
+a substantial difference even at the intended display size. Avoid treating
+a reduced preview as equivalent to full detail. Keep first-open, inspection
+and export on full decoding. Investigate aliasing before expanding scaling.
+
 These are warm background loads with no UI or competing decode jobs.
 Host load varies, so small timing differences are inconclusive. The sizes
 exclude temporary buffers, later resizing and GPU storage. The filter

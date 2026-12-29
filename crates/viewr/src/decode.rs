@@ -969,36 +969,20 @@ pub(crate) fn choose_jpeg_dct_scale(
     if width == 0 || height == 0 || !width.is_multiple_of(16) || !height.is_multiple_of(16) {
         return None;
     }
-    let long_edge = u64::from(width.max(height));
-    let total_pixels = u64::from(width).saturating_mul(u64::from(height));
-    if total_pixels.saturating_mul(4) < hint.min_source_rgba_bytes {
+    let total_pixels = u64::from(width) * u64::from(height);
+    if hint.max_pixels == 0 || total_pixels.saturating_mul(4) < hint.min_source_rgba_bytes {
         return None;
     }
-    let edge_cap = u64::from(hint.min_long_edge.max(1));
-    let edge_ratio = (edge_cap as f64 / long_edge as f64).min(1.0);
-    let pixel_ratio = if hint.max_pixels == u64::MAX {
-        1.0
-    } else if hint.max_pixels == 0 {
-        return None;
-    } else {
-        (hint.max_pixels as f64 / total_pixels as f64)
-            .sqrt()
-            .min(1.0)
-    };
-    let target_ratio = edge_ratio.min(pixel_ratio);
-    if target_ratio >= 1.0 {
+    // Match the whole pixels retained by the display path. Rounding a
+    // continuous scale up can demand an extra row and force a full decode.
+    let (target_w, target_h) = crate::gpu_image::texture_dimensions(
+        (width, height),
+        hint.min_long_edge.max(1),
+        hint.max_pixels,
+    );
+    if (target_w, target_h) == (width, height) {
         return None;
     }
-    let target_w = {
-        #[allow(clippy::cast_sign_loss)]
-        let raw = (f64::from(width) * target_ratio).ceil().max(1.0) as usize;
-        raw
-    };
-    let target_h = {
-        #[allow(clippy::cast_sign_loss)]
-        let raw = (f64::from(height) * target_ratio).ceil().max(1.0) as usize;
-        raw
-    };
 
     for scale in [
         JpegScale::Eighth,
@@ -1010,7 +994,7 @@ pub(crate) fn choose_jpeg_dct_scale(
         let den = scale.denominator();
         let sw = (width as usize).saturating_mul(num).div_ceil(den);
         let sh = (height as usize).saturating_mul(num).div_ceil(den);
-        if sw >= target_w && sh >= target_h && (sw < width as usize || sh < height as usize) {
+        if sw >= target_w as usize && sh >= target_h as usize {
             return Some(scale);
         }
     }
@@ -7953,6 +7937,35 @@ mod tests {
             choose_jpeg_dct_scale(1600, 1200, JpegScaleHint::for_display_limits(4096, 0)),
             None
         );
+    }
+
+    #[test]
+    fn collage_jpeg_scale_uses_the_last_whole_pixel_that_fits() {
+        use super::{JpegScaleHint, choose_jpeg_dct_scale};
+        use zune_core::options::JpegScale;
+
+        // Half size leaves 64 spare pixels under the collage cap. A wider
+        // preview needs another 2040 pixels, so full decode buys no detail.
+        let collage = JpegScaleHint::for_display_limits(4096, 4 * 1024 * 1024);
+        let wider = JpegScaleHint::for_display_limits(4096, 2057 * 2040);
+        for (width, height) in [(4112, 4080), (4080, 4112)] {
+            assert_eq!(
+                choose_jpeg_dct_scale(width, height, collage),
+                Some(JpegScale::Half)
+            );
+            assert_eq!(choose_jpeg_dct_scale(width, height, wider), None);
+        }
+
+        let jpeg = synthetic_gradient_jpeg(320, 240);
+        let decoded = DecodedImage::load_scaled_jpeg_or_full(
+            std::path::Path::new("collage.jpg"),
+            Cursor::new(jpeg),
+            JpegScaleHint::for_display_limits(4096, 160 * 120 + 1),
+            DecodeGeneration::unconditional(),
+        )
+        .unwrap();
+        assert_eq!(decoded.reduced_from, Some((320, 240)));
+        assert_eq!((decoded.image.width, decoded.image.height), (160, 120));
     }
 
     #[test]

@@ -1413,8 +1413,12 @@ pub fn device_point_for_page_point(
     if !x_f.is_finite() || !y_f.is_finite() {
         return None;
     }
-    let x = x_f.round();
-    let y = y_f.round();
+    // The same half-pixel boundary can arrive as origin + n * width or
+    // the previous tile's right edge. Absorb arithmetic noise so both
+    // round away from zero like an exact tie, including for trim marks.
+    let round_pixel = |value: f64| (value + 1e-9_f64.copysign(value)).round();
+    let x = round_pixel(x_f);
+    let y = round_pixel(y_f);
     if x < f64::from(i32::MIN)
         || x > f64::from(i32::MAX)
         || y < f64::from(i32::MIN)
@@ -2190,6 +2194,60 @@ mod tests {
                         .is_some_and(|(x, _)| x == edge)
             }));
         }
+    }
+
+    #[test]
+    fn zero_gap_tiles_share_half_pixel_edges_at_300_dpi() {
+        let orientation = PageOrientation::Landscape;
+        let page_size_pt = PaperStock::Photo4x6In.page_size(orientation);
+        let printable_rect_pt = PrintableRectPt {
+            left_pt: 18.0,
+            top_pt: 18.0,
+            width_pt: 396.0,
+            height_pt: 252.0,
+        };
+        let side = MeasurementUnit::Inches.to_points(1.35);
+        let plan = plan_multi_photo_sheet(&MultiPhotoSheetConfig {
+            page_size_pt,
+            printable_rect_pt,
+            orientation,
+            tile_width_pt: side,
+            tile_height_pt: side,
+            gap_pt: 0.0,
+            trim_marks: true,
+            slots: vec![
+                MultiPhotoSlotSpec {
+                    source_size: (405, 405),
+                    offset_x: 0.0,
+                    offset_y: 0.0,
+                };
+                3
+            ],
+        })
+        .expect("three squares fit");
+        let snapshot = PrinterGeometrySnapshot {
+            page_size_pt,
+            printable_rect_pt,
+            orientation,
+            dpi_x: 300,
+            dpi_y: 300,
+            scaling: DriverScalingStatus::Exact100Percent,
+        };
+        // Centering 1215 pixels on a 1650-pixel printable width puts every
+        // edge exactly halfway between device pixels, starting at 217.5.
+        assert_eq!(plan.tiles.len(), 3);
+        for (tile, x) in plan.tiles.iter().zip([218, 623, 1028]) {
+            let rect = device_rect_for_page_rect(tile.dest_pt, &snapshot).expect("device tile");
+            assert_eq!((rect.x, rect.width), (x, 405));
+            assert_eq!((rect.y, rect.height), (323, 405));
+        }
+        // A genuinely off-center edge still rounds to the nearest pixel.
+        let left = plan.tiles[0].dest_pt.x_pt;
+        let top = plan.tiles[0].dest_pt.y_pt;
+        assert_eq!(
+            device_point_for_page_point(left - 1e-6, top + 1e-6, &snapshot),
+            Some((217, 323))
+        );
     }
 
     #[test]

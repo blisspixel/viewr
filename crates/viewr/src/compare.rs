@@ -8,10 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::mosaic::{MAX_CACHE_BYTES, MosaicPage};
-use crate::view::{FitLimit, MAX_ZOOM, PhysicalViewport, Placement, zoom_after_step};
-
-/// Minimum zoom multiplier relative to Fit.
-const MIN_ZOOM: f32 = 0.05;
+use crate::view::{FitLimit, PhysicalViewport, Placement, actual_size_zoom, zoom_after_step};
 
 /// Which side of the two-up compare view is active or targeted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -360,8 +357,7 @@ impl CompareCamera {
         if !reference_fit_scale.is_finite() || reference_fit_scale <= 0.0 {
             return;
         }
-        let min_zoom = MIN_ZOOM / reference_fit_scale.max(1.0);
-        self.zoom = (1.0 / reference_fit_scale).clamp(min_zoom, MAX_ZOOM);
+        self.zoom = actual_size_zoom(reference_fit_scale);
         self.is_fit = false;
     }
 
@@ -473,9 +469,8 @@ impl CompareCamera {
             return 100;
         }
         let zoom = if self.is_fit { 1.0 } else { self.zoom };
-        (reference_fit_scale * zoom * 100.0)
-            .round()
-            .clamp(1.0, 6400.0) as u32
+        // The zoom limit is relative to Fit, which can enlarge small images.
+        (reference_fit_scale * zoom * 100.0).round().max(1.0) as u32
     }
 }
 
@@ -932,6 +927,34 @@ mod tests {
         // Same aspect ratio -> same displayed size in their respective panes at 2x Fit.
         assert!((p_left.scale[0] - p_right.scale[0]).abs() < 1e-4);
         assert!((p_left.offset[1] - p_right.offset[1]).abs() < 1e-4);
+    }
+
+    #[test]
+    fn switching_to_a_larger_photo_never_turns_zoom_out_into_zoom_in() {
+        let pane = viewport(1024, 1024);
+        let tiny_fit = pane_fit_scale(pane, (16, 16), FitLimit::Fill);
+        let large = (4096, 4096);
+        let large_fit = pane_fit_scale(pane, large, FitLimit::Fill);
+        let mut camera = CompareCamera::default();
+        camera.set_actual_size(tiny_fit);
+        let original = camera;
+
+        // Tab changes the reference pane without changing linked zoom.
+        camera.step_zoom(1.0 / 1.15, large_fit);
+        assert_eq!(camera, original);
+        camera.zoom_at_pane_point(0.5, pane, large, FitLimit::Fill, (100.0, 200.0));
+        assert_eq!(camera, original);
+        camera.step_zoom(1.15, large_fit);
+        assert!((camera.zoom / original.zoom - 1.15).abs() < 1e-6);
+    }
+
+    #[test]
+    fn compare_zoom_status_reports_pixel_scale_above_64_times_actual_size() {
+        let fit = pane_fit_scale(viewport(1024, 1024), (8, 8), FitLimit::Fill);
+        let mut camera = CompareCamera::default();
+        assert_eq!(camera.zoom_percent(fit), 12_800);
+        camera.step_zoom(2.0, fit);
+        assert_eq!(camera.zoom_percent(fit), 25_600);
     }
 
     #[test]

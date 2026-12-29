@@ -283,6 +283,8 @@ fn open_failure_cause(detail: &str) -> OpenFailureCause {
         || text.contains("exceeds the")
         || text.contains("exceeds limit")
         || text.contains("not enough memory")
+        || text.contains("out of memory")
+        || text.contains("exceeds available memory")
         || text.contains("memory limit exceeded")
         || text.contains("image dimensions exceed")
         || text.contains("allocation exceeds")
@@ -746,6 +748,24 @@ mod tests {
             ),
             (
                 "image dimensions exceed safety limit",
+                OpenFailureCause::TooLarge,
+                "The image is larger than viewr opens safely.",
+                false,
+            ),
+            (
+                "failed to decode JXL: out of memory",
+                OpenFailureCause::TooLarge,
+                "The image is larger than viewr opens safely.",
+                false,
+            ),
+            (
+                "decoded image exceeds available memory",
+                OpenFailureCause::TooLarge,
+                "The image is larger than viewr opens safely.",
+                false,
+            ),
+            (
+                "JPEG input exceeds available memory",
                 OpenFailureCause::TooLarge,
                 "The image is larger than viewr opens safely.",
                 false,

@@ -348,7 +348,14 @@ pub(crate) fn zoom_after_step(current: f32, factor: f32, fit_pixel_scale: f32) -
     if !factor.is_finite() || factor <= 0.0 {
         return current;
     }
-    let minimum = 0.05 / fit_pixel_scale.max(1.0);
+    // A resize or a change of focused Compare pane can raise the floor above
+    // the current zoom. Hold there on zoom-out and allow small steps back in.
+    let floor = 0.05 / fit_pixel_scale.max(1.0);
+    let minimum = if current > 0.0 {
+        floor.min(current)
+    } else {
+        floor
+    };
     (current * factor).clamp(minimum, MAX_ZOOM)
 }
 

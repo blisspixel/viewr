@@ -648,7 +648,7 @@ pub(crate) enum MosaicLoadState {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ComparePaneUi {
     pub(crate) side: crate::compare::CompareSide,
-    pub(crate) catalog_index: usize,
+    pub(crate) photo_key: u64,
     pub(crate) file_name: String,
     pub(crate) projection_position: usize,
     pub(crate) projection_total: usize,
@@ -1569,12 +1569,12 @@ fn render_compare_overlay(
                     egui::pos2(pane.rect[2], pane.rect[3]),
                 );
                 ui.expand_to_include_rect(rect);
-                // Key the accessible node by both slot and catalog index so replacing
-                // the photo in a slot (stepping or rating out of a filter) mints a
-                // fresh AccessKit NodeId and fires a focus-change announcement.
+                // A folder refresh can reuse a catalog index for a different photo
+                // or shift an unchanged photo to another index. Keep focus tied to
+                // the pane and its photo, independent of position and display text.
                 let response = ui.interact(
                     rect,
-                    egui::Id::unique(("two_up_compare_pane", pane.side.slot(), pane.catalog_index)),
+                    egui::Id::unique(("two_up_compare_pane", pane.side.slot(), pane.photo_key)),
                     egui::Sense::click(),
                 );
                 let label = compare_pane_accessible_label(pane, language);
@@ -10879,7 +10879,7 @@ mod tests {
             panes: vec![
                 ComparePaneUi {
                     side: crate::compare::CompareSide::Left,
-                    catalog_index: 2,
+                    photo_key: crate::prefetch::ui_path_key(std::path::Path::new("photo03.jpg")),
                     file_name: "photo03.jpg".to_owned(),
                     projection_position: 3,
                     projection_total: 12,
@@ -10892,7 +10892,7 @@ mod tests {
                 },
                 ComparePaneUi {
                     side: crate::compare::CompareSide::Right,
-                    catalog_index: 3,
+                    photo_key: crate::prefetch::ui_path_key(std::path::Path::new("photo04.jpg")),
                     file_name: "photo04.jpg".to_owned(),
                     projection_position: 4,
                     projection_total: 12,
@@ -10921,7 +10921,7 @@ mod tests {
         compare.alignment = crate::compare::AlignmentMode::PixelAligned;
         for (index, name) in ["1-sun.jpg", "2-moon.jpg"].into_iter().enumerate() {
             let pane = &mut compare.panes[index];
-            pane.catalog_index = index;
+            pane.photo_key = crate::prefetch::ui_path_key(std::path::Path::new(name));
             pane.file_name = name.to_owned();
             pane.projection_position = index + 1;
             pane.projection_total = 3;
@@ -10971,7 +10971,8 @@ mod tests {
         let compare = frame.compare.as_mut().expect("compare state");
         compare.panes[0].projection_total = 2;
         compare.panes[1].projection_total = 2;
-        compare.panes[1].catalog_index = 2;
+        compare.panes[1].photo_key =
+            crate::prefetch::ui_path_key(std::path::Path::new("3-star.jpg"));
         compare.panes[1].file_name = "3-star.jpg".to_owned();
         compare.alignment = crate::compare::AlignmentMode::Relative;
         let remaining = [
@@ -10986,6 +10987,41 @@ mod tests {
         for selected in [0, 1] {
             assert_eq!(check(&mut frame, selected, remaining, relative).0, ids);
         }
+    }
+
+    #[test]
+    fn two_up_focus_tracks_the_photo_across_catalog_reconciliation() {
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        let mut frame = compare_accessibility_frame();
+        let observe = |frame: &mut UiFrameOwned, name: &str, position: usize| {
+            let pane = &mut frame.compare.as_mut().unwrap().panes[0];
+            let path = std::path::Path::new(name);
+            pane.photo_key = crate::prefetch::ui_path_key(path);
+            pane.file_name = crate::prefetch::privacy_safe_file_name(path);
+            pane.projection_position = position;
+            let label = format!("Left compare pane, a?b.jpg, photo {position} of 12");
+            let output = run_frame(&context, accessibility_input(), |ui| {
+                let _ = render(ui, frame);
+            });
+            let update = output
+                .platform_output
+                .accesskit_update
+                .expect("compare tree");
+            assert!(update.nodes.iter().any(|(id, node)| {
+                *id == update.focus
+                    && node.label() == Some(label.as_str())
+                    && node.is_selected() == Some(true)
+            }));
+            update.focus
+        };
+
+        // Reordering the same photo must not cause an extra focus transition.
+        let first = observe(&mut frame, "a\nb.jpg", 3);
+        assert_eq!(first, observe(&mut frame, "a\nb.jpg", 2));
+        // The next photo inherits that position and even has the same safe
+        // label, but needs its own accessible node.
+        assert_ne!(first, observe(&mut frame, "a\tb.jpg", 2));
     }
 
     #[test]
@@ -11036,7 +11072,8 @@ mod tests {
         // Replacing the photo in slot 0 mints a fresh AccessKit NodeId and moves focus.
         let initial_left_id = left_node.0;
         if let Some(compare) = frame.compare.as_mut() {
-            compare.panes[0].catalog_index = 4;
+            compare.panes[0].photo_key =
+                crate::prefetch::ui_path_key(std::path::Path::new("photo05.jpg"));
             compare.panes[0].file_name = "photo05.jpg".to_owned();
             compare.panes[0].projection_position = 5;
         }
@@ -17217,7 +17254,7 @@ mod tests {
             panes: vec![
                 ComparePaneUi {
                     side: crate::compare::CompareSide::Left,
-                    catalog_index: 0,
+                    photo_key: crate::prefetch::ui_path_key(std::path::Path::new("left.jpg")),
                     projection_position: 1,
                     projection_total: 2,
                     file_name: "left.jpg".to_owned(),
@@ -17228,7 +17265,7 @@ mod tests {
                 },
                 ComparePaneUi {
                     side: crate::compare::CompareSide::Right,
-                    catalog_index: 1,
+                    photo_key: crate::prefetch::ui_path_key(std::path::Path::new("right.jpg")),
                     projection_position: 2,
                     projection_total: 2,
                     file_name: "right.jpg".to_owned(),
@@ -17247,8 +17284,9 @@ mod tests {
         let _ = run_frame(&compare_ctx, accessibility_input(), |ui| {
             let _ = render(ui, &compare_frame);
         });
-        let left_id = egui::Id::unique(("two_up_compare_pane", 0_usize, 0_usize));
-        let right_id = egui::Id::unique(("two_up_compare_pane", 1_usize, 1_usize));
+        let panes = &compare_frame.compare.as_ref().unwrap().panes;
+        let left_id = egui::Id::unique(("two_up_compare_pane", 0_usize, panes[0].photo_key));
+        let right_id = egui::Id::unique(("two_up_compare_pane", 1_usize, panes[1].photo_key));
         assert_eq!(compare_ctx.memory(egui::Memory::focused), Some(left_id));
 
         compare_ctx.memory_mut(|m| m.request_focus(right_id));

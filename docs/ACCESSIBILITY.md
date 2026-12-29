@@ -321,6 +321,13 @@ right photo, the left photo keeps its identity, and the counts and alignment
 status change. Use the native run below to check the actual rating write,
 filter transition and speech.
 
+`two_up_focus_tracks_the_photo_across_catalog_reconciliation` checks
+that moving a photo to a new position in the same pane preserves its
+accessible identity. A different photo at that position gets a new node
+even when both filenames have the same sanitized label. The key uses an
+in-memory path hash. It does not distinguish file revisions at one path
+or authorize a rating write.
+
 For [#364](https://github.com/blisspixel/viewr/issues/364), use the candidate
 fixture artifact from [Product quality](PRODUCT-QUALITY.md#candidate-fixture-artifact).
 Keep the original intact. Make two fresh copies of `compare/` in separate

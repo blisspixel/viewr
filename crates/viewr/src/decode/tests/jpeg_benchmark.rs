@@ -1,4 +1,4 @@
-//! Synthetic comparison of the two background loaders. See docs/PERFORMANCE.md.
+//! Compare background loaders with a test-only scanline experiment. See docs/PERFORMANCE.md.
 
 use crate::busy_latency::LatencySummary;
 use crate::decode::{DecodedImage, JpegScaleHint, choose_jpeg_dct_scale};
@@ -190,13 +190,123 @@ fn comparison_png_preserves_preview_dimensions_and_samples() {
     assert_eq!(png.as_raw(), &preview.rgba);
 }
 
-fn compare(
-    size: (u32, u32),
+// Experimental comparator for generated, untagged RGB JPEGs only. Decode
+// native rows, then reduce in linear light without allocating a full source
+// image. Keep only one RGB row and one partial target row outside the decoder.
+fn scanline_preview(encoded: &[u8], source: (u32, u32), target: (u32, u32)) -> Vec<u8> {
+    use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
+    use zune_jpeg::{JpegDecoder, ScanlineReadStatus, ScanlineStatus};
+    let options = DecoderOptions::default()
+        .set_strict_mode(false)
+        .set_max_width(source.0 as usize)
+        .set_max_height(source.1 as usize)
+        .jpeg_set_out_colorspace(ColorSpace::RGB);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(encoded), options);
+    let mut session = decoder.scanline_output();
+    assert_eq!(session.start().unwrap(), ScanlineStatus::Ready);
+    let stride = source.0 as usize * 3;
+    assert_eq!(session.output_row_bytes(), Some(stride));
+    assert_eq!(session.output_height(), Some(source.1 as usize));
+    let mut row = vec![0_u8; stride];
+    let mut sums = vec![[0_f32; 4]; target.0 as usize];
+    let mut result = Vec::with_capacity(target.0 as usize * target.1 as usize * 4);
+    let linear = crate::color::srgb_decode_table();
+
+    for y in 0..target.1 {
+        sums.fill([0.0; 4]);
+        for (sy, vertical) in contributors(y, source.1, target.1) {
+            // Fractional boundaries share their last row with the next one.
+            if session.output_scanline() == sy {
+                assert_eq!(
+                    session.read_scanlines(&mut row, stride).unwrap(),
+                    ScanlineReadStatus::RowsProcessed { rows: 1 }
+                );
+            }
+            assert_eq!(session.output_scanline(), sy + 1);
+            for (x, sum) in (0..target.0).zip(&mut sums) {
+                for (sx, horizontal) in contributors(x, source.0, target.0) {
+                    let weight = vertical * horizontal;
+                    for channel in 0..3 {
+                        sum[channel] += linear[usize::from(row[sx * 3 + channel])] * weight;
+                    }
+                    sum[3] += weight;
+                }
+            }
+        }
+        for &[r, g, b, weight] in &sums {
+            result.extend([r, g, b].map(|sum| crate::color::linear_to_srgb_byte(sum / weight)));
+            result.push(255);
+        }
+    }
+    assert_eq!(session.output_scanline(), source.1 as usize);
+    assert_eq!(session.finish().unwrap(), ScanlineStatus::Complete);
+    result
+}
+
+// Match the fractional source coverage in gpu_image::prepare_image_preview.
+// Products fit u32 for the fixed synthetic chart sizes in this test.
+fn contributors(index: u32, source: u32, target: u32) -> impl Iterator<Item = (usize, f32)> {
+    let left = index * source;
+    let right = left + source;
+    let start = f64::from(left) / f64::from(target);
+    let end = f64::from(right) / f64::from(target);
+    (left / target..right.div_ceil(target)).map(move |n| {
+        let overlap = end.min(f64::from(n + 1)) - start.max(f64::from(n));
+        (n as usize, overlap as f32)
+    })
+}
+
+// Time the common resize separately. The background loaders report decode
+// latency alone. The scanline experiment combines in-memory decode and resize.
+fn measure_resize(
+    image: &Arc<DecodedImage>,
+    edge: u32,
+    pixels: u64,
     iterations: usize,
-    pattern: &str,
-    jpeg: Vec<u8>,
-    pairs: Option<&Path>,
-) {
+) -> (Arc<DecodedImage>, u64) {
+    let resize = || {
+        prepare_display_image_for_limits(Arc::clone(image), edge, pixels, || false)
+            .unwrap()
+            .unwrap()
+    };
+    drop(resize());
+    let mut times = Vec::new();
+    let mut sample_resize = || {
+        let start = Instant::now();
+        let preview = resize();
+        times.push(duration_us(start.elapsed()));
+        preview
+    };
+    for _ in 1..iterations {
+        drop(sample_resize());
+    }
+    let preview = sample_resize();
+    (preview, LatencySummary::from_samples_us(&times).median_us)
+}
+
+fn measure_scanlines(
+    jpeg: &[u8],
+    source: (u32, u32),
+    reference: &DecodedImage,
+    iterations: usize,
+) -> u64 {
+    let target = (reference.width, reference.height);
+    drop(scanline_preview(jpeg, source, target));
+    let mut times = Vec::new();
+    for _ in 0..iterations {
+        let start = Instant::now();
+        let actual = scanline_preview(jpeg, source, target);
+        times.push(duration_us(start.elapsed()));
+        // Compare opaque alpha too. Avoid printing giant buffers on failure.
+        assert!(
+            actual == reference.rgba,
+            "scanline mismatch at {source:?} -> {target:?}"
+        );
+    }
+    LatencySummary::from_samples_us(&times).median_us
+}
+
+fn compare(size: (u32, u32), iterations: usize, pattern: &str, jpeg: &[u8], pairs: Option<&Path>) {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("source.jpg");
     let (w, h) = size;
@@ -224,15 +334,17 @@ fn compare(
         if fallbacks > 0 {
             assert_eq!(image.rgba, full.rgba);
         }
-        // Common linear-light reference filter, outside the timed region.
-        let preview = |source| {
-            prepare_display_image_for_limits(source, edge, pixels, || false)
-                .unwrap()
-                .unwrap()
-        };
-        let a = preview(Arc::clone(&full));
-        let b = preview(Arc::clone(&image));
+        let (a, full_resize) = measure_resize(&full, edge, pixels, iterations);
+        let (b, hinted_resize) = measure_resize(&image, edge, pixels, iterations);
         assert_eq!((a.width, a.height), (b.width, b.height));
+        if size != (a.width, a.height) {
+            let stream = measure_scanlines(jpeg, size, &a, iterations);
+            let rows = 3 * w + 16 * a.width;
+            println!(
+                "{pattern} {w}x{h} {name} resize full {full_resize} us hinted {hinted_resize} us, scanline decode + resize {stream} us {} RGBA bytes + {rows} row bytes, exact",
+                a.rgba.len()
+            );
+        }
         let RgbError {
             mean,
             p95,
@@ -273,11 +385,11 @@ fn jpeg_background_paths() {
             (w, h),
             n,
             "gradient",
-            super::synthetic_gradient_jpeg(w, h),
+            &super::synthetic_gradient_jpeg(w, h),
             pairs,
         );
     };
-    let detail = |(w, h), n| compare((w, h), n, "detail", detail_jpeg(w, h), pairs);
+    let detail = |(w, h), n| compare((w, h), n, "detail", &detail_jpeg(w, h), pairs);
     // Exercise both outcomes in CI. Opt in to the camera-size timing run.
     gradient((320, 208), 1);
     gradient((321, 208), 1);

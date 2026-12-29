@@ -248,6 +248,48 @@ bytes stop verification. Preserve the observed results even if a check
 cannot finish. Timing logs omit identity, so the checks cannot establish
 which native receipt was used or when a physical display showed a frame.
 
+### Linux culling with delayed Trash moves
+
+A local optimized build of `b1d6017edb815037a3744ed25e6fd23655616855`
+(same tree as `de7f2d2`) ran in private headless Sway on Linux x86-64 (7.3.10-5-omarchy).
+The viewer SHA-256 was
+`f6e2ce0348b2484b89855ecd9291903dca1c858046be98c3576bea6aeb3d29a4`
+and the worker SHA-256 was
+`914b0ccf1ce43427c985397b58b025b44dcd9d3e2c11446258e53dfbae441da9`.
+The synthetic corpus digest was
+`ff6ff3b8d9ec9b98dd00742b540a834a55e9c70d733a3188a72e4184ccd7e415`.
+
+Each run used an independent copy on a disposable FUSE loopback mount.
+A local test filesystem delayed each photo rename into Trash by 1.7 s.
+The viewer had no injected delays. Use the procedure above with
+`--serial` or `--require-backlog` at both checkpoints. The rapid driver
+waited for each full frame log before pressing Delete again.
+
+| Observation | Serial | Rapid |
+| --- | ---: | ---: |
+| Moves settled / queued / failed | 20 / 0 / 0 | 20 / 18 / 0 |
+| Drains / peak pending | 20 / 0 | 2 / 3 |
+| Longest wait (ms) | 0 | 10177 |
+| Sum of drain durations (ms) | 36587 | 57097 |
+| Median first / full frame (ms) | 23.399 / 362.549 | 218.146 / 2156.978 |
+| Peak sampled RGBA bytes | 129600000 | 103680000 |
+| Undo (ms) | 160 | 2106 |
+
+Both runs recorded 20 frame pairs and all worker receipts. The rapid
+run took 57.401 s from starting the key loop through the observed final
+drain. The serial run paused after the first move, so its drain sum is
+not an end-to-end measurement. Both restored photo 23 exactly. After
+reopening, each folder showed five photos with four stars on 01. The
+remaining 19 moves had 19 matching Trash records in each run.
+
+Two earlier attempts were interrupted. Their source and Trash directories
+together accounted for all 24 names, with 16 and 17 Trash records
+respectively. Neither completed the Undo check. The UI showed pending
+moves during the rehearsal. Host load varied substantially, including
+a 36.7 s full frame on the incomplete 17-move attempt. These results
+exercise backlog and recovery under injected storage delay. They cannot
+isolate the cost of queueing or establish physical display latency.
+
 ### Linux candidate rehearsal for v0.8.14
 
 On the [candidate](PUBLISHING.md#v0814-candidate), the extracted Linux
@@ -614,6 +656,23 @@ larger gradients and a 6000x4000 chart. For each pair the test also reports
 the 95th and 99th percentiles and maximum absolute RGB channel error. These
 pool the three color channels and exclude alpha.
 
+The same test compares a scanline experiment on generated, untagged
+RGB inputs whenever the target is smaller than the source. It asks the
+existing JPEG decoder for full-resolution rows, accumulates their
+fractional pixel coverage in linear light and checks every result against
+the full decoded resize, including alpha. Each timed row experiment
+reports its median in-memory decode plus resize time. The two background
+loaders report file load and resize medians separately. The streaming
+measurement excludes file reads and viewer preflight. Compare those
+numbers with that difference in mind.
+
+The experimental output uses four bytes per target pixel. Row storage
+is three bytes per source column and sixteen bytes per target column.
+These counts exclude decoder internals, encoded input and comparison
+buffers. They do not measure process peak memory. This code runs only in
+tests. A viewer path would also need cancellation, source verification,
+bounded allocations, orientation, color profiles and broader JPEG coverage.
+
 To inspect the reference and reduced results at matching dimensions, add
 `VIEWR_TEST_JPEG_PAIRS=1` to the command. This retains lossless PNG pairs
 in a new temporary directory and prints its location. Delete the directory
@@ -622,6 +681,22 @@ when finished. The viewer itself creates no comparison files.
 ```sh
 VIEWR_TEST_JPEG_BENCH=1 cargo test --release --locked -p viewr --lib jpeg_background_paths -- --nocapture
 ```
+
+In the Linux x86-64 Ryzen 7 7840U run at `6051b665cdc479620daf3e9011e27a2bbc41f9cf`,
+all 15 scanline reductions matched the full reference byte for byte.
+The 6000 x 4000 detail chart gave these medians over five iterations.
+Each column is timed separately in milliseconds.
+
+| Target | Full file decode | Full resize | Scaled file decode | Scaled resize | In-memory scanlines with resize |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Thumbnail (72 x 48) | 186.17 | 79.71 | 55.74 | 1.53 | 126.43 |
+| Collage (2508 x 1672) | 186.17 | 317.15 | 100.31 | 250.97 | 334.20 |
+| Neighbor (1920 x 1280) | 186.17 | 301.70 | 96.38 | 143.62 | 295.06 |
+
+The thumbnail result favors keeping the fast scaled path. Collage warrants
+a matched file-to-preview comparison on a quieter host before considering
+a change. Test decoder working memory separately, including progressive
+inputs, before claiming a peak-memory improvement.
 
 On Linux x86-64 with a Ryzen 7 7840U, each cell below reports median load
 time and decoded RGBA size in decimal MB. Each loader ran once to warm up and

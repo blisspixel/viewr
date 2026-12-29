@@ -5,6 +5,9 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+- Keep Compare accessibility focus on the same photo when folder order
+  changes. Give a replacement photo its own accessible node even when its
+  displayed name and position match the previous one.
 - Keep exact print dimensions when switching units and respect decimal
   commas when returning to custom paper. Crop and gamut controls follow
   the visible photo when switching between sheet and single-photo views.

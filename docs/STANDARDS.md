@@ -279,13 +279,15 @@ rules keep it honest.
   desktop targets only after the complete reusable CI and fuzz workflows pass. It
   does not create a public release, install software, sign a package, or claim
   cross-environment bit-for-bit linker reproducibility.
-- Builds presented as trusted or broadly recommended public distribution must be
-  signed and, where required, notarized. An explicitly unsigned pre-1.0 preview
-  may be published from immutable, checksummed, attested artifacts when every
-  public surface states that trust boundary and normal operating-system warnings
-  are expected. It must never be described as signed, notarized, or ready for
-  broad recommendation. Publisher authentication remains a v0.9 and 1.0 gate,
-  not part of the earlier product-development milestones.
+- Publisher signing is optional for v0.9 and 1.0. Both milestones require the
+  [roadmap](ROADMAP.md) quality checks on an exact candidate. Neither requires
+  a public tag, publication, a store listing, paid credentials or notarization.
+- If the maintainer publishes a release, require immutable, checksummed,
+  attested artifacts and [verify the published assets](PUBLISHING.md#release-verification).
+  Disclose unsigned binaries and expected operating-system warnings on every
+  public installation surface, from an explicitly unsigned pre-1.0 preview
+  through stable releases. Claim publisher identity, notarization or store
+  review only for the exact deliverables verified through that channel.
 - A human-written changelog. People deserve to know what changed and why.
 
 ## A note on humility

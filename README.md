@@ -176,15 +176,18 @@ on encrypted, virtual and removable volumes remains open.
 
 ### What is next and why
 
-- **Next milestone (`v0.9.0`, publisher-authenticated RC):** Windows
-  Authenticode signing, macOS Developer ID signing and notarization, and a
-  verified Linux package, paired with closing the open acceptance rows
-  (representative Windows, macOS, and Linux hardware, Narrator/VoiceOver/Orca
-  screen readers in [#364](https://github.com/blisspixel/viewr/issues/364),
-  physical print and PDF receipts in
-  [#397](https://github.com/blisspixel/viewr/issues/397), the original-M1
-  runtime floor in [#202](https://github.com/blisspixel/viewr/issues/202), and
-  native catalog review). CI exercises the viewer and fuzzes image decoding,
+**v0.9 and 1.0 are product milestones.** Both can be completed without
+publishing binaries, signing up for a store or purchasing certificates.
+If we publish, [release verification](docs/PUBLISHING.md#release-verification)
+still applies.
+
+- **Next milestone (`v0.9.0`)** covers [desktop validation](docs/PRODUCT-QUALITY.md#validation-by-environment)
+  on Windows, macOS and Linux, including installation, rollback,
+  Narrator, VoiceOver and Orca in [#364](https://github.com/blisspixel/viewr/issues/364),
+  physical print and PDF checks in
+  [#397](https://github.com/blisspixel/viewr/issues/397), original M1 and minimum macOS
+  tests in [#202](https://github.com/blisspixel/viewr/issues/202), and
+  language catalog review by native speakers. CI exercises the viewer and fuzzes image decoding,
   worker protocol frames, JPEG metadata stripping and XMP ratings. Only
   native tests can tell us what a screen reader announces, how a print
   measures or whether the app launches on the oldest supported hardware.

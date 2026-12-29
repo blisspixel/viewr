@@ -1,8 +1,10 @@
 # Publishing viewr
 
-This is the maintainer checklist for `https://github.com/blisspixel/viewr`. It
-separates repository readiness, the first public pre-1.0 release, and the stronger
-trust bar required before 1.0.
+The maintainer can complete v0.9 and 1.0 on a non-publishing candidate
+that passes the [roadmap](ROADMAP.md) quality gates. Neither milestone
+requires a public tag, a GitHub release, a store listing, publisher
+credentials or notarization. If the maintainer chooses to publish, the
+full release and verification procedures below apply.
 
 ## Current repository state
 
@@ -205,12 +207,12 @@ Four version states must not be conflated:
    `Release artifacts` workflow run. A candidate is not a public release, even
    when its workspace version matches the public version. Never identify it by
    archive name or version string alone.
-4. **Intended tag:** the next version selected for publication after its gates
-   close. The next minor milestone is v0.9.0 after publisher-authentication and
-   remaining acceptance gates close.
+4. **Intended tag:** the version selected if the maintainer chooses to publish.
+   Completing the next minor milestone, v0.9.0, leaves the public version and
+   installer links unchanged until a release is prepared for publication.
 
-Advance the workspace version once, before collecting evidence for the intended
-tag. That release-preparation change updates `Cargo.toml`, `Cargo.lock`,
+Advance the workspace version once before collecting milestone evidence.
+That change updates `Cargo.toml`, `Cargo.lock`,
 compiled version-specific commands, the changelog candidate content,
 `docs/releases/v<version>.md`, and every status document that describes the
 workspace. Do not use a changing `-dev` suffix or bump the version on ordinary
@@ -469,23 +471,25 @@ Trash fix, Windows and macOS volume checks, single-image removal guards
 and print corrections. The [volume checklist](PRODUCT-QUALITY.md#trash-on-mounted-volumes)
 remains open. The Linux redirect test exercises synthetic files on distinct
 filesystems. It cannot qualify encrypted, virtual or removable volumes.
-The existing publisher, hardware and accessibility gates carry forward.
+The hardware and accessibility gates carry forward.
 
-## Pre-1.0 release procedure
+## Candidate and release procedure
 
-This is the procedure used for `v0.1.0` and repeated for each later tag. The
-next planned minor tag is `v0.9.0`, after its publisher-authentication and
-carried acceptance gates close (narrow patch tags on the `0.8.x` line follow the
-same candidate, tag-ready, and verification sequence).
-v0.7.0 and v0.8.x published with their representative-hardware and native
-assistive-technology rows disclosed as uncollected. An unsigned pre-1.0 release is acceptable only
-when its trust boundary is explicit.
-It must never be presented as signed, notarized, store-reviewed, or ready for every
-production environment.
+Steps 1 through 6 qualify the candidate. Record the commit, workflow run,
+artifact hashes and acceptance results even if the work stops there.
+Steps 7 through 10 apply only when publishing, including narrow patch tags.
+If the candidate changes before publication, revalidate it under step 6.
+
+v0.7.0 and v0.8.x disclosed uncollected hardware and assistive-technology
+evidence. The v0.9 and 1.0 milestones still require that evidence.
+At any version, disclose unsigned binaries and expected operating-system
+warnings. A signed Git tag or GitHub attestation cannot establish platform
+signing, notarization or store review.
 
 1. Check the roadmap's release gate and record any uncollected evidence as a
-   release limit. The carried v0.6 product-quality set is still open; run its
-   validator when the required platform records are available:
+   release limit. The carried v0.6 product-quality set is still open. Run
+   the validator on the applicable candidate directory when all platform
+   records are available.
 
    ```text
    python -B scripts/product_quality_evidence.py gate docs/release-evidence/product-quality/v0.8.14
@@ -503,17 +507,18 @@ production environment.
    exact clean `main` commit only after CI and fuzz pass there, and retain both
    run links.
 5. Dispatch one non-publishing `Release artifacts` run for that commit. Verify
-   all five archives and the fixture as one exact candidate. For v0.9.0, complete
-   the publisher-authentication, representative-hardware, native assistive-
-   technology, application-bundle, interactive association, and original-M1
+   all five archives and the fixture as one exact candidate. For v0.9 and 1.0,
+   complete the representative-hardware, native assistive technology,
+   application-bundle, interactive association and original-M1
    evidence assigned in the [Roadmap](ROADMAP.md). The exact procedures remain in
    [Accessibility](ACCESSIBILITY.md) and [Product quality](PRODUCT-QUALITY.md).
 6. If a gate fails, correct the defect, repeat the complete automated validation,
    produce a replacement candidate, and repeat every affected evidence row. If
    the candidate passes, integrate the evidence and other permitted status-only
    changes through normal review.
-7. Prepare the final tag commit. Move the changelog candidate content under the
-   target version and current release-operation date, advance README and INSTALL
+7. **Only if publishing**, prepare the final tag commit. Move the changelog
+   candidate content under the target version and current release-operation
+   date, advance README and INSTALL
    to the intended immutable URLs, mark the roadmap tag-ready, confirm the
    candidate remains valid, and require green CI and fuzz on the exact commit.
    The tag workflow rebuilds and verifies archives containing the final public
@@ -1683,27 +1688,36 @@ archive was not installed. Representative-hardware, native screen-reader,
 macOS bundle, Windows/macOS interactive file-association, original-M1, and
 native catalog review rows remain open.
 
-## Required before a broadly recommended 1.0
+## Product quality for 1.0
 
 The [version path in the roadmap](ROADMAP.md#order-of-operations-to-10)
-owns the dependency order. This checklist summarizes the final distribution and
-acceptance conditions; it does not replace the intermediate reliability,
-fidelity, coherence, and release-candidate gates.
+owns the dependency order. Alongside the reliability, fidelity, coherence
+and release-candidate gates, verify the following on the exact candidate.
 
 - Complete Narrator, VoiceOver, and Orca evidence from
   [Accessibility](ACCESSIBILITY.md), bound to exact artifact hashes.
+- Test installation and launch on Windows and macOS, recording Smart App
+  Control and Gatekeeper behavior with normal protections enabled.
+- Verify a locally built Linux Flatpak or equivalent package on representative Wayland and
+  X11 desktops without weakening the network-denied sandbox contract.
+- Complete cold-launch, animation, large-image, mixed-DPI, multi-monitor,
+  profiled-display, update, and uninstall acceptance on representative hardware.
+- Close the integrated product-quality gate in [Roadmap](ROADMAP.md). Wide-gamut and HDR
+  may remain later work if their unsupported state is explicit.
+
+## Optional publisher signing
+
+If the maintainer chooses a signed distribution channel, verify the exact
+signed deliverables before making platform trust claims.
+
 - Authenticode-sign the Windows executables and installer through a publicly trusted
   path described by [Microsoft's code-signing guidance](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/code-signing-options),
   then test every installed binary under Smart App Control.
 - Developer ID-sign the macOS application, enable hardened runtime, follow
   [Apple's notarization workflow](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution),
   staple the ticket, and test Gatekeeper installation.
-- Verify a normal Linux Flatpak or equivalent package on representative Wayland and
-  X11 desktops without weakening the network-denied sandbox contract.
-- Complete cold-launch, animation, large-image, mixed-DPI, multi-monitor,
-  profiled-display, update, and uninstall acceptance on representative hardware.
-- Close the integrated product-quality gate in [Roadmap](ROADMAP.md). Wide-gamut and HDR
-  may remain later work if their unsupported state is explicit.
+
+## Patch candidate and publication records
 
 ### v0.8.5 candidate
 

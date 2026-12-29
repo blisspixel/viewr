@@ -194,7 +194,7 @@ still applies.
 - **Isolated parallel and post-1.0 tracks:** kept separate from the `v0.9.0`
   freeze unless explicitly scoped: true 10-bit and Display P3 wide-gamut
   presentation ([#406](https://github.com/blisspixel/viewr/issues/406)),
-  [culling and queue measurements](docs/PERFORMANCE.md#linux-candidate-rehearsal-for-v0814)
+  [culling under storage delays](docs/PERFORMANCE.md#linux-culling-with-delayed-trash-moves)
   ([#447](https://github.com/blisspixel/viewr/issues/447)), algorithm-agile
   long-horizon update trust
   ([#446](https://github.com/blisspixel/viewr/issues/446)), scaled JPEG

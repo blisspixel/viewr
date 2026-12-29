@@ -863,11 +863,20 @@ polish.
 ## macOS lane
 
 The native quality job uses the `macos-latest` label and keeps the required
-check name `fmt / clippy / test (macos-latest)`. GitHub's runner image table
-maps that label to arm64 macOS 26, as read on 2026-11-02. The job builds and
-tests that Apple Silicon lane, including the ad-hoc App Sandbox bundle. The
-runner image does not name the chip, so the lane is not an original M1
-receipt, and it does not boot the declared minimum operating system.
+check name `fmt / clippy / test (macos-latest)`. Pull requests run that job
+only when the change set is macOS-relevant: native or platform-specific code,
+rendering or windowing backends, packaging, build config, dependency manifests
+and lockfiles, workflows, or any path containing darwin, macos, apple, or
+metal. Docs-only and clearly platform-neutral pull requests skip the hosted
+macOS jobs through a job-level `if` so the required check name still reports
+(skipped counts as success). Push to `main`, `workflow_dispatch`,
+`workflow_call`, and the nightly schedule always run full macOS coverage. The
+weekly Monday schedule still runs the privacy supply-chain job and also
+requests macOS. GitHub's runner image table maps that label to arm64 macOS 26,
+as read on 2026-11-02. The job builds and tests that Apple Silicon lane,
+including the ad-hoc App Sandbox bundle. The runner image does not name the
+chip, so the lane is not an original M1 receipt, and it does not boot the
+declared minimum operating system.
 
 Release packaging builds both `aarch64-apple-darwin` and
 `x86_64-apple-darwin` on `macos-latest`. The Intel target is added with

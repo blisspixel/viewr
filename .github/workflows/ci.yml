@@ -6,7 +6,10 @@ on:
     branches: [main]
   pull_request:
   schedule:
+    # Weekly privacy and supply-chain sweep (existing).
     - cron: "43 5 * * 1"
+    # Nightly full macOS coverage off-peak (about 10:30 UTC).
+    - cron: "30 10 * * *"
   workflow_dispatch:
 
 permissions:
@@ -16,8 +19,106 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Pull requests skip hosted macOS when the diff is docs-only or clearly
+  # platform-neutral. Push to main, workflow_dispatch, workflow_call, and
+  # schedule always request macOS. Job-level if keeps the required check name
+  # `fmt / clippy / test (macos-latest)` reporting as skipped (success for
+  # branch protection) instead of omitting the workflow with paths:.
+  changes:
+    name: Detect macOS-relevant changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      macos: ${{ steps.decide.outputs.macos }}
+    steps:
+      - name: Checkout pull request head
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Filter macOS-relevant paths
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        with:
+          filters: |
+            macos:
+              - '.github/workflows/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+              - '.cargo/**'
+              - 'deny.toml'
+              - '**/Cargo.toml'
+              - '**/Cargo.lock'
+              - 'packaging/**'
+              - 'install.sh'
+              - 'scripts/**/*macos*'
+              - 'scripts/**/*darwin*'
+              - 'scripts/**/*apple*'
+              - 'scripts/build-macos-sandboxed-app.sh'
+              - 'scripts/ci-update-from-v0.7.4-macos.sh'
+              - '**/macos/**'
+              - '**/darwin/**'
+              - '**/*macos*'
+              - '**/*darwin*'
+              - '**/*apple*'
+              - '**/*metal*'
+              - 'crates/viewr/src/macos.rs'
+              - 'crates/viewr/src/app.rs'
+              - 'crates/viewr/src/gpu.rs'
+              - 'crates/viewr/src/gpu_image.rs'
+              - 'crates/viewr/src/gpu_policy.rs'
+              - 'crates/viewr/src/shader.wgsl'
+              - 'crates/viewr/src/presentation.rs'
+              - 'crates/viewr/src/display_output.rs'
+              - 'crates/viewr/src/display_probe.rs'
+              - 'crates/viewr/src/display_state.rs'
+              - 'crates/viewr/src/sandbox.rs'
+              - 'crates/viewr/src/worker_limit.rs'
+              - 'crates/viewr/src/main.rs'
+              - 'crates/viewr/src/lib.rs'
+              - 'crates/viewr/src/fs.rs'
+              - 'crates/viewr/src/curate.rs'
+              - 'crates/viewr/src/curate/**'
+              - 'crates/viewr/src/file_coherence.rs'
+              - 'crates/viewr/src/locale.rs'
+              - 'crates/viewr/src/keyboard_route.rs'
+              - 'crates/viewr/src/open_with.rs'
+              - 'crates/viewr/src/system_accessibility.rs'
+              - 'crates/viewr/src/performance.rs'
+              - 'crates/viewr/src/startup.rs'
+              - 'crates/viewr/src/typography.rs'
+              - 'crates/viewr/src/ui.rs'
+              - 'crates/viewr/build.rs'
+
+      - name: Decide whether macOS CI is required
+        id: decide
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          FILTER_MACOS: ${{ steps.filter.outputs.macos }}
+        run: |
+          if [[ "$EVENT_NAME" != "pull_request" ]]; then
+            echo "macos=true" >> "$GITHUB_OUTPUT"
+            echo "macOS jobs required: always (event=${EVENT_NAME})"
+          elif [[ "$FILTER_MACOS" == "true" ]]; then
+            echo "macos=true" >> "$GITHUB_OUTPUT"
+            echo "macOS jobs required: pull request touches macOS-relevant paths"
+          else
+            echo "macos=false" >> "$GITHUB_OUTPUT"
+            echo "macOS jobs skipped: pull request has no macOS-relevant paths"
+          fi
+
   quality:
-    if: github.event_name != 'schedule'
+    needs: changes
+    if: |
+      needs.changes.result == 'success' &&
+      (
+        (matrix.os != 'macos-latest' && github.event_name != 'schedule') ||
+        (matrix.os == 'macos-latest' && needs.changes.outputs.macos == 'true')
+      )
     name: fmt / clippy / test (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -409,7 +510,10 @@ jobs:
         run: scripts/ci-update-from-v0.7.4.ps1
 
   update-from-v074-macos:
-    if: github.event_name != 'schedule'
+    needs: changes
+    if: |
+      needs.changes.result == 'success' &&
+      needs.changes.outputs.macos == 'true'
     name: Update from published v0.7.4 (macOS)
     runs-on: macos-latest
     timeout-minutes: 45

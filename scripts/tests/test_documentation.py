@@ -1538,7 +1538,7 @@ class DocumentationTests(unittest.TestCase):
         self.assertIn("os: [ubuntu-latest, windows-latest]", ci)
         self.assertIn("name: fmt / clippy / test (macos-latest)", ci)
         self.assertIn("Detect macOS-relevant changes", ci)
-        self.assertIn("dorny/paths-filter@", ci)
+        self.assertIn("scripts/macos_ci_changes.py", ci)
         self.assertIn('cron: "30 10 * * *"', ci)
         self.assertIn("os: [ubuntu-latest, windows-latest]", called)
         self.assertIn("quality-macos:", called)

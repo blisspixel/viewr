@@ -67,19 +67,23 @@ they do not replace source review or platform signing.
   `coverage (>= 85% on logic)`,
   `C decoders under default-deny seccomp`, `GUI performance budgets`, and
   `deny + audit (privacy invariant)`. A missing, skipped, or unsuccessful job is
-  reported as failure. Dependabot lockfile updates always touch macOS-relevant
-  paths, so the called CI still runs the macOS quality job. An approval banner
-  for the duplicate runs can remain. The next Dependabot lockfile pull request
-  is the proof that the new commit's required checks are reported without a
-  manual approval. A Dependabot GitHub Actions update does not match the
-  lockfile path filter, so its required checks still come from the normal CI
-  workflow. On ordinary pull requests, that workflow may skip hosted macOS when
-  the diff is not macOS-relevant; the required check name still appears and a
-  skip is success for branch protection. No workflow in this repository uses
+  reported as failure. An approval banner for the duplicate runs can remain. The
+  next Dependabot lockfile pull request is the proof that the new commit's required
+  checks are reported without a manual approval. A Dependabot GitHub Actions
+  update does not match the lockfile path filter, so its required checks still
+  come from the normal CI workflow. No workflow in this repository uses
   `pull_request_target`.
 - A GitHub artifact attestation binds a published asset digest to the repository and
   workflow identity recorded by GitHub. It does not make an unsigned executable a
   platform-signed application.
+
+### macOS checks on pull requests
+
+A pull request that changes only documentation or platform-neutral code listed
+in `scripts/macos_ci_changes.py` skips the two macOS CI jobs. The skipped
+`fmt / clippy / test (macos-latest)` check still satisfies the required check.
+Every push to `main`, every release run, and a nightly run at 10:30 UTC execute
+the full macOS jobs. See [macOS lane](ARCHITECTURE.md#macos-lane).
 
 ### Repeating the weekly fuzz sweep
 

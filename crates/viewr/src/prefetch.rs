@@ -657,17 +657,24 @@ pub(crate) fn prefetch_destination(
     }
 }
 
-/// Stable path-free texture name for in-process GPU/UI caches.
+/// Opaque in-process key for UI and GPU identity. Never use this hash to
+/// authorize a file operation or identify a modified file at the same path.
 ///
 /// Hashes the retained path bytes so two same-named files from different folders
 /// stay distinct without embedding directory components in debug-facing names.
 #[must_use]
-pub(crate) fn path_free_texture_id(prefix: &str, path: &Path) -> String {
+pub(crate) fn ui_path_key(path: &Path) -> u64 {
     use std::hash::{Hash, Hasher};
 
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     path.hash(&mut hasher);
-    format!("{prefix}:{:016x}", hasher.finish())
+    hasher.finish()
+}
+
+/// Stable path-free texture name for in-process GPU/UI caches.
+#[must_use]
+pub(crate) fn path_free_texture_id(prefix: &str, path: &Path) -> String {
+    format!("{prefix}:{:016x}", ui_path_key(path))
 }
 
 /// Privacy-safe filename for UI status and opt-in diagnostics.

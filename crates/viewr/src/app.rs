@@ -7148,7 +7148,7 @@ impl App {
         });
         crate::ui::ComparePaneUi {
             side,
-            catalog_index,
+            photo_key: path.map_or_default(|p| prefetch::ui_path_key(p)),
             file_name,
             projection_position,
             projection_total,

@@ -5,6 +5,15 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+- Refresh cached ratings when a folder scan finds an edited or replaced
+  photo, including edits made alongside a rename.
+- Keep Zoom Out from enlarging a photo after switching Compare panes or
+  resizing the window. Report magnification above 6400% for small images.
+- Avoid a full JPEG decode when a reduced preview already supplies every
+  pixel the display budget permits. Explain JPEG and JPEG XL memory failures
+  without suggesting that the file is damaged.
+- Align adjacent Windows print tiles even when their shared edge falls
+  exactly halfway between device pixels.
 - Keep Compare accessibility focus on the same photo when folder order
   changes. Give a replacement photo its own accessible node even when its
   displayed name and position match the previous one.

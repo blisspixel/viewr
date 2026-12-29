@@ -501,6 +501,33 @@ impl Playlist {
         !matches!(self.filter, RatingFilter::All) && self.has_loading_ratings()
     }
 
+    /// Keep an existing overview in place while its ratings are reread.
+    /// Changed slots, hidden twins and confirmed nonmatches need immediate
+    /// reconciliation. Discovery applies the final projection on completion.
+    pub(crate) fn overview_awaits_ratings<'a>(
+        &self,
+        slots: impl IntoIterator<Item = (usize, Option<&'a Path>)>,
+    ) -> bool {
+        if self.filter == RatingFilter::All {
+            return false;
+        }
+        let mut pending = false;
+        for (index, path) in slots {
+            let Some(file) = self.files.get(index) else {
+                return false;
+            };
+            if Some(file.as_path()) != path || self.is_hidden_raw_twin(index) {
+                return false;
+            }
+            match self.ratings[index] {
+                RatingState::Loading => pending = true,
+                state if !state.matches(self.filter) => return false,
+                _ => {}
+            }
+        }
+        pending
+    }
+
     pub(crate) fn visible_position(&self) -> Option<usize> {
         self.visible_position_for_catalog_index(self.index)
     }
@@ -765,18 +792,16 @@ impl Playlist {
         let previous_selected = self.files.get(self.index).cloned();
         let previous_selected_provenance = self.provenance.get(self.index).copied().flatten();
         let previous_outside_filter = self.outside_filter;
-        let previous_paths: HashSet<&Path> = self.files.iter().map(PathBuf::as_path).collect();
-        let by_path: HashMap<&Path, RatingState> = self
+        let by_path: HashMap<&Path, usize> = self
             .files
             .iter()
-            .map(PathBuf::as_path)
-            .zip(self.ratings.iter().copied())
+            .enumerate()
+            .map(|(index, path)| (path.as_path(), index))
             .collect();
-
-        let by_identity = self.identity_rating_map();
+        let by_identity = self.identity_index_map();
 
         let inherited_catalog =
-            inherit_reconciled_rows(&files, &provenance, &self.files, &by_path, &by_identity);
+            inherit_reconciled_rows(&files, &provenance, self, &by_path, &by_identity);
         let (ratings, rename_sources, rename_targets, rename_pairs) =
             split_inherited_rows(&files, inherited_catalog.rows);
 
@@ -794,7 +819,7 @@ impl Playlist {
         let added = files
             .iter()
             .filter(|path| {
-                !previous_paths.contains(path.as_path())
+                !by_path.contains_key(path.as_path())
                     && !rename_targets.contains(*path)
                     && !inherited_catalog.spelled_to.contains(*path)
             })
@@ -829,7 +854,10 @@ impl Playlist {
         let kept_previous = previous_selected.as_ref().is_some_and(|old| {
             selected_path.as_ref() == Some(old) || followed_rename || followed_spelling
         });
-        self.outside_filter = (!self.visible_indices.is_empty()
+        // A pending reread is not a deliberate choice to keep a nonmatch.
+        // Let discovery apply the filter once the replacement has a rating.
+        self.outside_filter = (self.current_rating() != RatingState::Loading
+            && !self.visible_indices.is_empty()
             && !self.visible_indices.contains(&self.index))
             || (previous_outside_filter
                 && kept_previous
@@ -843,16 +871,11 @@ impl Playlist {
         }
     }
 
-    fn identity_rating_map(&self) -> HashMap<crate::fs::FileIdentity, (&Path, RatingState)> {
-        self.files
+    fn identity_index_map(&self) -> HashMap<crate::fs::FileIdentity, usize> {
+        self.provenance
             .iter()
-            .zip(&self.provenance)
-            .zip(&self.ratings)
-            .filter_map(|((old_path, old_prov), rating)| {
-                old_prov
-                    .as_ref()
-                    .map(|prov| (prov.identity(), (old_path.as_path(), *rating)))
-            })
+            .enumerate()
+            .filter_map(|(index, scanned)| Some((scanned.as_ref()?.identity(), index)))
             .collect()
     }
 
@@ -1042,12 +1065,12 @@ fn split_inherited_rows(
     (ratings, rename_sources, rename_targets, rename_pairs)
 }
 
-fn inherit_reconciled_rows<'a>(
+fn inherit_reconciled_rows(
     files: &[PathBuf],
     provenance: &[Option<ScanProvenance>],
-    old_files: &'a [PathBuf],
-    by_path: &HashMap<&Path, RatingState>,
-    by_identity: &HashMap<crate::fs::FileIdentity, (&'a Path, RatingState)>,
+    old: &Playlist,
+    by_path: &HashMap<&Path, usize>,
+    by_identity: &HashMap<crate::fs::FileIdentity, usize>,
 ) -> InheritedCatalog {
     let mut case_budget = crate::fs::MAX_FOLDER_IMAGES;
     let mut spelled_from = HashSet::new();
@@ -1058,20 +1081,31 @@ fn inherit_reconciled_rows<'a>(
         let partner = if by_path.contains_key(path.as_path()) {
             None
         } else {
-            case_partner(path, old_files, &mut case_budget)
+            case_partner(path, &old.files, &mut case_budget)
         };
         if let Some(old) = partner {
             spelled_from.insert(old.to_path_buf());
             spelled_to.insert(path.clone());
             spelled_pairs.insert((old.to_path_buf(), path.clone()));
         }
-        rows.push(inherited_catalog_rating(
-            path,
-            *scanned,
-            by_path,
-            by_identity,
-            partner,
-        ));
+        let previous = by_path
+            .get(partner.unwrap_or(path))
+            .map(|&i| (i, None))
+            .or_else(|| {
+                let &i = by_identity.get(&scanned.as_ref()?.identity())?;
+                Some((i, Some(old.files[i].clone())))
+            });
+        // A path can survive replacement, and a rename can accompany an
+        // edit. Follow the selection independently of cached XMP validity.
+        let row = previous.map_or((RatingState::Loading, None), |(i, renamed_from)| {
+            let rating = if old.provenance[i] == *scanned {
+                old.ratings[i]
+            } else {
+                RatingState::Loading
+            };
+            (rating, renamed_from)
+        });
+        rows.push(row);
     }
     InheritedCatalog {
         rows,
@@ -1104,32 +1138,6 @@ fn case_partner<'a>(path: &Path, old_files: &'a [PathBuf], budget: &mut usize) -
         }
         None
     }
-}
-
-fn inherited_catalog_rating(
-    path: &Path,
-    provenance: Option<ScanProvenance>,
-    by_path: &HashMap<&Path, RatingState>,
-    by_identity: &HashMap<crate::fs::FileIdentity, (&Path, RatingState)>,
-    case_partner: Option<&Path>,
-) -> (RatingState, Option<PathBuf>) {
-    if let Some(rating) = by_path.get(path) {
-        return (*rating, None);
-    }
-    if let Some(old) = case_partner
-        && let Some(rating) = by_path.get(old)
-    {
-        return (*rating, None);
-    }
-    let Some(new_provenance) = provenance else {
-        return (RatingState::Loading, None);
-    };
-    if let Some(&(old_path, rating)) = by_identity.get(&new_provenance.identity())
-        && old_path != path
-    {
-        return (rating, Some(old_path.to_path_buf()));
-    }
-    (RatingState::Loading, None)
 }
 
 pub(crate) enum ScanPurpose {
@@ -1467,6 +1475,46 @@ mod tests {
     }
 
     #[test]
+    fn refresh_rediscovers_ratings_for_replaced_and_edited_files_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let [kept, edited, replaced] = ["a.jpg", "b.jpg", "c.jpg"].map(|name| root.join(name));
+        let scan = || crate::fs::scan_image_entries_while(&root, || true).unwrap();
+        for file in [&kept, &edited, &replaced] {
+            std::fs::write(file, b"before").unwrap();
+        }
+        let mut playlist = Playlist::from_scan(scan(), 0);
+        let stars = Rating::new(4).unwrap();
+        for file in [&kept, &edited, &replaced] {
+            playlist.set_rating(file, RatingState::Rated(stars));
+        }
+        playlist.set_filter(RatingFilter::AtLeast(stars));
+
+        std::fs::write(&edited, b"changed in place").unwrap();
+        std::fs::rename(&replaced, root.join("old.tmp")).unwrap();
+        std::fs::write(&replaced, b"after!").unwrap();
+        assert!(playlist.select(1));
+        let result = playlist.reconcile_from_scan(scan(), Some(&edited), 0);
+        assert_eq!(result.selected_path.as_deref(), Some(edited.as_path()));
+        assert!(!playlist.outside_filter());
+        assert_eq!(playlist.rating_for_path(&edited), RatingState::Loading);
+        assert_eq!(playlist.rating_for_path(&replaced), RatingState::Loading);
+        assert_eq!(playlist.visible_projection(), &[0]);
+        assert!(playlist.needs_rating_discovery());
+
+        playlist.set_discovered_ratings(&[
+            (edited, RatingState::Unrated),
+            (replaced, RatingState::Rated(stars)),
+        ]);
+        assert_eq!(playlist.visible_projection(), &[0, 2]);
+        assert!(!playlist.needs_rating_discovery());
+        assert_eq!(
+            playlist.set_filter(RatingFilter::AtLeast(stars)),
+            FilterSelection::Select(2)
+        );
+    }
+
+    #[test]
     fn membership_reconcile_marks_new_files_loading_and_follows_path() {
         let mut playlist = rated_playlist(4);
         let result = playlist.reconcile(vec![path(7), path(4), path(0)], vec![None; 3], None, 0);
@@ -1783,6 +1831,29 @@ mod tests {
     }
 
     #[test]
+    fn pending_overview_requires_unchanged_slots_and_no_confirmed_nonmatch() {
+        let paths = [path(0), path(1), path(2)];
+        let mut playlist = Playlist::new(paths.to_vec(), 0);
+        let slots = || {
+            paths
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (i, Some(p.as_path())))
+        };
+        assert!(!playlist.overview_awaits_ratings(slots()));
+        playlist.set_filter(RatingFilter::Unrated);
+        assert!(playlist.overview_awaits_ratings(slots()));
+        playlist.set_rating(&paths[0], RatingState::Unrated);
+        assert!(playlist.overview_awaits_ratings(slots().take(2)));
+        assert!(!playlist.overview_awaits_ratings([(1, Some(paths[0].as_path()))]));
+        assert!(!playlist.overview_awaits_ratings([(1, None)]));
+        playlist.set_rating(&paths[2], RatingState::Rated(Rating::new(4).unwrap()));
+        assert!(!playlist.overview_awaits_ratings(slots()));
+        playlist.set_rating(&paths[1], RatingState::Unrated);
+        assert!(!playlist.overview_awaits_ratings(slots().take(2)));
+    }
+
+    #[test]
     fn discovery_applies_the_filter_after_ratings_leave_loading() {
         let filter = RatingFilter::AtLeast(Rating::new(4).unwrap());
         let mut playlist = Playlist::new((0..3).map(path).collect(), 1);
@@ -1885,11 +1956,13 @@ mod tests {
         let entries_before = crate::fs::scan_image_entries_while(&root, || true).unwrap();
         let mut playlist = Playlist::from_scan(entries_before.clone(), 0);
         let mut playlist_match = Playlist::from_scan(entries_before, 0);
+        playlist_match.set_rating(&a_old, RatingState::Unrated);
         assert_eq!(playlist.files[playlist.index], a_old);
 
         let a_new = root.join("a_new.jpg");
         let b_new = root.join("b_new.jpg");
         std::fs::rename(&a_old, &a_new).unwrap();
+        std::fs::write(&a_new, b"edited photo-a").unwrap();
         std::fs::rename(&b_old, &b_new).unwrap();
         let entries_after = crate::fs::scan_image_entries_while(&root, || true).unwrap();
 
@@ -1904,6 +1977,7 @@ mod tests {
         let matched = playlist_match.reconcile_from_scan(entries_after, None, 0);
         assert_eq!(matched.selected_path.as_deref(), Some(a_new.as_path()));
         assert!(matched.followed_rename);
+        assert_eq!(playlist_match.rating_for_path(&a_new), RatingState::Loading);
     }
 
     #[cfg(windows)]

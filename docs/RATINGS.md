@@ -136,6 +136,9 @@ rating filter is a derived projection of indices, never a second mutable playlis
 
 - Next, Previous, Home, End, Page Up, Page Down, the counter, Folder Previews,
   thumbnail selection, and neighbor prefetch operate on the visible projection.
+- When a folder refresh detects an edit or replacement, the previous stars
+  stop counting toward filter matches. An active filter reads the new rating
+  in the background. Unchanged photos keep their ratings.
 - Applying a filter keeps the current image if it matches. Otherwise it selects
   the next match in the selected folder order, then the previous match. Empty
   results use the dedicated no-match state.

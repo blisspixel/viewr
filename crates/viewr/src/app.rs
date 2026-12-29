@@ -2792,11 +2792,29 @@ impl App {
                 .retain(|path, _| prefetch.contains(path));
             self.thumb_textures.retain(|path, _| keep.contains(path));
         }
-        if self.mosaic.is_active() {
+        if let Some(page) = self.mosaic.page.as_ref()
+            && !self.playlist.as_ref().is_some_and(|playlist| {
+                page.indices.len() == self.mosaic.page_paths.len()
+                    && playlist.overview_awaits_ratings(
+                        page.indices
+                            .iter()
+                            .copied()
+                            .zip(self.mosaic.page_paths.iter().map(|p| Some(p.as_path()))),
+                    )
+            })
+        {
             self.refresh_mosaic_after_membership_change();
         }
-        if self.compare.is_active() {
-            self.sync_compare_after_catalog_change();
+        if let Some(pair) = self.compare.pair.as_ref() {
+            if !self.playlist.as_ref().is_some_and(|playlist| {
+                playlist.overview_awaits_ratings(
+                    pair.indices()
+                        .into_iter()
+                        .zip(self.compare.pane_paths.iter().map(Option::as_deref)),
+                )
+            }) {
+                self.sync_compare_after_catalog_change();
+            }
             self.refresh_compare_pane_sources();
         }
         if self

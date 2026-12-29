@@ -65,7 +65,7 @@ pub(crate) struct ImageUpload<'a> {
 
 /// Largest aspect-preserving dimensions that fit texture and pixel limits.
 #[must_use]
-fn texture_dimensions(source: (u32, u32), max_dim: u32, max_pixels: u64) -> (u32, u32) {
+pub(crate) fn texture_dimensions(source: (u32, u32), max_dim: u32, max_pixels: u64) -> (u32, u32) {
     let (width, height) = source;
     let source_pixels = u64::from(width).saturating_mul(u64::from(height));
     if width <= max_dim && height <= max_dim && source_pixels <= max_pixels {

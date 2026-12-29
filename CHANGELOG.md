@@ -5,6 +5,14 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+- Keep exact print dimensions when switching units and respect decimal
+  commas when returning to custom paper. Crop and gamut controls follow
+  the visible photo when switching between sheet and single-photo views.
+- Reject PDF placements outside the printable area or too small to render
+  at PDF coordinate precision.
+- Stop superseded image reads without retrying indefinitely during rapid
+  navigation. Reuse buffered JPEG header data when skipping metadata segments.
+
 ## 0.8.14 - 2026-12-28
 
 - Wait for a full image frame before accepting Trash or permanent delete

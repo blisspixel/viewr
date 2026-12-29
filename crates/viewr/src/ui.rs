@@ -6092,20 +6092,12 @@ fn render_print_paper_controls(
             .clicked()
         {
             let (def_w, def_h) = print.stock.portrait_points();
-            let custom_width_pt = print
-                .custom_width_text
-                .trim()
-                .parse::<f64>()
-                .ok()
-                .filter(|v| v.is_finite() && *v > 0.0)
-                .map_or(def_w, |v| print.unit.to_points(v));
-            let custom_height_pt = print
-                .custom_height_text
-                .trim()
-                .parse::<f64>()
-                .ok()
-                .filter(|v| v.is_finite() && *v > 0.0)
-                .map_or(def_h, |v| print.unit.to_points(v));
+            let custom_width_pt =
+                crate::print_layout::parse_print_dimension(&print.custom_width_text)
+                    .map_or(def_w, |v| print.unit.to_points(v));
+            let custom_height_pt =
+                crate::print_layout::parse_print_dimension(&print.custom_height_text)
+                    .map_or(def_h, |v| print.unit.to_points(v));
             actions.push(UiAction::PrintSetStock(
                 crate::print_layout::PaperStock::Custom {
                     width_pt: custom_width_pt,
@@ -6139,6 +6131,40 @@ fn render_print_paper_controls(
                 ));
             }
         });
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PrintCropAxis {
+    Horizontal,
+    Vertical,
+}
+
+impl PrintUiState {
+    // An aspect-filling crop has room to pan on at most one axis. A sheet
+    // selection may persist after returning to the single-photo preview.
+    fn crop_control(&self) -> Option<(usize, PrintCropAxis)> {
+        let index = if self.multi_photo {
+            self.selected_slot
+        } else {
+            0
+        };
+        let source = self.slots.get(index)?.source_size;
+        let crop = self
+            .plan
+            .as_ref()
+            .ok()?
+            .tiles
+            .iter()
+            .find(|tile| tile.slot_index == index)?
+            .source_crop;
+        if crop.width < source.0 {
+            Some((index, PrintCropAxis::Horizontal))
+        } else if crop.height < source.1 {
+            Some((index, PrintCropAxis::Vertical))
+        } else {
+            None
+        }
     }
 }
 
@@ -6223,18 +6249,21 @@ fn render_print_sizing_controls(
             }
         });
     }
-    if (print.sizing != PrintSizingChoice::Fit || print.multi_photo)
-        && let Some(slot) = print.slots.get(print.selected_slot)
-    {
+    if let Some((index, axis)) = print.crop_control() {
+        let slot = &print.slots[index];
         let mut ox = slot.offset_x;
         let mut oy = slot.offset_y;
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(frame.text(tr!("Crop offset X"))).color(colors.muted));
-            let rx = ui.add(egui::Slider::new(&mut ox, -1.0..=1.0).show_value(false));
-            ui.label(RichText::new(frame.text(tr!("Crop offset Y"))).color(colors.muted));
-            let ry = ui.add(egui::Slider::new(&mut oy, -1.0..=1.0).show_value(false));
-            if rx.changed() || ry.changed() {
-                actions.push(UiAction::PrintSetSlotOffset(print.selected_slot, ox, oy));
+            let (label, offset) = match axis {
+                PrintCropAxis::Horizontal => (tr!("Crop offset X"), &mut ox),
+                PrintCropAxis::Vertical => (tr!("Crop offset Y"), &mut oy),
+            };
+            let label = ui.label(RichText::new(frame.text(label)).color(colors.muted));
+            let response = ui
+                .add(egui::Slider::new(offset, -1.0..=1.0).show_value(false))
+                .labelled_by(label.id);
+            if response.changed() {
+                actions.push(UiAction::PrintSetSlotOffset(index, ox, oy));
             }
         });
     }
@@ -15311,6 +15340,40 @@ mod tests {
             soft_proof_gamut_warning: true,
             soft_proof_out_of_gamut_percent: Some(12.5),
         });
+    }
+
+    #[test]
+    fn print_crop_controls_follow_only_the_visible_photo_and_movable_axis() {
+        use super::PrintCropAxis;
+        use crate::print_layout::{PrintSizingMode, plan_single_photo};
+        let mut frame = accessibility_test_frame();
+        pseudo_print_preview_frame(&mut frame);
+        let print = frame.print.as_mut().expect("print preview");
+        print.slots.push(print.slots[0].clone());
+        print.selected_slot = 1;
+        assert_eq!(print.crop_control(), Some((0, PrintCropAxis::Horizontal)));
+
+        print.slots[0].source_size = (1080, 1920);
+        let page = print.stock.page_size(print.orientation);
+        let area = print.stock.default_printable_rect(print.orientation);
+        let layout = |mode| plan_single_photo((1080, 1920), page, area, print.orientation, mode);
+        print.plan = layout(PrintSizingMode::FillCrop {
+            offset_x: 0.0,
+            offset_y: 0.0,
+        });
+        assert_eq!(print.crop_control(), Some((0, PrintCropAxis::Vertical)));
+        print.plan = layout(PrintSizingMode::Fit);
+        assert_eq!(print.crop_control(), None);
+        print.plan = layout(PrintSizingMode::ExactSize {
+            width_pt: 100.0,
+            height_pt: 100.0,
+            lock_aspect: true,
+            offset_x: 0.0,
+            offset_y: 0.0,
+        });
+        assert_eq!(print.crop_control(), None);
+        print.plan = Err(crate::print_layout::PrintValidationError::InvalidExactDimensions);
+        assert_eq!(print.crop_control(), None);
     }
 
     /// Every interface state the pseudo-language test renders, by name.

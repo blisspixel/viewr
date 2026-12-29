@@ -13,7 +13,7 @@ RGB_BYTES = 640 * 640 * 3
 PLACEMENT = b"q 129.6 0 0 129.6 151.2 79.2 cm /Im0 Do Q\n"
 
 
-def check_pdf(data: bytes) -> None:
+def check_pdf(data: bytes) -> str:
     """Match the narrow export layout sequentially, never searching binary data."""
     source = io.BytesIO(data)
     offsets = []
@@ -26,20 +26,20 @@ def check_pdf(data: bytes) -> None:
         offsets.append(source.tell())
         expect(f"{len(offsets)} 0 obj\n".encode(), "object order")
 
-    def compressed_stream(label: str, limit: int) -> int:
+    def compressed_stream(label: str, limit: int) -> bytes:
         length = re.fullmatch(rb"([1-9][0-9]{0,6}) >>\n", source.readline(12))
         if not length:
             raise ValueError(f"invalid {label} length")
         expect(b"stream\n", label)
         decoder = zlib.decompressobj()
         try:
-            size = len(decoder.decompress(source.read(int(length[1])), limit + 1))
+            pixels = decoder.decompress(source.read(int(length[1])), limit + 1)
         except zlib.error as error:
             raise ValueError(f"invalid compressed {label}") from error
-        if not decoder.eof or decoder.unused_data or not 0 < size <= limit:
+        if not decoder.eof or decoder.unused_data or not 0 < len(pixels) <= limit:
             raise ValueError(f"invalid {label} stream bounds")
         expect(b"\nendstream\nendobj\n", label)
-        return size
+        return pixels
 
     expect(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n", "PDF header")
     header()
@@ -81,7 +81,8 @@ def check_pdf(data: bytes) -> None:
         + b" /BitsPerComponent 8 /Filter /FlateDecode /Length ",
         "square image dictionary",
     )
-    if compressed_stream("image", RGB_BYTES) != RGB_BYTES:
+    rgb = compressed_stream("image", RGB_BYTES)
+    if len(rgb) != RGB_BYTES:
         raise ValueError("wrong RGB byte count")
 
     # Bind the visible page to the actual document root and reject appended edits.
@@ -96,12 +97,18 @@ def check_pdf(data: bytes) -> None:
     )
     if source.read(1):
         raise ValueError("unexpected data after PDF trailer")
+    return hashlib.sha256(rgb).hexdigest()
 
 
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pdf", type=Path)
-    path = parser.parse_args(argv).pdf
+    parser.add_argument(
+        "--expected-rgb-sha256",
+        help="require this SHA-256 of the independent 640 x 640 RGB8 crop",
+    )
+    args = parser.parse_args(argv)
+    path = args.pdf
     try:
         info = path.lstat()
         if not stat.S_ISREG(info.st_mode):
@@ -110,11 +117,17 @@ def main(argv=None) -> None:
             data = source.read(MAX_BYTES + 1)
         if len(data) > MAX_BYTES:
             raise ValueError("PDF exceeds 2 MiB")
-        check_pdf(data)
+        digest = check_pdf(data)
+        if args.expected_rgb_sha256 is not None:
+            if not re.fullmatch("[a-fA-F0-9]{64}", args.expected_rgb_sha256):
+                raise ValueError("expected 64 hexadecimal digits for the RGB SHA-256")
+            if digest != args.expected_rgb_sha256.lower():
+                raise ValueError("embedded raster differs from the expected RGB crop")
     except (OSError, ValueError) as error:
         parser.error(str(error))
     print("PQ-PW-11 PDF only: page 432 x 288 pt, image 129.6 x 129.6 pt")
     print("Bottom-left origin (151.2, 79.2) pt, /PrintScaling /None")
+    print(f"RGB SHA-256 {digest}")
     print(f"SHA-256 {hashlib.sha256(data).hexdigest()}")
 
 

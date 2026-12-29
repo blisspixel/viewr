@@ -80,6 +80,30 @@ impl MeasurementUnit {
         }
     }
 
+    /// Change an editable print measurement without reusing rounded display text.
+    /// Leave invalid inputs intact so the user can correct them.
+    pub(crate) fn convert_field(self, text: &mut String, target: Self) {
+        let Some(value) = parse_print_dimension(text) else {
+            return;
+        };
+        if self == target {
+            return;
+        }
+        let converted = target.from_points(self.to_points(value));
+        if !converted.is_finite() || converted <= 0.0 {
+            return;
+        }
+        // Hide floating-point noise for ordinary dimensions such as 45.72 mm
+        // (1.8 in), but retain full precision for recurring inch fractions.
+        let tidy = (converted * 1_000_000.0).round() / 1_000_000.0;
+        let output = if (converted - tidy).abs() <= 4.0 * f64::EPSILON * converted {
+            tidy
+        } else {
+            converted
+        };
+        *text = output.to_string();
+    }
+
     /// Short unit suffix.
     #[must_use]
     pub const fn suffix(self) -> &'static str {
@@ -88,6 +112,13 @@ impl MeasurementUnit {
             Self::Millimeters => "mm",
         }
     }
+}
+
+/// Positive dimensions accept the same decimal separators during editing
+/// and when returning to custom stock after using a preset.
+pub(crate) fn parse_print_dimension(text: &str) -> Option<f64> {
+    let value = text.trim().replace(',', ".").parse::<f64>().ok()?;
+    (value.is_finite() && value > 0.0).then_some(value)
 }
 
 /// Paper stock sizes, keeping 4 x 6 in and 10 x 15 cm distinct.
@@ -511,6 +542,22 @@ pub struct ResolvedPrintPlan {
 }
 
 impl ResolvedPrintPlan {
+    /// Recheck every photo and trim mark against the actual output bounds.
+    pub(crate) fn content_fits(&self, page: PageSizePt, area: PrintableRectPt) -> bool {
+        validate_printable(page, area).is_ok()
+            && self.tiles.iter().all(|tile| {
+                let rect = tile.dest_pt;
+                rect.width_pt > 0.0
+                    && rect.height_pt > 0.0
+                    && area.contains_point(rect.x_pt, rect.y_pt)
+                    && area.contains_point(rect.x_pt + rect.width_pt, rect.y_pt + rect.height_pt)
+            })
+            && self.trim_mark_lines.iter().all(|line| {
+                area.contains_point(line.x0_pt, line.y0_pt)
+                    && area.contains_point(line.x1_pt, line.y1_pt)
+            })
+    }
+
     /// Classify physical print sharpness from [`Self::min_effective_ppi`].
     #[must_use]
     pub const fn resolution_quality(&self) -> PrintResolutionQuality {
@@ -1091,16 +1138,7 @@ impl PrinterGeometrySnapshot {
             && (self.page_size_pt.height_pt - plan.page_size_pt.height_pt).abs()
                 <= GEOMETRY_TOLERANCE_PT
             && area.approx_eq(plan.printable_rect_pt)
-            && validate_printable(self.page_size_pt, area).is_ok()
-            && plan.tiles.iter().all(|tile| {
-                let rect = tile.dest_pt;
-                area.contains_point(rect.x_pt, rect.y_pt)
-                    && area.contains_point(rect.x_pt + rect.width_pt, rect.y_pt + rect.height_pt)
-            })
-            && plan.trim_mark_lines.iter().all(|line| {
-                area.contains_point(line.x0_pt, line.y0_pt)
-                    && area.contains_point(line.x1_pt, line.y1_pt)
-            })
+            && plan.content_fits(self.page_size_pt, area)
     }
 }
 
@@ -1400,6 +1438,34 @@ mod tests {
             color_profile: crate::decode::ColorProfileStatus::TaggedSrgb,
             working_color: WorkingColorEncoding::SRGB_RGBA8,
             decode_proof: None,
+        }
+    }
+
+    #[test]
+    fn unit_changes_preserve_exact_print_size_and_incomplete_fields() {
+        use MeasurementUnit::{Inches, Millimeters};
+
+        for mm in [
+            "100", "150", "45,72", "25.01", "0.01", "0.000001", "5080.01",
+        ] {
+            let original = Millimeters.to_points(parse_print_dimension(mm).unwrap());
+            let mut field = mm.to_owned();
+            for _ in 0..10 {
+                Millimeters.convert_field(&mut field, Inches);
+                let inches = Inches.to_points(parse_print_dimension(&field).unwrap());
+                assert!((inches - original).abs() < LAYOUT_EPSILON_PT);
+                Inches.convert_field(&mut field, Millimeters);
+                let after = Millimeters.to_points(parse_print_dimension(&field).unwrap());
+                assert!((after - original).abs() < LAYOUT_EPSILON_PT);
+            }
+        }
+        let mut field = " 45,72 ".to_owned();
+        Millimeters.convert_field(&mut field, Inches);
+        assert_eq!(field, "1.8");
+        for value in ["", "-", "0", "-4", "NaN", "inf", "1,2.3"] {
+            let mut field = value.to_owned();
+            Inches.convert_field(&mut field, Millimeters);
+            assert_eq!(field, value);
         }
     }
 

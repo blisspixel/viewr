@@ -106,6 +106,13 @@ impl DecodeGeneration<'_> {
             .is_none_or(|current| current.load(Ordering::Acquire) == self.expected)
     }
 
+    // read_exact and read_to_end retry Interrupted. A stale generation can
+    // never become current again, so a decoder must not retry that error.
+    // Preserve genuine Interrupted errors from the underlying reader.
+    fn ensure_io_current(self) -> io::Result<()> {
+        self.ensure_current().map_err(io::Error::other)
+    }
+
     pub(crate) fn ensure_current(self) -> io::Result<()> {
         if self.is_current() {
             Ok(())
@@ -141,17 +148,19 @@ impl<'a, R> GenerationReader<'a, R> {
 
 impl<R: Read> Read for GenerationReader<'_, R> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.generation.ensure_current()?;
+        self.generation.ensure_io_current()?;
         let read = self.inner.read(buffer)?;
-        self.generation.ensure_current()?;
+        self.generation.ensure_io_current()?;
         Ok(read)
     }
 }
 
 impl<R: BufRead> BufRead for GenerationReader<'_, R> {
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
-        self.generation.ensure_current()?;
-        self.inner.fill_buf()
+        self.generation.ensure_io_current()?;
+        let bytes = self.inner.fill_buf()?;
+        self.generation.ensure_io_current()?;
+        Ok(bytes)
     }
 
     fn consume(&mut self, amount: usize) {
@@ -161,10 +170,18 @@ impl<R: BufRead> BufRead for GenerationReader<'_, R> {
 
 impl<R: Seek> Seek for GenerationReader<'_, R> {
     fn seek(&mut self, position: io::SeekFrom) -> io::Result<u64> {
-        self.generation.ensure_current()?;
+        self.generation.ensure_io_current()?;
         let position = self.inner.seek(position)?;
-        self.generation.ensure_current()?;
+        self.generation.ensure_io_current()?;
         Ok(position)
+    }
+
+    // Forward relative skips so a buffered reader can retain its contents
+    // while walking JPEG markers. The default seek discards the read-ahead.
+    fn seek_relative(&mut self, offset: i64) -> io::Result<()> {
+        self.generation.ensure_io_current()?;
+        self.inner.seek_relative(offset)?;
+        self.generation.ensure_io_current()
     }
 }
 
@@ -1493,14 +1510,14 @@ impl DecodedImage {
             BufReader::with_capacity(DECODE_READ_BUFFER_BYTES, file),
             generation,
         );
-        let mut magic = [0_u8; 2];
-        let magic_len = reader
-            .read(&mut magic)
+        let prefix = reader
+            .fill_buf()
             .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
-        reader
-            .rewind()
-            .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
-        if magic_len < 2 || magic != [0xFF, 0xD8] {
+        if !prefix.starts_with(&[0xFF, 0xD8]) {
+            // The fallback takes the underlying file, bypassing the buffer.
+            reader
+                .rewind()
+                .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
             let (image, has_transparency) =
                 Self::load_core_image_with_opacity(path, reader.inner.into_inner(), generation)?;
             return Ok(DecodedWithMeta {
@@ -2955,7 +2972,7 @@ fn read_sos_components_and_skip_header(reader: &mut (impl Read + Seek)) -> Optio
     }
     let mut ns = [0_u8; 1];
     reader.read_exact(&mut ns).ok()?;
-    reader.seek(SeekFrom::Current(i64::from(length - 3))).ok()?;
+    reader.seek_relative(i64::from(length - 3)).ok()?;
     Some(ns[0])
 }
 
@@ -3108,7 +3125,7 @@ fn enforce_jpeg_metadata_limit(
         let Ok(offset) = i64::try_from(payload_len.saturating_sub(consumed)) else {
             return Ok(None);
         };
-        if reader.seek(SeekFrom::Current(offset)).is_err() {
+        if reader.seek_relative(offset).is_err() {
             return Ok(None);
         }
     }
@@ -3142,7 +3159,7 @@ fn scan_jpeg_entropy_to_next_marker(
                 let unread = read - index - 1;
                 if unread > 0 {
                     let back = i64::try_from(unread).unwrap_or(0);
-                    if reader.seek(SeekFrom::Current(-back)).is_err() {
+                    if reader.seek_relative(-back).is_err() {
                         return Ok(None);
                     }
                 }
@@ -4914,7 +4931,7 @@ fn skip_jpeg_payload<R: Read + Seek>(
     let offset = i64::try_from(payload)
         .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
     reader
-        .seek(SeekFrom::Current(offset))
+        .seek_relative(offset)
         .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
     *position += payload;
     Ok(true)
@@ -4952,7 +4969,7 @@ fn scan_jpeg_entropy<R: Read + Seek>(
                     let back = i64::try_from(leftover)
                         .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
                     reader
-                        .seek(SeekFrom::Current(-back))
+                        .seek_relative(-back)
                         .map_err(|error| Error::Decode(format!("open/decode failed: {error}")))?;
                 }
                 return Ok(Some(byte));
@@ -6193,7 +6210,36 @@ mod tests {
 
         generation.store(8, std::sync::atomic::Ordering::Release);
         let error = reader.read(&mut first).unwrap_err();
-        assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+        assert_eq!(error.kind(), std::io::ErrorKind::Other);
+        let error = std::io::Seek::seek_relative(&mut reader, -1).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::Other);
+        assert!(reader.read_exact(&mut first).is_err());
+        assert_eq!(reader.inner.position(), 1);
+    }
+
+    #[test]
+    fn generation_reader_rejects_bytes_superseded_during_buffer_fill() {
+        use std::io::{BufRead, BufReader};
+
+        struct Supersede<'a>(&'a AtomicU64);
+
+        impl Read for Supersede<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.0.store(8, std::sync::atomic::Ordering::Release);
+                (&[0xff, 0xd8][..]).read(buf)
+            }
+        }
+
+        let generation = AtomicU64::new(7);
+        let mut reader = GenerationReader::new(
+            BufReader::new(Supersede(&generation)),
+            DecodeGeneration::tracked(&generation, 7),
+        );
+        assert_eq!(
+            reader.fill_buf().unwrap_err().kind(),
+            std::io::ErrorKind::Other
+        );
+        assert_eq!(reader.inner.buffer(), &[0xff, 0xd8]);
     }
 
     #[test]
@@ -7797,12 +7843,14 @@ mod tests {
             bytes: Cursor<&'a [u8]>,
             midpoint: u64,
             passes: usize,
+            read_bytes: usize,
         }
 
         impl Read for CountBodyReads<'_> {
             fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
                 let start = self.bytes.position();
                 let len = self.bytes.read(buf)?;
+                self.read_bytes += len;
                 if (start..self.bytes.position()).contains(&self.midpoint) {
                     self.passes += 1;
                 }
@@ -7831,6 +7879,7 @@ mod tests {
                 bytes: Cursor::new(&jpeg),
                 midpoint,
                 passes: 0,
+                read_bytes: 0,
             };
             let decoded = DecodedImage::load_scaled_jpeg_or_full(
                 std::path::Path::new("marked.jpg"),
@@ -7840,6 +7889,16 @@ mod tests {
             )
             .unwrap();
             assert_eq!(source.passes, 1);
+            // The header and the SOI recheck can each fill one buffer.
+            // Skipping individual segments must not reload that buffer.
+            let overhead =
+                2 * super::DECODE_READ_BUFFER_BYTES + super::JPEG_EOI_SCAN_WINDOW as usize;
+            assert!(
+                source.read_bytes <= jpeg.len() + overhead,
+                "{} bytes read for {}-byte JPEG",
+                source.read_bytes,
+                jpeg.len()
+            );
             assert_eq!(decoded.reduced_from, reduced_from);
             if reduced_from.is_none() {
                 let full = DecodedImage::load_from_memory(&jpeg).unwrap();

@@ -578,6 +578,39 @@ class ReleaseArtifactTests(unittest.TestCase):
                 bytes(binary), len(binary), target, "new binary"
             )
 
+    def test_darwin_archive_passes_its_version_to_both_binary_checks(self) -> None:
+        target = "aarch64-apple-darwin"
+        for version in ("0.8.13", "0.8.14"):
+            with self.subTest(version=version):
+                (self.repository / "Cargo.toml").write_text(
+                    f'[workspace.package]\nversion = "{version}"\n', encoding="utf-8"
+                )
+                for name in release_artifact._archive_documentation_paths(version):
+                    path = self.repository / name
+                    if not path.exists():
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        if name in release_artifact.BINARY_DOCUMENTATION_PATHS:
+                            path.write_bytes(self.png_bytes())
+                            continue
+                        path.write_text("# Synthetic release notes\n", encoding="utf-8")
+                archive = self.build(target)
+                with mock.patch.object(
+                    release_artifact,
+                    "_require_binary_target_bytes",
+                    wraps=release_artifact._require_binary_target_bytes,
+                ) as verify:
+                    release_artifact.verify_release_artifact(archive)
+                self.assertCountEqual(
+                    [
+                        (call.args[3], call.kwargs["archive_version"])
+                        for call in verify.call_args_list
+                    ],
+                    [
+                        ("archive member bin/viewr", version),
+                        ("archive member bin/viewr-decode", version),
+                    ],
+                )
+
     def test_verifier_revalidates_exact_archived_binary_formats(self) -> None:
         target = "x86_64-unknown-linux-gnu"
         archive = self.build(target)

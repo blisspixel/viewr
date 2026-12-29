@@ -743,10 +743,15 @@ generative fill, and an unbounded Poisson solve are outside this focused tool.
   presets keep `4 x 6 in` (`288 x 432 pt`) distinct from `10 x 15 cm`
   (`283.465 x 425.197 pt`), alongside `Letter`, `A4`, and validated `Custom`
   paper in inches or millimeters (`<= 14,400 pt` per edge), with Portrait and
-  Landscape orientations.
+  Landscape orientations. Changing units preserves the measurement without
+  rounding it to two decimals. Custom dimensions accept a decimal comma or
+  point even when reselecting Custom after a preset.
 - Sizing offers `Fit`, `Fill-crop` (draggable focal offset within the slot), and
   `Exact size` (independent width/height with aspect lock, refusing dimensions
   that exceed the printable area instead of shrinking silently).
+- Only the movable crop axis gets a slider. The slider and gamut readout
+  follow the visible photo when leaving sheet mode. Returning to the sheet
+  restores the selected slot.
 - Multi-photo sheet mode arranges up to 12 tiles from the current photo or
   next folder photos (skipping deferred camera RAW files) at exact requested
   tile size with configurable gap and optional trim marks. When trim marks cause

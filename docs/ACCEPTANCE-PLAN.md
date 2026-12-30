@@ -10,9 +10,8 @@ to stop. Keep experimental code off the frozen candidate.
 1. **Protect the working build.** Verify both locked dependency graphs,
    license inventory, Flatpak sources and the Unix-only D-Bus policy. The
    [zbus advisory](https://rustsec.org/advisories/RUSTSEC-2026-0740)
-   applies to the 6.9.0 dependency in v0.8.14. Source uses 6.11.0.
-   If distributing a fix, follow the [patch procedure](PUBLISHING.md#candidate-and-release-procedure).
-   A passing source audit does not update installed copies.
+   applies to the 6.9.0 dependency in v0.8.14. The [v0.8.15 release](PUBLISHING.md#v0815-publication)
+   includes 6.11.0. Update installed Linux copies before testing.
 2. **Rehearse on disposable data.** Start with volume failure and Undo,
    then measure culling. Run the desktop tests below on practice builds
    to catch regressions cheaply. Fix reproducible problems before freezing.
@@ -68,8 +67,9 @@ comparable load before tuning concurrency.
   frame, full frame, accepted, moved, failed, peak pending, oldest wait,
   sampled RGBA and process peak memory separately. For physical latency use
   synchronized input and display footage and report frame uncertainty.
-- Verify pending work never reads as complete. The Linux fault test withdrew
-  two pending requests after a denial. Repeat with an existing Undo receipt.
+- Verify pending work never reads as complete. The [Linux fault test](https://github.com/blisspixel/viewr/issues/447)
+  withdrew two pending requests after a denial and preserved the earlier
+  Undo receipt. Repeat on native desktop storage.
   Undo the latest recoverable identity. On the successful 20-move path,
   reopen to five files with four stars on photo 01 and the restored bytes.
 - If navigation exceeds 500 ms, keep the failed result. Separate small,

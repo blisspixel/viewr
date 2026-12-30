@@ -195,15 +195,19 @@ workflow results, and release assets remain the source of truth:
   [release](https://github.com/blisspixel/viewr/releases/tag/v0.8.14) retains
   the platform signing, native volume, print and acceptance limits.
 
+- [x] Publish and verify signed tag `v0.8.15` and all 14 assets. The
+  [release](https://github.com/blisspixel/viewr/releases/tag/v0.8.15)
+  updates the Linux D-Bus dependency and retains the desktop preview limits.
+
 ## Version state policy
 
 Four version states must not be conflated:
 
 1. **Public version:** the newest immutable published tag and its assets. It is
-   currently v0.8.14.
+   currently v0.8.15.
 2. **Workspace version:** the semantic version compiled into `viewr`, used in
    archive names, and recorded in `Cargo.toml` and `Cargo.lock`. It is currently
-   `0.8.15`, verified candidate and tag-ready.
+   `0.8.15`, published D-Bus and viewer patch.
    Previously `0.8.14`, published Trash and print patch.
    Before that came `0.8.13`, published D-Bus and display patch.
    Before that came `0.8.12`, published culling and print patch.
@@ -2345,11 +2349,38 @@ in the small folder, 75.57 ms across 50,000 files and 122.37 ms in cache
 stress. Idle redraws were zero. Native desktop, physical display, print
 and screen-reader checks remain open.
 
+### v0.8.15 publication
+
+[Main CI](https://github.com/blisspixel/viewr/actions/runs/52812480912),
+[fuzz](https://github.com/blisspixel/viewr/actions/runs/52812512645) and
+[CodeQL](https://github.com/blisspixel/viewr/actions/runs/52812480634) passed on
+`79c40be0e521990c3f706311a3f1895616798267`.
+[Tag release run 52814447095](https://github.com/blisspixel/viewr/actions/runs/52814447095)
+published the [immutable release](https://github.com/blisspixel/viewr/releases/tag/v0.8.15).
+Local `verify-published` checked all 14 assets and their attestations
+with `--expected-commit` set to the signed tag's commit.
+
+| Target | SHA-256 |
+| --- | --- |
+| aarch64-apple-darwin | `f6567e00b2bf50699f65f544ecdfe7db69224c32164612c69b75af8888d3f756` |
+| aarch64-unknown-linux-gnu | `b05ca9fa4301430fe92c148aa4eec39434899dd4e7a2cb31cdd437fea46c2f7e` |
+| x86_64-apple-darwin | `844fb755dd6a640787ac26b690e1640a56be5bade556fefc2c08a6a4ee14f526` |
+| x86_64-pc-windows-msvc | `0f04e8b67077ed6ac02ccf77e4226d1c0556c7dfa0fdfcbc2ef8a2aff49d2367` |
+| x86_64-unknown-linux-gnu | `ee12db2b29a77b42bf05d23127fc267a4476cb5c6d6f2a16376892d801816337` |
+
+The downloaded Linux x86-64 viewer and worker matched the candidate
+byte for byte. The viewer reported `viewr 0.8.15` and passed `viewr doctor`,
+including bounded worker IPC and a 64x48 PNG decode in 0.08 ms.
+The viewer SHA-256 was
+`80a2930899590c6b2dc268e40d4a3d7901fe868258083c23d2890f7ac0b46854`
+and the worker SHA-256 was
+`042f91b784e055b60cb2922c8961289d9cee54fa7e8117dfb68d4b17c87d2506`.
+
 ## Current limits
 
-- v0.8.14 is public, immutable, checksummed, and attested, and v0.8.13, v0.8.12, v0.8.11, v0.8.10, v0.8.9, v0.8.8, v0.8.7, v0.8.6, v0.8.5, v0.8.4, v0.8.3, v0.8.2, v0.8.1, v0.8.0, v0.7.11, v0.7.10, v0.7.9, v0.7.8, v0.7.7, v0.7.6, v0.7.5, v0.7.4, v0.7.3, v0.7.2, v0.7.1, v0.7.0, v0.6.5, v0.6.4, v0.6.3, v0.6.2, v0.6.1, v0.6.0, v0.5.0, v0.4.0, v0.3.0, v0.2.0, v0.1.5, v0.1.4,
+- v0.8.15 is public, immutable, checksummed, and attested, and v0.8.14, v0.8.13, v0.8.12, v0.8.11, v0.8.10, v0.8.9, v0.8.8, v0.8.7, v0.8.6, v0.8.5, v0.8.4, v0.8.3, v0.8.2, v0.8.1, v0.8.0, v0.7.11, v0.7.10, v0.7.9, v0.7.8, v0.7.7, v0.7.6, v0.7.5, v0.7.4, v0.7.3, v0.7.2, v0.7.1, v0.7.0, v0.6.5, v0.6.4, v0.6.3, v0.6.2, v0.6.1, v0.6.0, v0.5.0, v0.4.0, v0.3.0, v0.2.0, v0.1.5, v0.1.4,
   v0.1.3, v0.1.2, v0.1.1, and v0.1.0 remain published, the first preview with a
-  known-issues note. v0.8.14, v0.8.13, v0.8.12, v0.8.11, v0.8.10, v0.8.9, v0.8.8, v0.8.7, v0.8.6, v0.8.5, v0.8.4, v0.8.3, v0.8.2, v0.8.1, v0.8.0, v0.7.11, v0.7.10, v0.7.9, v0.7.8, v0.7.7, v0.7.6, v0.7.5, v0.7.4, v0.7.3, v0.7.2, v0.7.1, v0.7.0, and v0.6.5 through v0.6.0 carry no representative-hardware
+  known-issues note. v0.8.15, v0.8.14, v0.8.13, v0.8.12, v0.8.11, v0.8.10, v0.8.9, v0.8.8, v0.8.7, v0.8.6, v0.8.5, v0.8.4, v0.8.3, v0.8.2, v0.8.1, v0.8.0, v0.7.11, v0.7.10, v0.7.9, v0.7.8, v0.7.7, v0.7.6, v0.7.5, v0.7.4, v0.7.3, v0.7.2, v0.7.1, v0.7.0, and v0.6.5 through v0.6.0 carry no representative-hardware
   acceptance evidence, which their release notes state. Their executable archives
   are not Authenticode-signed or Apple-notarized, so each release remains an
   explicitly unsigned pre-1.0 preview.

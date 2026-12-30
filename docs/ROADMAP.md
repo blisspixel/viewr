@@ -18,12 +18,12 @@ Two rules hold across every phase:
 
 | Item | State |
 | --- | --- |
-| Published install target | Immutable [v0.8.14](https://github.com/blisspixel/viewr/releases/tag/v0.8.14) with [volume-local Trash and Undo](DESIGN.md#volume-local-trash), single-image removal after a full frame, print transparency and Windows print corrections |
-| Workspace version | `0.8.15`, verified candidate and tag-ready |
-| Source after that tag | Linux builds use zbus 6.11.0 for [RUSTSEC-2026-0740](https://rustsec.org/advisories/RUSTSEC-2026-0740). The patch also covers Compare focus and zoom, rating refresh, print alignment, JPEG preview sizing, decoder cancellation, [on-demand RAW pairing](PERFORMANCE.md#raw--jpeg-indexing-in-large-folders) and [backlog checks](PERFORMANCE.md#linux-culling-with-delayed-trash-moves). |
+| Published install target | Immutable [v0.8.15](https://github.com/blisspixel/viewr/releases/tag/v0.8.15) with the [Linux D-Bus fix and viewer improvements](releases/v0.8.15.md) |
+| Workspace version | `0.8.15`, published D-Bus and viewer patch |
+| Source after that tag | [Publication evidence](PUBLISHING.md#v0815-publication) and status updates. The [desktop acceptance plan](ACCEPTANCE-PLAN.md) tracks remaining checks. |
 | Active milestone | **v0.9.0** desktop validation on representative hardware, including assistive technology, installation, rollback and sandbox checks |
 | Next version update | Advance to v0.9.0 in a reviewed change before collecting evidence on the frozen candidate |
-| Next tag allowed | **v0.8.15** after CI, fuzz and CodeQL pass on the tag commit. The v0.9.0 gates remain open. |
+| Next tag allowed | **v0.9.0** once the product gates pass, if the maintainer chooses to publish. Narrow patches for shipped defects follow the same verification process. |
 | Later tags | Blocked until every earlier minor gate is closed |
 
 Phases 0 through 5 and Phase 7 are complete for their local repository scope.
@@ -33,7 +33,7 @@ sensor data is explicitly deferred from 1.0. A DNG or Sony ARW embedded
 baseline JPEG is a labelled preview.
 Phase 8 has local install paths, accessibility automation, native AccessKit,
 performance budgets, hosted multi-OS CI, and the current checksummed and attested
-but publisher-unsigned v0.8.14 archives. The v0.8.13, v0.8.12, v0.8.11, v0.8.10, v0.8.9, v0.8.8, v0.8.7, v0.8.6, v0.8.5, v0.8.4, v0.8.3, v0.8.2, v0.8.1, v0.8.0, v0.7.11, v0.7.10, v0.7.9, v0.7.8, v0.7.7, v0.7.6, v0.7.5, v0.7.4, v0.7.3, v0.7.2, v0.7.1, v0.7.0, v0.6.5, v0.6.4, v0.6.3, v0.6.2, v0.6.1, v0.6.0, v0.5.0, v0.4.0, v0.3.0,
+but publisher-unsigned v0.8.15 archives. The v0.8.14, v0.8.13, v0.8.12, v0.8.11, v0.8.10, v0.8.9, v0.8.8, v0.8.7, v0.8.6, v0.8.5, v0.8.4, v0.8.3, v0.8.2, v0.8.1, v0.8.0, v0.7.11, v0.7.10, v0.7.9, v0.7.8, v0.7.7, v0.7.6, v0.7.5, v0.7.4, v0.7.3, v0.7.2, v0.7.1, v0.7.0, v0.6.5, v0.6.4, v0.6.3, v0.6.2, v0.6.1, v0.6.0, v0.5.0, v0.4.0, v0.3.0,
 v0.2.0, and v0.1.x archives remain published history.
 Human assistive-technology evidence, representative-hardware acceptance and
 display fidelity remain open. Platform signing and notarization are deferred.
@@ -185,6 +185,7 @@ v0.8.11 Ratings, edit/print, commits, GPU hardening [released, acceptance rows o
 v0.8.12 Compare, JPEG, histogram and print corrections [released, acceptance rows open]
 v0.8.13 D-Bus and display corrections [released, acceptance rows open]
 v0.8.14 Volume-local Trash and print corrections [released, acceptance rows open]
+v0.8.15 Linux D-Bus and viewer corrections [released, acceptance rows open]
    |
    v
 v0.9.0  Product-quality release candidate [next minor]
@@ -219,7 +220,7 @@ Neither milestone requires a public tag, binary publication, a store listing,
 publisher credentials, platform signing or notarization. Any public release
 must still pass [release verification](PUBLISHING.md#release-verification).
 
-The product scope for v0.6.0 through v0.8.14 is public, but its artifact-bound
+The product scope for v0.6.0 through v0.8.15 is public, but its artifact-bound
 Windows, macOS, and Linux acceptance rows and eight performance reports were not
 collected. That missing evidence is carried forward as open acceptance work. It
 is not a claim attached retroactively to the immutable published releases.
@@ -384,7 +385,7 @@ viewing-control changes add no preference, catalog, or activity history.
 
 | State | Version shown by builds | Durable identity | What changes next |
 | --- | --- | --- | --- |
-| Public release | `0.8.14` | Immutable tag and release assets | Never rewritten; a shipped correction uses a new patch tag |
+| Public release | `0.8.15` | Immutable tag and release assets | Never rewritten; a shipped correction uses a new patch tag |
 | Focused patch released | `0.7.3` | Candidate commit `4ecac81ba39a01ea905a2c2d30f21363df009cfe`, [candidate run 37109729410](https://github.com/blisspixel/viewr/actions/runs/37109729410), and tag commit `10002a0f8e13de160b41bf95978ab96df2e404a9` | [Release run 37112869774](https://github.com/blisspixel/viewr/actions/runs/37112869774) passed and published twelve immutable assets. Public archives, checksums, manifests, and provenance verified; v0.8 remains open |
 | Linux entry patch released | `0.7.4` | Candidate commit `884f2d60f241455ca2c7d28d68bee0928b122a8a`, [candidate run 37149506754](https://github.com/blisspixel/viewr/actions/runs/37149506754), and tag commit `e9c12c336da0a8a6cb4284ae94c2739ddcf7cafc` | [Release run 37152808216](https://github.com/blisspixel/viewr/actions/runs/37152808216) passed and published twelve immutable assets. Public archives, checksums, manifests, and provenance verified; installed Windows binaries match. v0.8 remains open |
 | Copy and recovery patch released | `0.7.5` | Candidate commit `933e6aa44d961e961b53292306f54c54518d3530`, [candidate run 39552315440](https://github.com/blisspixel/viewr/actions/runs/39552315440), and tag commit `653b0a7f5606b1cafb02cf37ad93f1939a946688` | [Release run 39557759631](https://github.com/blisspixel/viewr/actions/runs/39557759631) passed and published twelve immutable assets. Public archives, checksums, manifests, and provenance verified; installed Windows binaries match. v0.8 remains open |
@@ -410,6 +411,7 @@ viewing-control changes add no preference, catalog, or activity history.
 | Compare ratings, playlist lookups, JPEG prefetch, histogram sampling and print bounds | `0.8.12` | Candidate commit `d7b4787a6e80761b7ba653786a3219a26087cf23`, [candidate run 52058502956](https://github.com/blisspixel/viewr/actions/runs/52058502956) | Verified all five archives and 44 fixtures. [Release run 52074512375](https://github.com/blisspixel/viewr/actions/runs/52074512375) published 14 verified assets from `09babb2949339f46b3ecb74bcd718c17d5b43429`. Published Linux x86-64 `viewr doctor` passed (0.17 ms). Native acceptance remains open. |
 | Linux D-Bus and display profiles | `0.8.13` | Candidate commit `b22d9d3ab50d9ebbc5dc46d9865e051640a5d560`, [candidate run 52201956629](https://github.com/blisspixel/viewr/actions/runs/52201956629) | Verified all five archives and 44 fixtures. [Release run 52216769012](https://github.com/blisspixel/viewr/actions/runs/52216769012) published 14 verified assets from `4b7a6b81bc35fca0594e8c30d98429f6164aa9b0`. Published Linux x86-64 `viewr doctor` passed (0.43 ms). Native acceptance remains open. |
 | Volume-local Trash, culling and print corrections | `0.8.14` | Candidate commit `4fbcbbf47e1aec65901706c31cb5e73f6e81e3c8`, [candidate run 52402457278](https://github.com/blisspixel/viewr/actions/runs/52402457278) | Verified all five archives and 44 fixtures. [Release run 52416731197](https://github.com/blisspixel/viewr/actions/runs/52416731197) published 14 verified assets from `492bb0b2f03de4def78f7c93268c7ca04e150550`. Published Linux x86-64 `viewr doctor` passed its PNG check in 0.13 ms. Native acceptance remains open. |
+| Linux D-Bus and viewer patch | `0.8.15` | Candidate commit `60643f1173c82a5377de452443735e1952407868`, [candidate run 52806010924](https://github.com/blisspixel/viewr/actions/runs/52806010924) | Verified all five archives, 44 fixtures and the Linux GUI gate. [Publication](PUBLISHING.md#v0815-publication) verified all 14 assets. |
 
 The semantic version is not changed on every development commit. Before a
 milestone evidence cycle starts, it is advanced once to the target version so the
@@ -486,7 +488,7 @@ hard links stay read-only.
 
 Collect human accessibility and installation evidence on a stable product
 candidate. The current unsigned attested preview is
-v0.8.14. v0.1.0 remains the first immutable preview. Reliability, fidelity,
+v0.8.15. v0.1.0 remains the first immutable preview. Reliability, fidelity,
 coherence, and formats are complete. Integrated product quality is released as
 code but still owes its representative-hardware evidence.
 
@@ -815,7 +817,7 @@ broad feature category. They prove and refine the accumulated viewer.
   identifiers and `scripts/product_quality_evidence.py` reject incomplete,
   placeholder, mixed-provenance, or failing gate records. The hardware rows and
   eight performance reports remain unrecorded and must use one fresh exact-head
-  candidate set from the current release line. v0.6.0 through v0.8.14 were
+  candidate set from the current release line. v0.6.0 through v0.8.15 were
   tagged and published before this box could be checked, so the
   shipped archives carry no representative-hardware evidence and the release
   notes say so.

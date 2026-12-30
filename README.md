@@ -151,7 +151,7 @@ sockets and network activity on Linux, macOS, and Windows are in
 
 ## Project status
 
-v0.8.15 is the tag-ready preview. **Linux users should update** for the
+v0.8.15 is the current preview. **Linux users should update** for the
 [local D-Bus security fix](https://rustsec.org/advisories/RUSTSEC-2026-0740).
 Desktop accessibility and portal requests now use zbus 6.11.0.
 

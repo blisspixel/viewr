@@ -166,6 +166,9 @@ The v0.8.14 Linux archives still include zbus 6.9.0. The source build uses
 See the [v0.8.13 notes](docs/releases/v0.8.13.md) for the Linux D-Bus
 security update and display profile fixes.
 
+The [desktop acceptance plan](docs/ACCEPTANCE-PLAN.md) groups tests by machine
+and lists the open engineering decisions.
+
 Open acceptance gaps (representative hardware, screen readers, macOS
 compatibility, and native catalog review) live in [Roadmap](docs/ROADMAP.md),
 [Product quality](docs/PRODUCT-QUALITY.md), and

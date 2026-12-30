@@ -29,10 +29,12 @@ Separate unit contracts cap the current base GPU image texture at 64 Mi pixels.
 RGBA8 therefore uses at most 256 MiB for level zero and about 341 MiB for its
 complete mip chain. Sources above the adapter dimension or pixel budget receive an
 aspect-preserving preview; full decoded pixels remain available for export. The
-preview worker borrows the source buffer and fallibly allocates only its bounded
-output, avoiding a second full-resolution RGBA copy. Its linear-light,
-alpha-correct area resampling is generation-cancellable between output rows. The
-window thread never performs the resize. Opacity detection (`has_transparency`)
+preview worker borrows the source buffer to avoid a second full-resolution
+RGBA copy. It uses fallible allocations for the bounded output and a table of
+horizontal spans and edge weights. The table takes less than 1 MiB and is
+reused across rows. The linear-light, alpha-correct area resampling
+can be canceled between output rows. The window thread never performs the
+resize. Opacity detection (`has_transparency`)
 runs once on the decode worker thread and travels with the decoded frame into
 both texture upload selection and UI state, avoiding duplicate full-frame alpha
 scans on the UI thread.
@@ -387,6 +389,15 @@ diagnostic but is not compared with the 768 MiB limit, which applies to the
 | Retained folder-preview textures | 9 |
 | Current base GPU image texture | 64 Mi pixels |
 
+Use `--navigation-diagnostics` to print the slowest navigation in each
+process in microseconds, grouped by small folder, large folder and cache
+stress in launch order. Budget failures print these values automatically.
+Every run must scan the expected number of images. The gate rejects a
+folder count that differs between runs before aggregating their timings.
+Candidate evidence is checked against raw timings and byte counts before
+rounding the summary. A 500,001 microsecond navigation fails even if the
+summary displays 500.00 ms.
+
 These limits are deliberately looser than a fast development machine. They are
 stable regression tripwires for a shared virtual runner, not universal latency
 promises or a substitute for profiling target hardware.
@@ -449,10 +460,17 @@ cargo run --release --locked --example qualify_busy_latency -- [--mode <mode>] [
 ```
 
 This standalone harness generates temporary local JPEGs with distinct visible
-color markers and stable IDs, compares idle navigation against natural and
-rendezvous-held filmstrip work plus fast A-to-B-to-C stepping and folder
-switches across first-launch and warmed OS page-cache runs, verifies every
-presented frame's pixel marker, and removes its temporary corpus on exit.
+color markers and stable IDs. Choose one mode per invocation from `idle`,
+`busy_natural`, `busy_held` (default), `fast_abc` and `folder_switch`.
+Run each mode again with `--warmed` to read the new JPEGs before navigation.
+The harness removes its temporary corpus on exit.
+
+Both probes count a photo only when the renderer draws it in a presented
+frame. The busy probe checks the marker in the decoded CPU image associated
+with that draw. It does not read back GPU pixels. On a reduced JPEG the
+five sample points scale with the marker patch. A correct preview can stop
+the first-visible timer. For fast stepping and folder switches the probe
+also verifies the full image once held workers have been released.
 
 ## Current evidence
 

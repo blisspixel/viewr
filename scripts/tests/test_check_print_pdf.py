@@ -3,6 +3,7 @@
 import contextlib
 import hashlib
 import io
+import struct
 import tempfile
 import unittest
 import zlib
@@ -11,7 +12,25 @@ from pathlib import Path
 from scripts import check_print_pdf as checker
 
 
-def fixture(*, icc=False, size=640 * 640 * 3, first=0):
+def synthetic_profile():
+    """Build an RGB header, tag directory and placeholder matrix and curve data."""
+    profile = bytearray(128)
+    profile[16:24] = b"RGB XYZ "
+    profile[36:40] = b"acsp"
+    tags = (b"rXYZ", b"gXYZ", b"bXYZ", b"wtpt", b"rTRC", b"gTRC", b"bTRC")
+    profile.extend(len(tags).to_bytes(4, "big"))
+    profile.extend(bytes(12 * len(tags)))
+    for index, tag in enumerate(tags):
+        value = b"curv" + bytes(8) if tag.endswith(b"TRC") else b"XYZ " + bytes(16)
+        struct.pack_into(
+            ">4sII", profile, 132 + 12 * index, tag, len(profile), len(value)
+        )
+        profile.extend(value)
+    profile[:4] = len(profile).to_bytes(4, "big")
+    return bytes(profile)
+
+
+def fixture(*, icc=False, profile=None, size=640 * 640 * 3, first=0):
     def stream(data):
         return f"/Length {len(data)} >>\nstream\n".encode() + data
 
@@ -26,7 +45,7 @@ def fixture(*, icc=False, size=640 * 640 * 3, first=0):
     if icc:
         objects.append(
             b"<< /N 3 /Alternate /DeviceRGB /Filter /FlateDecode "
-            + stream(zlib.compress(b"synthetic profile"))
+            + stream(zlib.compress(synthetic_profile() if profile is None else profile))
             + b"\nendstream"
         )
     objects.append(
@@ -47,6 +66,29 @@ def fixture(*, icc=False, size=640 * 640 * 3, first=0):
 
 
 class CheckPrintPdf(unittest.TestCase):
+    def test_corrupt_icc_fails_even_when_the_crop_and_pdf_offsets_match(self):
+        original = synthetic_profile()
+        with self.assertRaisesRegex(ValueError, "ICC header"):
+            checker.check_pdf(fixture(icc=True, profile=b"synthetic profile"))
+        for offset, replacement in (
+            (0, bytes(4)),
+            (16, b"CMYK"),
+            (20, b"Lab "),
+            (24, b"\x01"),
+            (36, b"xxxx"),
+            (84, b"\x01"),
+            (128, b"\xff" * 4),
+            (132, b"junk"),
+            (136, bytes(4)),
+            (140, bytes(4)),
+            (140, b"\xff" * 4),
+        ):
+            bad = bytearray(original)
+            bad[offset : offset + len(replacement)] = replacement
+            with self.subTest(offset=offset, replacement=replacement):
+                with self.assertRaisesRegex(ValueError, "ICC"):
+                    checker.check_pdf(fixture(icc=True, profile=bad))
+
     def test_read_only_and_reports_digest_of_each_export(self):
         with tempfile.TemporaryDirectory() as folder:
             pdf = Path(folder) / "sample.pdf"

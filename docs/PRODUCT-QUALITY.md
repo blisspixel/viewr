@@ -303,8 +303,10 @@ from the PDF under test.
 The checker accepts only this
 single-photo viewr export layout, up to 2 MiB. It checks the page tree,
 image placement, 640 x 640 RGB raster size, print scaling preference and
-object offsets. Inspect the crop visually against the source. The checker
-cannot establish source identity, spooler activity or actual print scale.
+object offsets. When the export embeds an ICC profile, it checks the RGB
+header, cleared timestamp and profile ID, required tags and tag bounds.
+Inspect the crop visually against the source. The checker cannot establish
+color accuracy, source identity, spooler activity or actual print scale.
 
 With symmetric margins, the image
 starts at (151.2, 79.2) points from the bottom left. Check the page size,

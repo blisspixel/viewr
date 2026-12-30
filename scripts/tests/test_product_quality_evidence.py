@@ -305,7 +305,9 @@ class ProductQualityEvidenceTests(unittest.TestCase):
         small[0]["idle_non_redraw_events"] = session_nonce
         large = [self.probe_report(50_000, 330.08, **adapter) for _ in range(3)]
         cache_stress = self.probe_report(8, 330.08, **adapter)
-        summary = evidence._expected_performance_summary(small, large, cache_stress)
+        summary = evidence._rounded_summary(
+            evidence._performance_metrics(small, large, cache_stress)
+        )
         renderer = {"wgpu_backend": "", "libgl_always_software": ""}
         if session == "linux-mesa-software":
             renderer = {"wgpu_backend": "gl", "libgl_always_software": "1"}
@@ -374,7 +376,9 @@ class ProductQualityEvidenceTests(unittest.TestCase):
         large[1]["max_navigation_us"] = 610_000
         cache_stress["idle_redraws"] = 2
 
-        summary = evidence._expected_performance_summary(small, large, cache_stress)
+        summary = evidence._rounded_summary(
+            evidence._performance_metrics(small, large, cache_stress)
+        )
 
         self.assertEqual(summary["window_ready_ms"], 720.0)
         self.assertEqual(summary["first_pixel_ms"], 820.0)
@@ -383,7 +387,9 @@ class ProductQualityEvidenceTests(unittest.TestCase):
 
         large[1]["max_navigation_us"] = 400_000
         cache_stress["max_navigation_us"] = 730_000
-        summary = evidence._expected_performance_summary(small, large, cache_stress)
+        summary = evidence._rounded_summary(
+            evidence._performance_metrics(small, large, cache_stress)
+        )
         self.assertEqual(summary["navigation_max_ms"], 730.0)
 
     def test_candidate_probe_requires_completed_rating_scan_timing(self) -> None:
@@ -1391,6 +1397,18 @@ class ProductQualityEvidenceTests(unittest.TestCase):
             report["runs"]["large"][0]["max_navigation_us"] = 600_000
             report["summary"]["navigation_max_ms"] = 600.0
 
+        def set_subprecision_navigation(report: dict[str, object]) -> None:
+            report["runs"]["small"][0]["max_navigation_us"] = 500_001
+            report["summary"]["navigation_max_ms"] = 500.0
+
+        def set_subprecision_growth(report: dict[str, object]) -> None:
+            runs = report["runs"]
+            floor = min(one["peak_resident_bytes"] for one in runs["small"])
+            for one in runs["large"]:
+                one["peak_resident_bytes"] = floor + 96 * 1024 * 1024 + 1
+            report["summary"]["folder_growth_mib"] = 96.0
+            report["summary"]["large_rss_mib"] = round(floor / (1024 * 1024) + 96, 2)
+
         def set_cache_navigation_over_budget(report: dict[str, object]) -> None:
             report["runs"]["cache_stress"]["max_navigation_us"] = 600_000
             report["summary"]["navigation_max_ms"] = 600.0
@@ -1438,6 +1456,16 @@ class ProductQualityEvidenceTests(unittest.TestCase):
             (
                 "windows-100",
                 set_large_navigation_over_budget,
+                "performance summary exceeds a release budget",
+            ),
+            (
+                "windows-100",
+                set_subprecision_navigation,
+                "performance summary exceeds a release budget",
+            ),
+            (
+                "windows-100",
+                set_subprecision_growth,
                 "performance summary exceeds a release budget",
             ),
             (

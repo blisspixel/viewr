@@ -1008,7 +1008,7 @@ def _require_probe_report(value: object, label: str) -> dict[str, object]:
     return validated
 
 
-def _expected_performance_summary(
+def _performance_metrics(
     small: Sequence[Mapping[str, object]],
     large: Sequence[Mapping[str, object]],
     cache_stress: Mapping[str, object],
@@ -1017,51 +1017,37 @@ def _expected_performance_summary(
     small_peak = max(int(report["peak_resident_bytes"]) for report in small)
     small_floor = min(int(report["peak_resident_bytes"]) for report in small)
     large_peak = max(int(report["peak_resident_bytes"]) for report in large)
+
+    def startup(field: str) -> float:
+        return (
+            max(
+                statistics.median(int(run[field]) for run in group)
+                for group in (small, large)
+            )
+            / 1000
+        )
+
     return {
-        "window_ready_ms": round(
-            max(
-                int(
-                    statistics.median(
-                        int(report["window_ready_us"]) for report in small
-                    )
-                ),
-                int(
-                    statistics.median(
-                        int(report["window_ready_us"]) for report in large
-                    )
-                ),
-            )
-            / 1000,
-            2,
-        ),
-        "first_pixel_ms": round(
-            max(
-                int(
-                    statistics.median(int(report["first_pixel_us"]) for report in small)
-                ),
-                int(
-                    statistics.median(int(report["first_pixel_us"]) for report in large)
-                ),
-            )
-            / 1000,
-            2,
-        ),
-        "navigation_max_ms": round(
-            max(int(report["max_navigation_us"]) for report in retained_reports) / 1000,
-            2,
-        ),
+        "window_ready_ms": startup("window_ready_us"),
+        "first_pixel_ms": startup("first_pixel_us"),
+        "navigation_max_ms": max(
+            int(report["max_navigation_us"]) for report in retained_reports
+        )
+        / 1000,
         "idle_redraws": max(int(report["idle_redraws"]) for report in retained_reports),
-        "small_rss_mib": round(small_peak / (1024 * 1024), 2),
-        "small_rss_floor_mib": round(small_floor / (1024 * 1024), 2),
-        "large_rss_mib": round(large_peak / (1024 * 1024), 2),
-        "folder_growth_mib": round(max(0, large_peak - small_floor) / (1024 * 1024), 2),
+        "small_rss_mib": small_peak / (1024 * 1024),
+        "small_rss_floor_mib": small_floor / (1024 * 1024),
+        "large_rss_mib": large_peak / (1024 * 1024),
+        "folder_growth_mib": max(0, large_peak - small_floor) / (1024 * 1024),
         "large_folder_images": max(int(report["playlist_entries"]) for report in large),
         "cache_stress_entries": int(cache_stress["decoded_cache_entries"]),
         "cache_stress_bytes": int(cache_stress["decoded_cache_bytes"]),
-        "cache_stress_mib": round(
-            int(cache_stress["decoded_cache_bytes"]) / (1024 * 1024), 2
-        ),
+        "cache_stress_mib": int(cache_stress["decoded_cache_bytes"]) / (1024 * 1024),
     }
+
+
+def _rounded_summary(metrics: Mapping[str, int | float]) -> dict[str, int | float]:
+    return {key: round(value, 2) for key, value in metrics.items()}
 
 
 def _validate_session_evidence(
@@ -1323,7 +1309,9 @@ def _validate_performance_report(
     ):
         raise EvidenceError(f"{path}: cache-stress proof is incomplete")
 
-    expected_summary = _expected_performance_summary(small, large, cache_stress)
+    # Match the live gate before rounding for the human-readable report.
+    metrics = _performance_metrics(small, large, cache_stress)
+    expected_summary = _rounded_summary(metrics)
     summary = _require_exact_json_keys(
         report["summary"], PERFORMANCE_SUMMARY_KEYS, f"{path}: summary"
     )
@@ -1345,12 +1333,12 @@ def _validate_performance_report(
         )
     seen_run_signatures.add(run_signature)
     if (
-        float(summary["window_ready_ms"]) > 3000
-        or float(summary["first_pixel_ms"]) > 5000
-        or float(summary["navigation_max_ms"]) > 500
-        or int(summary["idle_redraws"]) > 2
-        or float(summary["large_rss_mib"]) > 768
-        or float(summary["folder_growth_mib"]) > 96
+        metrics["window_ready_ms"] > PERFORMANCE_BUDGETS["window_ready_ms"]
+        or metrics["first_pixel_ms"] > PERFORMANCE_BUDGETS["first_pixel_ms"]
+        or metrics["navigation_max_ms"] > PERFORMANCE_BUDGETS["navigation_ms"]
+        or metrics["idle_redraws"] > PERFORMANCE_BUDGETS["idle_redraws"]
+        or metrics["large_rss_mib"] > PERFORMANCE_BUDGETS["peak_resident_mib"]
+        or metrics["folder_growth_mib"] > PERFORMANCE_BUDGETS["folder_growth_mib"]
     ):
         raise EvidenceError(f"{path}: performance summary exceeds a release budget")
     return expected_summary

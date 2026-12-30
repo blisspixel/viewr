@@ -5,12 +5,37 @@ import hashlib
 import io
 import re
 import stat
+import struct
 import zlib
 from pathlib import Path
 
 MAX_BYTES = 2 * 1024 * 1024
 RGB_BYTES = 640 * 640 * 3
 PLACEMENT = b"q 129.6 0 0 129.6 151.2 79.2 cm /Im0 Do Q\n"
+
+
+def check_icc(profile: bytes) -> None:
+    """Check the exporter's deterministic RGB profile structure, not color accuracy."""
+    if (
+        len(profile) < 132
+        or int.from_bytes(profile[:4], "big") != len(profile)
+        or profile[16:24] != b"RGB XYZ "
+        or profile[36:40] != b"acsp"
+    ):
+        raise ValueError("unexpected ICC header")
+    # print_pdf clears both the creation timestamp and the profile ID.
+    if any(profile[24:36]) or any(profile[84:100]):
+        raise ValueError("unexpected ICC timestamp or profile ID")
+    table_end = 132 + 12 * int.from_bytes(profile[128:132], "big")
+    if table_end > len(profile):
+        raise ValueError("truncated ICC tag table")
+    required = {b"rXYZ", b"gXYZ", b"bXYZ", b"wtpt", b"rTRC", b"gTRC", b"bTRC"}
+    for tag, start, size in struct.iter_unpack(">4sII", profile[132:table_end]):
+        if start < table_end or size < 8 or start + size > len(profile):
+            raise ValueError("invalid ICC tag bounds")
+        required.discard(tag)
+    if required:
+        raise ValueError("missing ICC RGB profile tags")
 
 
 def check_pdf(data: bytes) -> str:
@@ -72,7 +97,7 @@ def check_pdf(data: bytes) -> str:
             b"<< /N 3 /Alternate /DeviceRGB /Filter /FlateDecode /Length ",
             "ICC dictionary",
         )
-        compressed_stream("ICC", MAX_BYTES)
+        check_icc(compressed_stream("ICC", MAX_BYTES))
         color = b"[/ICCBased 5 0 R]"
     header()
     expect(

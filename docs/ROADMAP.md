@@ -226,6 +226,11 @@ is not a claim attached retroactively to the immutable published releases.
 
 #### What is next and why
 
+Use the [desktop acceptance and engineering plan](ACCEPTANCE-PLAN.md)
+for the next experiment, required equipment and stop conditions for each
+open issue. Start with data safety and rehearse the desktop checks before
+freezing a candidate.
+
 | Next work | Issue | Gate / Timing | Why this order |
 | --- | --- | --- | --- |
 | Native installation, sandbox and file-association acceptance | [Installation](INSTALL.md) | v0.9.0 gate | Validate the macOS bundle, interactive Windows and macOS association choices, and a local Linux package on Wayland and X11. Test the installed sandboxes. |

@@ -618,8 +618,15 @@ remained visible. Left returned to blue. A pixel sample, original inode,
 both file hashes and empty redirected and home Trash locations confirmed
 the outcome. Wait for worker completion before inspecting the directory.
 One earlier rehearsal stopped during a move and left a receipt without
-a payload while the source remained present. Recovery from interrupted
-work, LUKS, removable hardware and other platforms still need qualification.
+a payload while the source remained present.
+
+On Linux, run `cargo test --locked -p viewr retry_after_interruption`
+to reproduce that leftover state in a temporary directory. A retry must
+reserve a different name. Undo with the old receipt must fail, and Undo
+with the new receipt must restore the same inode and bytes while leaving
+the old receipt intact. This test sets up the state directly. Process
+termination during a real move, LUKS, removable hardware and other
+platforms still need qualification.
 
 **Keyboard rating checks** at the same revision on Xvfb with software GL
 

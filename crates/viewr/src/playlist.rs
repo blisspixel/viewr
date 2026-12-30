@@ -2,8 +2,9 @@
 
 use crate::fs::{ScanProvenance, ScannedImage};
 use crate::ratings::{RatingFilter, RatingState};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsString;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 /// Exact same-folder RAW+JPEG stem pairs computed purely from filenames.
@@ -48,36 +49,25 @@ fn is_jpeg_extension(path: &Path) -> bool {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct PairStemKey {
-    parent: OsString,
-    stem: OsString,
+struct PairStemKey<'a> {
+    parent: Cow<'a, OsStr>,
+    stem: Cow<'a, OsStr>,
 }
 
-fn pair_stem_key(path: &Path, case_insensitive: bool) -> Option<PairStemKey> {
-    let stem = path.file_stem()?;
-    if stem.is_empty() {
-        return None;
+fn pair_key_part(value: &OsStr, case_insensitive: bool) -> Cow<'_, OsStr> {
+    if case_insensitive && let Some(text) = value.to_str() {
+        return Cow::Owned(text.to_lowercase().into());
     }
-    let parent = path
-        .parent()
-        .map_or_else(OsString::new, |p| p.as_os_str().to_os_string());
-    if case_insensitive {
-        let fold = |value: &std::ffi::OsStr| -> OsString {
-            value.to_str().map_or_else(
-                || value.to_os_string(),
-                |s| OsString::from(s.to_lowercase()),
-            )
-        };
-        Some(PairStemKey {
-            parent: fold(&parent),
-            stem: fold(stem),
-        })
-    } else {
-        Some(PairStemKey {
-            parent,
-            stem: stem.to_os_string(),
-        })
-    }
+    Cow::Borrowed(value)
+}
+
+fn pair_stem_key(path: &Path, case_insensitive: bool) -> Option<PairStemKey<'_>> {
+    let stem = path.file_stem().filter(|stem| !stem.is_empty())?;
+    let parent = path.parent().unwrap_or_else(|| Path::new(""));
+    Some(PairStemKey {
+        parent: pair_key_part(parent.as_os_str(), case_insensitive),
+        stem: pair_key_part(stem, case_insensitive),
+    })
 }
 
 /// Compute exact 1-to-1 same-folder RAW+JPEG pairs from catalog paths alone.
@@ -90,11 +80,12 @@ pub(crate) fn compute_raw_jpeg_pairs(files: &[PathBuf]) -> RawJpegPairing {
 fn compute_raw_jpeg_pairs_with_case(files: &[PathBuf], case_insensitive: bool) -> RawJpegPairing {
     #[derive(Default)]
     struct StemGroup {
-        jpegs: Vec<usize>,
-        raws: Vec<usize>,
+        jpeg: Option<usize>,
+        raw: Option<usize>,
+        ambiguous: bool,
     }
 
-    let mut groups: HashMap<PairStemKey, StemGroup> = HashMap::new();
+    let mut groups: HashMap<PairStemKey<'_>, StemGroup> = HashMap::new();
     for (index, path) in files.iter().enumerate() {
         let is_jpeg = is_jpeg_extension(path);
         let is_raw = !is_jpeg && crate::fs::is_deferred_camera_raw(path);
@@ -105,18 +96,21 @@ fn compute_raw_jpeg_pairs_with_case(files: &[PathBuf], case_insensitive: bool) -
             continue;
         };
         let entry = groups.entry(key).or_default();
-        if is_jpeg {
-            entry.jpegs.push(index);
+        let slot = if is_jpeg {
+            &mut entry.jpeg
         } else {
-            entry.raws.push(index);
+            &mut entry.raw
+        };
+        if slot.replace(index).is_some() {
+            entry.ambiguous = true;
         }
     }
 
     let mut pairing = RawJpegPairing::default();
     for group in groups.into_values() {
-        if group.jpegs.len() == 1 && group.raws.len() == 1 {
-            let jpeg_index = group.jpegs[0];
-            let raw_index = group.raws[0];
+        if !group.ambiguous
+            && let (Some(jpeg_index), Some(raw_index)) = (group.jpeg, group.raw)
+        {
             pairing.jpeg_to_raw.insert(jpeg_index, raw_index);
             pairing.raw_to_jpeg.insert(raw_index, jpeg_index);
         }
@@ -210,7 +204,6 @@ impl Playlist {
         let index = index.min(files.len().saturating_sub(1));
         let ratings = vec![RatingState::Loading; files.len()];
         let visible_indices = (0..files.len()).collect();
-        let pairing = compute_raw_jpeg_pairs(&files);
         Self {
             files,
             provenance,
@@ -218,7 +211,7 @@ impl Playlist {
             ratings,
             filter: RatingFilter::All,
             pair_raw_jpeg: false,
-            pairing,
+            pairing: RawJpegPairing::default(),
             visible_indices,
             hidden_indices: Vec::new(),
             rated_count: 0,
@@ -326,6 +319,7 @@ impl Playlist {
             return FilterSelection::Stay;
         }
         self.pair_raw_jpeg = enabled;
+        self.refresh_pairing();
         self.rebuild_visible();
         if self.files.is_empty() {
             return FilterSelection::Stay;
@@ -685,7 +679,7 @@ impl Playlist {
             .and_then(|selected| self.files.iter().position(|path| path == selected))
             .unwrap_or(0);
         self.empty_anchor = self.index;
-        self.pairing = compute_raw_jpeg_pairs(&self.files);
+        self.refresh_pairing();
         self.rebuild_visible();
         self.outside_filter = !self.current_rating().matches(self.filter);
     }
@@ -841,7 +835,7 @@ impl Playlist {
         self.files = files;
         self.provenance = provenance;
         self.ratings = ratings;
-        self.pairing = compute_raw_jpeg_pairs(&self.files);
+        self.refresh_pairing();
         let (reconciled_index, paired_redirect) = self.select_reconciled_index(
             preferred,
             previous_selected.as_deref(),
@@ -990,7 +984,7 @@ impl Playlist {
         self.files = kept_files;
         self.ratings = kept_ratings;
         self.provenance = kept_provenance;
-        self.pairing = compute_raw_jpeg_pairs(&self.files);
+        self.refresh_pairing();
         self.index = crate::curate::index_after_removals(&self.files, old_index, removed);
         self.empty_anchor = self.index;
         self.rebuild_visible();
@@ -1024,8 +1018,18 @@ impl Playlist {
         if shifts_existing_rows && index <= self.index {
             self.index = self.index.saturating_add(1);
         }
-        self.pairing = compute_raw_jpeg_pairs(&self.files);
+        self.refresh_pairing();
         self.rebuild_visible();
+    }
+
+    // Reindex only when catalog positions or the pairing setting change.
+    // Pairing is off by default. Rating changes only need visibility.
+    fn refresh_pairing(&mut self) {
+        self.pairing = if self.pair_raw_jpeg {
+            compute_raw_jpeg_pairs(&self.files)
+        } else {
+            RawJpegPairing::default()
+        };
     }
 
     fn rebuild_visible(&mut self) {
@@ -2061,6 +2065,28 @@ mod tests {
     }
 
     #[test]
+    fn disabling_pairs_drops_the_index_and_reenabling_uses_current_membership() {
+        let paths = ["a.jpg", "a.arw", "a.raf", "b.jpg", "b.raf"].map(PathBuf::from);
+        let mut playlist = Playlist::new(paths.to_vec(), 3);
+        assert_eq!(playlist.pairing.hidden_count(), 0);
+        playlist.set_pair_raw_jpeg(true);
+        assert_eq!(playlist.visible_projection(), &[0, 1, 2, 3]);
+        playlist.set_pair_raw_jpeg(false);
+        assert_eq!(playlist.pairing.hidden_count(), 0);
+        playlist.remove_paths(&paths[2..3], 2);
+        playlist.insert_path(0, PathBuf::from("b.jpeg"), RatingState::Unrated, None);
+        assert_eq!(playlist.pairing.hidden_count(), 0);
+        assert_eq!(playlist.visible_projection(), &[0, 1, 2, 3, 4]);
+        playlist.set_pair_raw_jpeg(true);
+        assert_eq!(playlist.visible_projection(), &[0, 1, 3, 4]);
+        assert_eq!(
+            playlist.raw_twin_for_path(&paths[0]),
+            Some(paths[1].as_path())
+        );
+        assert_eq!(playlist.raw_twin_for_path(&paths[3]), None);
+    }
+
+    #[test]
     fn redraw_metadata_follows_pairing_filters_and_membership_changes() {
         let paths = ["a.raf", "a.jpg", "b.raf", "b.jpg"].map(PathBuf::from);
         let mut playlist = Playlist::new(paths.to_vec(), 3);
@@ -2285,8 +2311,7 @@ mod tests {
         );
         // Turning pairing on hides a.arw (1); its JPEG a.jpg (0) is unrated so
         // resolve_active_pair_index picks visible match b.jpg (2).
-        playlist.pair_raw_jpeg = true;
-        playlist.rebuild_visible();
+        assert_eq!(playlist.set_pair_raw_jpeg(true), FilterSelection::Select(2));
         assert!(playlist.is_hidden_raw_twin(1));
         assert_eq!(playlist.resolve_active_pair_index(1), 2);
         // Non-hidden entries stay pinned even if outside the filter.

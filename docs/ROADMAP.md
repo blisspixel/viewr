@@ -20,7 +20,7 @@ Two rules hold across every phase:
 | --- | --- |
 | Published install target | Immutable [v0.8.14](https://github.com/blisspixel/viewr/releases/tag/v0.8.14) with [volume-local Trash and Undo](DESIGN.md#volume-local-trash), single-image removal after a full frame, print transparency and Windows print corrections |
 | Workspace version | `0.8.14`, published Trash and print patch |
-| Source after that tag | Compare focus and zoom, rating refresh, print alignment, JPEG preview sizing, decoder cancellation and [backlog checks](PERFORMANCE.md#linux-culling-with-delayed-trash-moves) have advanced since v0.8.14. |
+| Source after that tag | Linux builds use zbus 6.11.0 for [RUSTSEC-2026-0740](https://rustsec.org/advisories/RUSTSEC-2026-0740). Compare focus and zoom, rating refresh, print alignment, JPEG preview sizing, decoder cancellation and [backlog checks](PERFORMANCE.md#linux-culling-with-delayed-trash-moves) have advanced since v0.8.14. |
 | Active milestone | **v0.9.0** desktop validation on representative hardware, including assistive technology, installation, rollback and sandbox checks |
 | Next version update | Advance to v0.9.0 in a reviewed change before collecting evidence on the frozen candidate |
 | Next tag allowed | **v0.9.0** once the product gates pass, if the maintainer chooses to publish. Narrow patches for shipped defects follow the same verification process. |

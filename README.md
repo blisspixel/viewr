@@ -158,6 +158,11 @@ separate the first frame, full decode and Trash completion. Print Preview
 now composites transparency over white paper. Windows print tiles share
 pixel edges and exact-size printing requires confirmed 100% scaling.
 
+**Linux users** should build from current source for the
+[zbus advisory fix](https://rustsec.org/advisories/RUSTSEC-2026-0740).
+The v0.8.14 Linux archives still include zbus 6.9.0. The source build uses
+6.11.0 for desktop accessibility and portal requests.
+
 See the [v0.8.13 notes](docs/releases/v0.8.13.md) for the Linux D-Bus
 security update and display profile fixes.
 

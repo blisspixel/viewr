@@ -47,7 +47,7 @@ function Format-ReleaseLookupFailure($ErrorRecord) {
         '$1 [redacted]'
     )
     if ($null -ne $statusCode) {
-        return "HTTP $statusCode: $message"
+        return "HTTP ${statusCode}: $message"
     }
     return $message
 }

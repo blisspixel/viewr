@@ -773,7 +773,7 @@ class WindowsInstallerContractTests(unittest.TestCase):
     ) -> None:
         ps1 = (REPOSITORY_ROOT / "install.ps1").read_text(encoding="utf-8")
         self.assertIn("function Format-ReleaseLookupFailure", ps1)
-        self.assertIn("HTTP $statusCode:", ps1)
+        self.assertIn("HTTP ${statusCode}:", ps1)
         self.assertIn('$headers["Authorization"] = "Bearer $apiToken"', ps1)
         self.assertIn("$env:GITHUB_TOKEN", ps1)
         self.assertIn("$env:GH_TOKEN", ps1)

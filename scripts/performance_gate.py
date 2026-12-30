@@ -1107,9 +1107,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         small = _median_report(small_reports)
         large = _median_report(large_reports)
         cache_stress = _median_report(cache_stress_reports)
-        _require_one_adapter(
-            [*small_reports, *large_reports, *cache_stress_reports]
-        )
+        _require_one_adapter([*small_reports, *large_reports, *cache_stress_reports])
         small_rss_floor_bytes = min(
             report.peak_resident_bytes for report in small_reports
         )

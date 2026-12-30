@@ -9904,19 +9904,18 @@ impl App {
             self.thumbnail_schedule.cancel_off_window(&HashSet::new());
             return;
         }
-        let paths = self.visible_eligible_filmstrip_paths();
-        let visible = paths.iter().cloned().collect::<HashSet<_>>();
+        let entries = self.eligible_filmstrip_entries();
+        let visible = entries
+            .iter()
+            .map(|(path, _)| path.clone())
+            .collect::<HashSet<_>>();
         self.thumb_textures.retain(|path, _| visible.contains(path));
         self.thumbnail_schedule.retain_visible_failures(&visible);
         self.thumbnail_schedule.cancel_off_window(&visible);
-        for path in paths {
+        for (path, provenance) in entries {
             if self.thumb_textures.contains_key(&path) {
                 continue;
             }
-            let provenance = self
-                .playlist
-                .as_ref()
-                .and_then(|playlist| playlist.scan_provenance(&path));
             let event_proxy = self.event_proxy.clone();
             let notify = move || {
                 let _ = event_proxy.send_event(UserEvent::Wake);
@@ -9938,13 +9937,15 @@ impl App {
         }
     }
 
-    fn visible_eligible_filmstrip_paths(&self) -> Vec<PathBuf> {
+    fn eligible_filmstrip_entries(&self) -> Vec<(PathBuf, Option<crate::fs::ScanProvenance>)> {
         let mut blocked = self.pending_source_removal_paths();
         // A thumbnail decode must not race a rating write's atomic replacement.
         if let Some(worker) = self.rating_write_worker.as_ref() {
             blocked.insert(worker.path.clone());
         }
-        exclude_blocked_neighbors(self.visible_filmstrip_paths(), &blocked)
+        self.playlist
+            .as_ref()
+            .map_or_default(|playlist| playlist.filmstrip_entries(&blocked))
     }
 
     fn visible_filmstrip_paths(&self) -> Vec<PathBuf> {
@@ -9960,8 +9961,9 @@ impl App {
 
     fn poll_thumbnails(&mut self) {
         let visible = if self.filmstrip_is_visible_now() {
-            self.visible_eligible_filmstrip_paths()
+            self.eligible_filmstrip_entries()
                 .into_iter()
+                .map(|(path, _)| path)
                 .collect::<HashSet<_>>()
         } else {
             HashSet::new()
@@ -15339,7 +15341,6 @@ impl ApplicationHandler<UserEvent> for App {
                     context_menu_pos: self.context_menu_pos,
                 };
 
-                let presents_image = placement.is_some() || !mosaic_draws.is_empty();
                 let frame_output =
                     renderer.render(event_loop, placement, image_viewport, &mosaic_draws, |ui| {
                         ui_actions = crate::ui::render(ui, &frame);
@@ -15380,12 +15381,17 @@ impl ApplicationHandler<UserEvent> for App {
                         }
                     }
                 }
+                // A placement can be clipped away. Only credit a frame
+                // for which the renderer actually drew the single photo.
+                let presented = performance_image_path
+                    .as_deref()
+                    .filter(|_| frame_output.presented_single_image);
                 if frame_output.result == FrameResult::Presented
                     && let Some(probe) = self.performance_probe.as_mut()
                 {
                     let now = Instant::now();
                     probe.record_window_ready(now);
-                    if presents_image && let Some(path) = performance_image_path.as_deref() {
+                    if let Some(path) = presented {
                         probe.record_presented_image(path, now);
                     }
                 }
@@ -15393,11 +15399,6 @@ impl ApplicationHandler<UserEvent> for App {
                     && let Some(probe) = self.busy_latency_probe.as_mut()
                 {
                     let now = Instant::now();
-                    let presented = if presents_image {
-                        performance_image_path.as_deref()
-                    } else {
-                        None
-                    };
                     let post_release_ready = matches!(
                         probe.phase,
                         crate::busy_latency::BusyProbePhase::VerifyingPostRelease { wait_until, .. }

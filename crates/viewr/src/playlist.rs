@@ -706,6 +706,19 @@ impl Playlist {
             .collect()
     }
 
+    /// Resolve paths and their scan evidence from the same visible rows.
+    /// Avoid searching the whole catalog for every scheduled thumbnail.
+    pub(crate) fn filmstrip_entries(
+        &self,
+        blocked: &HashSet<PathBuf>,
+    ) -> Vec<(PathBuf, Option<ScanProvenance>)> {
+        self.visible_catalog_range()
+            .into_iter()
+            .filter(|&i| !blocked.contains(&self.files[i]))
+            .map(|i| (self.files[i].clone(), self.provenance[i]))
+            .collect()
+    }
+
     /// Visible neighbors to decode ahead of navigation, in priority order.
     ///
     /// When the selection is outside the filter, the matching entries on each
@@ -1387,6 +1400,10 @@ mod tests {
             [path(4), path(6)]
         );
         assert_eq!(playlist.visible_catalog_range(), [2, 4, 6]);
+        let entries = playlist.filmstrip_entries(&HashSet::from([path(4)]));
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].0, path(2));
+        assert_eq!(entries[1].0, path(6));
         assert_eq!(playlist.visible_position_for_catalog_index(2), Some(0));
         assert_eq!(playlist.visible_position_for_catalog_index(4), Some(1));
         assert_eq!(playlist.visible_position_for_catalog_index(6), Some(2));
@@ -1676,6 +1693,10 @@ mod tests {
         assert!(playlist.scan_provenance(&scanned_second).is_some());
         assert!(!playlist.set_scan_provenance(PathBuf::from("missing.jpg").as_path(), None));
         assert!(playlist.set_scan_provenance(&scanned_first, None));
+        let entries = playlist.filmstrip_entries(&HashSet::from([scanned_first.clone()]));
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].0, scanned_second);
+        assert!(entries[0].1 == playlist.scan_provenance(&scanned_second));
         assert!(playlist.scan_provenance(&scanned_first).is_none());
         assert!(playlist.scan_provenance(&scanned_second).is_some());
     }

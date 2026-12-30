@@ -85,9 +85,11 @@ class CheckPrintPdf(unittest.TestCase):
         ):
             bad = bytearray(original)
             bad[offset : offset + len(replacement)] = replacement
-            with self.subTest(offset=offset, replacement=replacement):
-                with self.assertRaisesRegex(ValueError, "ICC"):
-                    checker.check_pdf(fixture(icc=True, profile=bad))
+            with (
+                self.subTest(offset=offset, replacement=replacement),
+                self.assertRaisesRegex(ValueError, "ICC"),
+            ):
+                checker.check_pdf(fixture(icc=True, profile=bad))
 
     def test_read_only_and_reports_digest_of_each_export(self):
         with tempfile.TemporaryDirectory() as folder:

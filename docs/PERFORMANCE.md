@@ -632,6 +632,29 @@ The CI software-GL presentation probe also parses the exact performance report
 schema and accepts success only when viewr's measured adapter is an identified
 OpenGL software renderer, rather than trusting the ambient environment alone.
 
+### RGB conversion and large PNG navigation
+
+The [hosted run on f0a31e5](https://github.com/blisspixel/viewr/actions/runs/52792228632/job/163408155253)
+failed the 500 ms limit on cache stress at 500,586 microseconds. The
+largest ordinary sample was 186,522 microseconds. The 4096 x 4096 RGB
+stress images require over 16 million pixel expansions apiece. The
+decoder now batches these writes in a 4 KiB scratch buffer.
+
+Local Linux x86-64 release builds ran the default gate in private
+1280 x 800 Xvfb sessions with software rendering. Each cell is the
+worst navigation sample in milliseconds for that corpus.
+
+| Build and backend | Small | 50,000 files | Cache stress |
+| --- | ---: | ---: | ---: |
+| f0a31e5, GL | 89.95 | 105.24 | 181.55 |
+| Batched, GL | 80.63 | 89.49 | 144.12 |
+| f0a31e5, Vulkan | 75.37 | 83.09 | 151.89 |
+| Batched, Vulkan | 74.20 | 85.35 | 139.29 |
+
+All four runs passed with zero idle redraws. The local runs did not
+reproduce the hosted outlier. Host load varied, so these observations
+cannot isolate a cause or establish a general speedup.
+
 ### RAW + JPEG indexing in large folders
 
 With pairing off (the default), opening or updating a folder no longer

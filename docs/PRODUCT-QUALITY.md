@@ -624,11 +624,31 @@ On Linux, run `cargo test --locked -p viewr retry_after_interruption`
 to reproduce that leftover state in a temporary directory. A retry must
 reserve a different name. Undo with the old receipt must fail, and Undo
 with the new receipt must restore the same inode and bytes while leaving
-the old receipt intact. This test sets up the state directly. Process
-termination during a real move, LUKS, removable hardware and other
-platforms still need qualification.
+the old receipt intact. This test sets up the state directly.
 
-**Keyboard rating checks** at the same revision on Xvfb with software GL
+**Process interruption on Linux Btrfs** used an optimized build at
+`f0a31e5aac273a4ff1d33a367ac4aba9abc5aa82` on Linux 7.3.10-5-omarchy
+x86-64 with Xvfb and software GL. Each run used a private home and
+a fresh copy of the [24 synthetic files](PERFORMANCE.md#whole-loop-rehearsal).
+The test delayed entry to or exit from the test viewer's `renameat2`
+call, checked the on-disk state, then terminated that viewer with SIGKILL.
+
+| Interruption | Result |
+| --- | --- |
+| Receipt written, before move | All originals remained. After restart Delete used a new suffix and Undo restored 01. Only the stale receipt remained, unchanged. |
+| Move complete, before worker response | 01 stayed in Trash with its receipt. A second Delete advanced the display before exit, but 02 stayed in place. After restart Delete and Undo on 02 left 01 and its receipt unchanged. |
+| Undo rename complete, before receipt cleanup | All original files returned. The old receipt remained with no payload. |
+
+All 24 file identities and contents matched across source and Trash in
+each case. See [#477](https://github.com/blisspixel/viewr/issues/477)
+for build hashes. A separate [queued refusal](https://github.com/blisspixel/viewr/issues/447)
+delayed the first rename for eight seconds and returned EACCES. Only one
+rename was attempted. Two waiting requests were withdrawn and all 24
+files remained in place with no receipts. Power loss, provider
+disconnection, LUKS, removable hardware and other platforms still need
+qualification.
+
+**Keyboard rating checks** at `d828b49` on Xvfb with software GL
 
 | Local input | SHA-256 |
 | --- | --- |

@@ -31,7 +31,8 @@ to stop. Keep experimental code off the frozen candidate.
 ### Volume-local Trash and Undo [#477](https://github.com/blisspixel/viewr/issues/477)
 
 Start from the [volume checklist](PRODUCT-QUALITY.md#native-volume-checklist).
-The Linux rehearsals cover encrypted FUSE and same-device bind mounts. Use synthetic copies
+The Linux rehearsals cover encrypted FUSE, same-device bind mounts and
+[interrupted renames](PRODUCT-QUALITY.md#linux-encrypted-fuse-and-pdf-results). Use synthetic copies
 on disposable volumes only. Retain a previous successful Undo before each
 negative case.
 
@@ -67,7 +68,8 @@ comparable load before tuning concurrency.
   frame, full frame, accepted, moved, failed, peak pending, oldest wait,
   sampled RGBA and process peak memory separately. For physical latency use
   synchronized input and display footage and report frame uncertainty.
-- Verify pending work never reads as complete. Repeat with one denied move while other requests are pending.
+- Verify pending work never reads as complete. The Linux fault test withdrew
+  two pending requests after a denial. Repeat with an existing Undo receipt.
   Undo the latest recoverable identity. On the successful 20-move path,
   reopen to five files with four stars on photo 01 and the restored bytes.
 - If navigation exceeds 500 ms, keep the failed result. Separate small,

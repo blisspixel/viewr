@@ -5,6 +5,9 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+- Skip RAW + JPEG indexing when pairing is off. Opening, sorting and
+  updating large folders do less work. Turning pairing on builds the
+  index from the current files.
 - Reduce work when drawing the filmstrip in large folders and resizing
   previews. Navigation checks now count only drawn photos and track the
   same marker through reduced and full JPEG frames.

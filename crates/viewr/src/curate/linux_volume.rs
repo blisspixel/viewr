@@ -403,6 +403,53 @@ mod tests {
     }
 
     #[test]
+    fn retry_after_interruption_uses_only_its_own_receipt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let parent = DirectorySource::open(&root).unwrap();
+        let volume = Volume::open(&parent).unwrap();
+        let path = root.join("photo.ppm");
+        let bytes = b"P6\n1 1\n255\n\x22\x44\x88";
+        fs::write(&path, bytes).unwrap();
+        let source = ImageSource::open(&path).unwrap();
+        let bin = root.join("Trash");
+        let trash = Trash::prepare(
+            &volume,
+            &path,
+            Some(bin.clone()),
+            std::slice::from_ref(&root),
+        )
+        .unwrap();
+
+        // A process may exit between syncing the receipt and renaming
+        // the source. The next attempt must leave that reservation alone.
+        let stale = bin.join("info/photo.ppm.trashinfo");
+        let record = trash.receipt(&path).unwrap();
+        fs::write(&stale, &record).unwrap();
+        let stale_file = fs::File::open(&stale).unwrap();
+        let current = PathBuf::from(trash.insert(&path, &source, &parent).unwrap());
+        assert_ne!(current, stale);
+        assert!(!path.exists());
+        assert_eq!(
+            restore(&stale, &stale_file, &path, &source),
+            Err(TrashRestoreError::InvalidReceipt)
+        );
+        assert!(!path.exists());
+
+        let (item, handle) = super::super::open_trashinfo_file(&current, None).unwrap();
+        assert_eq!(item.original_path(), path);
+        assert!(super::super::trash_item_matches_source(&item, &source));
+        restore(&current, &handle, &path, &source).unwrap();
+        assert!(source.same_object_at_path(&path));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert!(!current.exists());
+        assert_eq!(fs::read_dir(bin.join("files")).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(bin.join("info")).unwrap().count(), 1);
+        assert!(crate::fs::regular_path_matches_file(&stale, &stale_file));
+        assert_eq!(fs::read_to_string(&stale).unwrap(), record);
+    }
+
+    #[test]
     fn home_receipt_collision_and_source_replacement_do_not_consume_a_different_file() {
         let tmp = tempfile::tempdir().unwrap();
         let parent = DirectorySource::open(tmp.path()).unwrap();

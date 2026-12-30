@@ -594,8 +594,14 @@ impl SourceImage {
                 let mut out = Vec::new();
                 out.try_reserve_exact(expected_size)
                     .map_err(|_| Error::Decode("not enough memory for RGBA conversion".into()))?;
-                for &[r, g, b] in chunks {
-                    out.extend_from_slice(&[r, g, b, 255]);
+                // Expand in a small scratch block so the inner loop can
+                // vectorize without a Vec capacity check on every pixel.
+                let mut rgba = [[0u8; 4]; 1024];
+                for block in chunks.chunks(rgba.len()) {
+                    for (&[r, g, b], pixel) in block.iter().zip(&mut rgba) {
+                        *pixel = [r, g, b, 255];
+                    }
+                    out.extend_from_slice(rgba[..block.len()].as_flattened());
                 }
                 Self::new(out, width, height)
             }
@@ -7754,6 +7760,20 @@ mod tests {
             .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
         super::fuzz_auxiliary_decoders(0, &png);
+    }
+
+    #[test]
+    fn rgb_expansion_preserves_rows_and_partial_blocks() {
+        for width in [1023, 1024, 1025] {
+            let rgb = image::RgbImage::from_fn(width, 3, |x, y| {
+                image::Rgb([x as u8, (x >> 8) as u8, y as u8])
+            });
+            let input = image::DynamicImage::ImageRgb8(rgb);
+            let expected = input.to_rgba8();
+            let actual = super::SourceImage::from_dynamic_image(input).unwrap();
+            assert_eq!((actual.width, actual.height), expected.dimensions());
+            assert_eq!(actual.rgba, expected.into_raw());
+        }
     }
 
     #[test]

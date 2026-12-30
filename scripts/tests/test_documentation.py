@@ -309,6 +309,14 @@ class DocumentationTests(unittest.TestCase):
                 "notarized",
                 "Representative-hardware",
             ),
+            "docs/releases/v0.8.15.md": (
+                "RUSTSEC-2026-0740",
+                "zbus 6.11.0",
+                "GitHub build-provenance",
+                "not Authenticode-signed",
+                "notarized",
+                "Representative-hardware",
+            ),
             "docs/releases/v0.8.14.md": (
                 "Volume-local Trash",
                 "GitHub build-provenance",
@@ -530,6 +538,8 @@ class DocumentationTests(unittest.TestCase):
         self.assertNotIn("`0.8.12`, verified candidate and tag-ready", publishing)
         self.assertNotIn("`0.8.13`, verified candidate and tag-ready", publishing)
         self.assertNotIn("`0.8.14`, verified candidate and tag-ready", publishing)
+        self.assertNotIn("`0.8.15`, verified candidate and tag-ready", publishing)
+        self.assertIn("`0.8.15`, the D-Bus and viewer candidate", publishing)
         self.assertIn("`0.8.14`, published Trash and print patch", publishing)
         self.assertIn("`0.8.13`, published D-Bus and display patch", publishing)
         self.assertIn("`0.8.12`, published culling and print patch", publishing)

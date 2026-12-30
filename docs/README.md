@@ -38,6 +38,8 @@ Start with the document that matches the task.
 
 - [Roadmap](ROADMAP.md): the current release dashboard, version update points,
   ordered next steps, completed phases, and explicit non-goals.
+- [v0.8.15 release notes](releases/v0.8.15.md) cover the Linux D-Bus
+  security update, browsing, Compare and print corrections.
 - [v0.8.14 release notes](releases/v0.8.14.md) describe the volume checks
   for Trash, removal after a full frame and more accurate print output.
 - [v0.8.13 release notes](releases/v0.8.13.md) cover the Linux D-Bus security

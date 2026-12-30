@@ -203,8 +203,9 @@ Four version states must not be conflated:
    currently v0.8.14.
 2. **Workspace version:** the semantic version compiled into `viewr`, used in
    archive names, and recorded in `Cargo.toml` and `Cargo.lock`. It is currently
-   `0.8.14`, published Trash and print patch.
-   Previously `0.8.13`, published D-Bus and display patch.
+   `0.8.15`, the D-Bus and viewer candidate.
+   Previously `0.8.14`, published Trash and print patch.
+   Before that came `0.8.13`, published D-Bus and display patch.
    Before that came `0.8.12`, published culling and print patch.
    Before that came `0.8.11`, the published XMP ratings, installers, updater, ZIP verification, crop/edit/heal/print, handle-relative commits, GPU RGBA16F, loupe, X11 ICC, and Compare-upgrade hardening update.
    Before that came `0.8.10`, the published ranged RAW IPC, witness, DCF Adobe RGB, opacity, directory watch, reduced preview upgrade, Print soft-proofing, and RAW+JPEG pair redirect hardening update.
@@ -478,6 +479,14 @@ remains open. The Linux redirect test exercises synthetic files on distinct
 filesystems. It cannot qualify encrypted, virtual or removable volumes.
 The hardware and accessibility gates carry forward.
 
+### v0.8.15 patch scope
+
+The [release notes](releases/v0.8.15.md) cover the Linux D-Bus update
+for [RUSTSEC-2026-0740](https://rustsec.org/advisories/RUSTSEC-2026-0740),
+large-folder browsing, rating refresh, Compare, preview decoding and
+print corrections. Desktop and assistive-technology acceptance remains
+open for v0.9.0.
+
 ## Candidate and release procedure
 
 Steps 1 through 6 qualify the candidate. Record the commit, workflow run,
@@ -497,7 +506,7 @@ signing, notarization or store review.
    records are available.
 
    ```text
-   python -B scripts/product_quality_evidence.py gate docs/release-evidence/product-quality/v0.8.14
+   python -B scripts/product_quality_evidence.py gate docs/release-evidence/product-quality/v0.8.15
    ```
 
 2. On a feature branch, make the single version transition described in

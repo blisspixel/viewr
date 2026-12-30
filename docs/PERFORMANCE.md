@@ -707,14 +707,52 @@ Each column is timed separately in milliseconds.
 
 | Target | Full file decode | Full resize | Scaled file decode | Scaled resize | In-memory scanlines with resize |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Thumbnail (72 x 48) | 186.17 | 79.71 | 55.74 | 1.53 | 126.43 |
+| Area reference (72 x 48) | 186.17 | 79.71 | 55.74 | 1.53 | 126.43 |
 | Collage (2508 x 1672) | 186.17 | 317.15 | 100.31 | 250.97 | 334.20 |
 | Neighbor (1920 x 1280) | 186.17 | 301.70 | 96.38 | 143.62 | 295.06 |
 
-The thumbnail result favors keeping the fast scaled path. Collage warrants
+The 72 px row uses the same linear-light area filter as the larger rows.
+The filmstrip uses a box reduction followed by Triangle resizing when needed.
+Measure it separately using the worker comparison below. Collage warrants
 a matched file-to-preview comparison on a quieter host before considering
 a change. Test decoder working memory separately, including progressive
 inputs, before claiming a peak-memory improvement.
+
+#### Filmstrip file-to-thumbnail comparison
+
+The test below times each file open through the final 72 px thumbnail,
+including preflight and resize. Its control changes only the decode hint.
+Each path warms up once. Six measured pairs alternate which path goes
+first. The test checks repeated pixels and requires byte identity on full
+fallback. It excludes scheduling, GPU upload and display time.
+
+```sh
+VIEWR_TEST_JPEG_BENCH=1 cargo test --release --locked -p viewr --lib jpeg_filmstrip_paths -- --nocapture
+```
+
+Optionally set `VIEWR_TEST_JPEGTRAN` to the absolute path of a local
+`jpegtran` executable for the same command. This converts the synthetic
+detail chart to progressive scans before timing and verifies full fallback.
+The viewer and the default tests never invoke this tool.
+
+Local release-profile results on Linux x86-64, with libjpeg-turbo 3.2.1
+for the optional conversion. Times are medians in milliseconds. Error
+columns pool absolute RGB channel differences in the 72 x 48 output.
+
+| Input | Full | Hinted | Mean | p95 | p99 | Max |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Detail 6000x4000 | 285.73 | 77.57 | 0.267 | 1 | 3 | 6 |
+| Gradient 6000x4000 | 342.54 | 119.81 | 0.481 | 1 | 2 | 9 |
+| Progressive detail 6000x4000 | 429.46 | 457.75 | 0 | 0 | 0 | 0 |
+| Detail 6001x4000 | 287.36 | 313.68 | 0 | 0 | 0 | 0 |
+
+Both aligned baseline inputs benefited from scaled decoding. The progressive
+and unaligned cases fell back to full decoding with identical thumbnails.
+These timings vary with host load. The small errors here apply to the
+filmstrip filter only. The larger collage and neighbor errors below still
+warrant separate investigation.
+
+#### Background decode measurements
 
 On Linux x86-64 with a Ryzen 7 7840U, each cell below reports median load
 time and decoded RGBA size in decimal MB. Each loader ran once to warm up and
@@ -735,7 +773,7 @@ two aligned files decoded at reduced resolution.
 
 For a consistent comparison, the test separately resizes both outputs to
 the same bounds using the viewer's linear-light area filter. Mean absolute
-RGB error in 8-bit levels for thumbnail, collage and neighbor was
+RGB error in 8-bit levels for the 72 px area reference, collage and neighbor was
 5.31, 2.68 and 2.96 at 6000x4000, and 5.27, 2.53 and 4.32 at 9552x6368.
 A repeat on Linux after the [decoder patch update](https://github.com/blisspixel/viewr/pull/474)
 at `1aa18fdf40b45837a580a0af33d7e4dfdfa0deb8` with zune-jpeg 0.5.19
@@ -753,7 +791,7 @@ all 15 hinted loads used reduced decoding. The full buffer was 96 MB.
 
 | Path | Retained RGBA (MB) | Mean absolute error | p95 | p99 | Max |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Thumbnail | 1.5 | 21.573 | 51 | 51 | 51 |
+| 72 px area reference | 1.5 | 21.573 | 51 | 51 | 51 |
 | Collage | 24 | 9.136 | 51 | 56 | 64 |
 | Neighbor | 13.5 | 18.223 | 55 | 71 | 102 |
 
@@ -770,7 +808,7 @@ was scored with the full-decode resize first and the hinted resize second.
 The camera-size scores below use the same comparison sizes as the error
 measurements. Higher scores indicate closer agreement with the reference.
 
-| Chart | Thumbnail | Collage | Neighbor |
+| Chart | 72 px area reference | Collage | Neighbor |
 | --- | ---: | ---: | ---: |
 | Gradient 6000x4000 | 82.63 | 87.25 | 86.22 |
 | Gradient 9552x6368 | 83.10 | 87.25 | 82.17 |

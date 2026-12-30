@@ -589,8 +589,55 @@ in private headless Sway sessions with synthetic candidate fixtures.
    All three hashes still matched. The volume Trash held no files and
    the isolated XDG data directory remained empty.
 
-These checks leave LUKS, bind mounts, removable storage, provider loss
-and the other native platforms open.
+**Same-device bind mounts** on Linux 7.3.10-5-omarchy x86-64 at
+[`d828b49`](https://github.com/blisspixel/viewr/commit/d828b49c3486727c36404972eb332563fc0220ec)
+
+A disposable probe linked to the release library called `move_to_trash`
+and `restore_from_trash` inside a private bubblewrap 0.13.1 namespace.
+Give the isolated home, five test directories and three redirected Trash
+directories separate bind mounts. Confirm matching device numbers and
+distinct mount IDs through `/proc/self/fdinfo` before proceeding.
+
+1. With a read handle open, the control move preserved the inode and
+   produced one relative receipt in the volume's own Trash.
+2. Mounting another directory over the Trash root, `files` or `info`
+   returned `trash_unavailable` in all three cases. A read-only source
+   mount returned `trash_access_denied`. No file appeared in the isolated
+   home or the redirected destinations.
+3. Undo refused an occupied original path. Moving the collision aside
+   and retrying restored the original inode. All five 2 x 1 PPM files
+   retained SHA-256
+   `ff88205cfc4a8a121a1c768a87d5cfa43141be7fbf0551f0c4e8790b8b69f265`.
+
+A separate Xvfb run used the release viewer and two synthetic 720 x 480
+PNGs with distinct modification times. Opening the newer blue image,
+pressing Delete and waiting for the worker showed orange and produced a
+relative receipt. U restored blue. For each of the three redirected
+destinations, the worker reported one failure and zero moves. Orange
+remained visible. Left returned to blue. A pixel sample, original inode,
+both file hashes and empty redirected and home Trash locations confirmed
+the outcome. Wait for worker completion before inspecting the directory.
+One earlier rehearsal stopped during a move and left a receipt without
+a payload while the source remained present. Recovery from interrupted
+work, LUKS, removable hardware and other platforms still need qualification.
+
+**Keyboard rating checks** at the same revision on Xvfb with software GL
+
+| Local input | SHA-256 |
+| --- | --- |
+| Release viewer | `563aa043319423db5acd8dc9b97de41c41acbb6c9b4ebd0d4ff8b1adf6451dc3` |
+| Decode worker | `914b0ccf1ce43427c985397b58b025b44dcd9d3e2c11446258e53dfbae441da9` |
+| Synthetic fixture manifest | `da30ff646d030092c4f1e31ce28933ee1a25925e330b51ffd4fb1d9ddb83e2a6` |
+
+With name sorting, the [two-up sequence](ACCESSIBILITY.md#two-up-culling-with-unrated)
+passed the `first` file check under both filters. Moon stayed focused
+under All. Under Unrated, Star replaced Moon on the right. Shift+Tab,
+Tab and 2 returned to single view on Sun and passed `second`. Selecting
+the malformed PNG and pressing 5 left both files unchanged (`blocked`).
+Reselecting Sun and confirming 5 passed `recovered`. Reopening all three
+working folders preserved their final file checks. This local build
+rehearsal covers visible results and XMP bytes. Native screen-reader
+speech and candidate qualification remain open.
 
 **PQ-PW-11 PDF export** with the GTK portal
 

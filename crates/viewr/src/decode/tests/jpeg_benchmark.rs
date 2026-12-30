@@ -407,3 +407,116 @@ fn jpeg_background_paths() {
         );
     }
 }
+
+fn filmstrip_pair(path: &Path, label: &str, fallback: bool, iterations: usize) {
+    use crate::thumbs::{full_decode_thumb, generate_thumb};
+
+    // Include file opening, preflight, decode and the worker's actual box
+    // reduction and Triangle resize. Alternate order after the warm-up.
+    let full = full_decode_thumb(path).unwrap();
+    let hinted = generate_thumb(path).unwrap();
+    assert_eq!(full.dimensions(), hinted.dimensions());
+    assert_eq!(
+        *full.dimensions().iter().max().unwrap(),
+        THUMB_EDGE as usize
+    );
+    if fallback {
+        assert_eq!(full, hinted);
+    }
+    let mut times = [Vec::new(), Vec::new()];
+    for i in 0..iterations {
+        for slot in [i % 2, 1 - i % 2] {
+            let start = Instant::now();
+            let actual = if slot == 0 {
+                full_decode_thumb(path)
+            } else {
+                generate_thumb(path)
+            }
+            .unwrap();
+            times[slot].push(duration_us(start.elapsed()));
+            assert_eq!(&actual, if slot == 0 { &full } else { &hinted });
+        }
+    }
+    let [full_us, hinted_us] =
+        times.map(|samples| LatencySummary::from_samples_us(&samples).median_us);
+    let RgbError {
+        mean,
+        p95,
+        p99,
+        max,
+    } = rgb_error(full.rgba(), hinted.rgba());
+    println!(
+        "filmstrip {label} {:?} full {full_us} us hinted {hinted_us} us RGB MAE {mean:.3} p95 {p95} p99 {p99} max {max}",
+        full.dimensions()
+    );
+}
+
+#[test]
+fn jpeg_filmstrip_paths() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("chart.jpg");
+    let baseline = |w, h, fallback: bool, runs| {
+        let chart = detail_jpeg(w, h);
+        std::fs::write(&path, &chart).unwrap();
+        let (_, _, count) = measure(
+            &path,
+            (w, h),
+            Some(JpegScaleHint::for_min_long_edge(THUMB_EDGE * 2)),
+            1,
+        );
+        assert_eq!(count, usize::from(fallback));
+        filmstrip_pair(&path, &format!("detail {w}x{h}"), fallback, runs);
+    };
+    baseline(320, 208, false, 1);
+    baseline(321, 208, true, 1);
+    if std::env::var("VIEWR_TEST_JPEG_BENCH").as_deref() == Ok("1") {
+        baseline(6000, 4000, false, 6);
+        if let Some(tool) = std::env::var_os("VIEWR_TEST_JPEGTRAN") {
+            // Optional local fixture preparation only. Convert the chart's
+            // coefficients into real progressive scans outside the timer.
+            assert!(Path::new(&tool).is_absolute());
+            let progressive = directory.path().join("progressive.jpg");
+            let status = std::process::Command::new(tool)
+                .args(["-progressive", "-outfile"])
+                .arg(&progressive)
+                .arg(&path)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let encoded = std::fs::read(&progressive).unwrap();
+            let mut decoder = zune_jpeg::JpegDecoder::new(zune_core::bytestream::ZCursor::new(
+                encoded.as_slice(),
+            ));
+            decoder.decode_headers().unwrap();
+            assert!(decoder.info().unwrap().sof.is_progressive());
+            assert_eq!(
+                crate::thumbs::full_decode_thumb(&path).unwrap(),
+                crate::thumbs::full_decode_thumb(&progressive).unwrap()
+            );
+            let current = AtomicU64::new(0);
+            let loaded = DecodedImage::load_background_scaled_if_current_with_hook(
+                &progressive,
+                JpegScaleHint::for_min_long_edge(THUMB_EDGE * 2),
+                &current,
+                0,
+                || {},
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(loaded.reduced_from, None);
+            assert_eq!((loaded.image.width, loaded.image.height), (6000, 4000));
+            drop(loaded);
+            filmstrip_pair(&progressive, "progressive detail 6000x4000", true, 6);
+        }
+        std::fs::write(&path, super::synthetic_gradient_jpeg(6000, 4000)).unwrap();
+        let (_, _, count) = measure(
+            &path,
+            (6000, 4000),
+            Some(JpegScaleHint::for_min_long_edge(THUMB_EDGE * 2)),
+            1,
+        );
+        assert_eq!(count, 0);
+        filmstrip_pair(&path, "gradient 6000x4000", false, 6);
+        baseline(6001, 4000, true, 6);
+    }
+}

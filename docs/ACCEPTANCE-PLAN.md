@@ -77,15 +77,19 @@ comparable load before tuning concurrency.
   software GL and Vulkan with a matched load. Keep the [CI limits](PERFORMANCE.md#ci-budgets).
   Queue drain and GUI navigation measure different events.
 
-**First profiling task.** On the [patched Linux build](https://github.com/blisspixel/viewr/commit/bddbb0d924cbdb429489951c8b6923d29db2c2c8)
+**Navigation follow-up.** On the [earlier Linux build](https://github.com/blisspixel/viewr/commit/bddbb0d924cbdb429489951c8b6923d29db2c2c8)
 a busy-host Xvfb software Vulkan run exceeded the 500 ms gate at 850 ms.
-In a separate diagnostic run the slowest samples were 1,633 ms for 16
-files, 1,208 ms for 50,000 files and 1,497 ms for cache stress. Reproduce
-first on an idle desktop. If slow, split foreground decode, event-loop
-wait, upload and presentation time in the opt-in probe. Compare prefetched
-hits and uncached jumps. Change scheduling only if one stage consistently
-accounts for the delay. These are local observations from the same source
-tree as the merge, outside the candidate evidence set.
+A separate diagnostic run reached 1,633 ms for 16 files, 1,208 ms for
+50,000 files and 1,497 ms for cache stress. The later [GL and Vulkan
+comparison](PERFORMANCE.md#rgb-conversion-and-large-png-navigation)
+passed locally on both builds. The [v0.8.15 candidate](PUBLISHING.md#v0815-candidate)
+peaked at 122.37 ms under software Vulkan. Host load varied and the
+cause of the earlier outliers remains unresolved.
+
+Repeat on a physical desktop under recorded idle and busy loads. If the
+slowdown recurs, time foreground decode, event-loop wait, upload and
+presentation separately in the opt-in probe. Compare prefetched hits and
+uncached jumps before changing scheduling. Keep every slow sample.
 
 ## Desktop sessions
 

@@ -186,29 +186,21 @@ publishing binaries, signing up for a store or purchasing certificates.
 If we publish, [release verification](docs/PUBLISHING.md#release-verification)
 still applies.
 
-- **Next milestone (`v0.9.0`)** covers [desktop validation](docs/PRODUCT-QUALITY.md#validation-by-environment)
-  on Windows, macOS and Linux, including installation, rollback,
-  Narrator, VoiceOver and Orca in [#364](https://github.com/blisspixel/viewr/issues/364),
-  physical print and PDF checks in
-  [#397](https://github.com/blisspixel/viewr/issues/397), Apple Silicon desktop
-  validation in [#202](https://github.com/blisspixel/viewr/issues/202), and
-  language catalog review by native speakers. CI exercises the viewer and fuzzes image decoding,
-  worker protocol frames, JPEG metadata stripping and XMP ratings. Only
-  native tests can tell us what a screen reader announces, how a print
-  measures or whether the app launches on the oldest supported hardware.
-- **Isolated parallel and post-1.0 tracks:** kept separate from the `v0.9.0`
-  freeze unless explicitly scoped: true 10-bit and Display P3 wide-gamut
-  presentation ([#406](https://github.com/blisspixel/viewr/issues/406)),
-  [culling under storage delays](docs/PERFORMANCE.md#linux-culling-with-delayed-trash-moves)
-  ([#447](https://github.com/blisspixel/viewr/issues/447)), algorithm-agile
-  long-horizon update trust
-  ([#446](https://github.com/blisspixel/viewr/issues/446)), scaled JPEG
-  quality and latency measurements ([#416](https://github.com/blisspixel/viewr/issues/416)),
-  system-decoder HEIC evaluation
-  ([#419](https://github.com/blisspixel/viewr/issues/419)), upstream GPU/UI
-  crate alignment ([#235](https://github.com/blisspixel/viewr/issues/235)), and
-  post-1.0 camera RAW sensor decoding pending a decoder license decision
-  ([#185](https://github.com/blisspixel/viewr/issues/185)).
+**The next milestone is v0.9.0.** The [desktop checklist](docs/PRODUCT-QUALITY.md#validation-by-environment)
+covers installation, rollback, file associations, sandbox behavior and
+native language review. These checks need a person at the desktop.
+
+| Where | What to check |
+| --- | --- |
+| Windows | Listen to [Narrator in Compare](https://github.com/blisspixel/viewr/issues/364). Measure a [physical print](https://github.com/blisspixel/viewr/issues/397) at 100% scale. |
+| macOS | On [any Apple Silicon Mac](https://github.com/blisspixel/viewr/issues/202), open synthetic photos and check ratings and VoiceOver. Test minimum macOS versions separately. |
+| Linux | Check Wayland and X11, Orca announcements and the installed sandbox. |
+| All three | Rehearse [Trash and Undo](https://github.com/blisspixel/viewr/issues/477) on disposable volumes. Use synthetic files only. |
+
+The [roadmap](docs/ROADMAP.md#what-is-next-and-why) separates these
+checks from experiments in culling speed, JPEG quality, system HEIC
+decoders, wide-gamut displays and update verification. Camera RAW sensor
+decoding remains a [post-1.0 licensing decision](https://github.com/blisspixel/viewr/issues/185).
 
 ## License
 

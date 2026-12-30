@@ -5,6 +5,9 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+- Reduce work when drawing the filmstrip in large folders and resizing
+  previews. Navigation checks now count only drawn photos and track the
+  same marker through reduced and full JPEG frames.
 - Update the Linux accessibility and portal D-Bus dependency to zbus 6.11.0
   for [RUSTSEC-2026-0740](https://rustsec.org/advisories/RUSTSEC-2026-0740).
   The published v0.8.14 binaries predate this fix.

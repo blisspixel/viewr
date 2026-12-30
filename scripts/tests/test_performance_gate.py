@@ -26,6 +26,7 @@ from scripts.performance_gate import (
     _linux_graphics_evidence,
     _macos_display_evidence,
     _median_report,
+    _navigation_diagnostics,
     _rating_scan_diagnostics,
     _require_one_adapter,
     _session_evidence,
@@ -77,6 +78,33 @@ def report(**overrides: int | bool | str) -> ProbeReport:
 
 
 class PerformanceGateTests(unittest.TestCase):
+    def test_navigation_diagnostics_preserve_maxima_in_launch_order(self) -> None:
+        small = [report(max_navigation_us=n) for n in (800, 100, 200)]
+        large = [report(max_navigation_us=n) for n in (700, 500_001, 300)]
+        cache = report(max_navigation_us=50)
+        values = json.loads(_navigation_diagnostics(small, large, cache))
+        self.assertEqual(
+            values,
+            {
+                "small": [800, 100, 200],
+                "large": [700, 500_001, 300],
+                "cache_stress": 50,
+            },
+        )
+        self.assertEqual(_median_report(large).max_navigation_us, 500_001)
+
+    def test_every_run_must_scan_the_same_corpus(self) -> None:
+        for counts in [(49_999, 50_000, 50_000), (16, 15, 16), (16, 16, 17)]:
+            with (
+                self.subTest(counts=counts),
+                self.assertRaisesRegex(
+                    PerformanceGateError, "different playlist sizes"
+                ),
+            ):
+                _median_report(
+                    [report(playlist_entries=n, rating_scan_paths=n) for n in counts]
+                )
+
     def test_rating_scan_diagnostics_preserve_run_order_and_stage_times(self) -> None:
         rendered = json.loads(
             _rating_scan_diagnostics(
@@ -844,6 +872,7 @@ class PerformanceGateTests(unittest.TestCase):
             self.assertEqual(probe.call_count, 3)
             self.assertIn("performance gate: OK", output.getvalue())
             self.assertNotIn("idle diagnostics:", output.getvalue())
+            self.assertNotIn("navigation maxima", output.getvalue())
 
             diagnostic_output = io.StringIO()
             with (
@@ -860,12 +889,14 @@ class PerformanceGateTests(unittest.TestCase):
                     main(
                         [
                             *base,
+                            "--navigation-diagnostics",
                             "--idle-diagnostics",
                             "--rating-scan-diagnostics",
                         ]
                     ),
                     0,
                 )
+            self.assertIn("navigation maxima (us):", diagnostic_output.getvalue())
             self.assertIn("idle diagnostics:", diagnostic_output.getvalue())
             self.assertIn("rating-scan diagnostics:", diagnostic_output.getvalue())
 
@@ -942,6 +973,7 @@ class PerformanceGateTests(unittest.TestCase):
                     )
             self.assertIn("first pixel", errors.getvalue())
             self.assertIn("idle diagnostics:", errors.getvalue())
+            self.assertIn("navigation maxima (us):", errors.getvalue())
             failure_evidence = json.loads(failure_report.read_text(encoding="utf-8"))
             self.assertEqual(failure_evidence["status"], "fail")
             self.assertTrue(

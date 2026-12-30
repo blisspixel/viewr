@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -739,6 +740,62 @@ exec /bin/mv "$@"
 
         self.assertTrue(legacy_link.is_symlink())
         self.assertEqual(outside.read_text(encoding="utf-8"), "keep")
+
+
+class WindowsUpgradeTests(unittest.TestCase):
+    """Exercise the upgrade checks with synthetic registry exports only."""
+
+    @unittest.skipUnless(shutil.which("pwsh"), "PowerShell is required")
+    def test_registry_drift_reports_only_affected_stages(self) -> None:
+        script = (REPOSITORY_ROOT / "scripts" / "ci-update-from-v0.7.4.ps1").read_text(
+            encoding="utf-8"
+        )
+        setup = script[
+            script.index("$classesBefore =") : script.index("# The published")
+        ]
+        final = script[script.index('Compare-ClassesSnapshot "uninstall"') :]
+        stages = [
+            line
+            for line in script.splitlines()
+            if line.startswith("Compare-ClassesSnapshot ")
+        ]
+        self.assertEqual(len(stages), 7)
+        with tempfile.TemporaryDirectory() as temp:
+            fixture = Path(temp) / "registry.ps1"
+            fixture.write_text(
+                """
+$ErrorActionPreference = "Stop"
+Set-StrictMode -Version Latest
+$root = $PSScriptRoot
+function reg.exe($command, $key, $file, $overwrite) {
+    [IO.File]::WriteAllText($file, "private fixture: $data")
+    $global:LASTEXITCODE = 0
+}
+$data = "original"
+"""
+                + setup
+                + '\n$data = "changed"\n'
+                + stages[0]
+                + '\n$data = "original"\n'
+                + stages[1]
+                + '\n$data = "changed"\ntry {\n'
+                + final
+                + "\n} catch { Write-Output $_.Exception.Message; exit 1 }\n",
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                ["pwsh", "-NoProfile", "-NonInteractive", "-File", str(fixture)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(
+            result.stdout.strip(),
+            r"HKCU\Software\Classes changed at checkpoints: published install, uninstall",
+        )
 
 
 class WindowsInstallerContractTests(unittest.TestCase):

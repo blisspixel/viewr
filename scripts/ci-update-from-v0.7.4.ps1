@@ -83,6 +83,20 @@ $classesAfter = Join-Path $root "classes-after.reg"
 & reg.exe export "HKCU\Software\Classes" $classesBefore /y
 if ($LASTEXITCODE -ne 0) { throw "could not export HKCU\Software\Classes" }
 
+# Bound a mismatch to the first observed stage without logging any keys or
+# values. A runner process can also change this tree. Keep the final comparison
+# against the original export, even when an earlier snapshot differs.
+$beforeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $classesBefore).Hash
+$changedStages = [Collections.Generic.List[string]]::new()
+function Compare-ClassesSnapshot([string]$Stage) {
+    & reg.exe export "HKCU\Software\Classes" $classesAfter /y
+    if ($LASTEXITCODE -ne 0) { throw "could not re-export HKCU\Software\Classes after $Stage" }
+    $afterHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $classesAfter).Hash
+    if ($beforeHash -cne $afterHash) {
+        $changedStages.Add($Stage)
+    }
+}
+
 # The published v0.7.4 installer resolves its release with an anonymous
 # GitHub API call and treats a transport failure as fatal. That lookup has
 # failed once and then succeeded on an identical rerun. Retry only that
@@ -109,7 +123,9 @@ foreach ($attempt in 1..3) {
 if (-not $publishedInstalled) {
     throw "published v0.7.4 installer did not finish"
 }
+Compare-ClassesSnapshot "published install"
 & "$PSScriptRoot\..\install.ps1" -Version 0.8.14 -InstallDir $installDir -LocalRelease $candidateDir
+Compare-ClassesSnapshot "candidate update"
 
 function Invoke-InstalledViewr([string]$Binary, [string]$Argument) {
     # viewr is a Windows GUI binary. The call operator does not capture its
@@ -149,6 +165,7 @@ if ($reported -cne "viewr 0.8.14") {
     throw "installed version was '$reported'"
 }
 $null = Invoke-InstalledViewr $installed "doctor"
+Compare-ClassesSnapshot "version and doctor"
 $installedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $installed).Hash
 $candidateHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $candidateBinary).Hash
 if ($installedHash -cne $candidateHash) {
@@ -163,12 +180,14 @@ if (-not (Test-Path -LiteralPath (Join-Path $menuDir "viewr.lnk") -PathType Leaf
 
 # Same-version reinstall keeps PATH deduplicated and the candidate intact.
 & "$PSScriptRoot\..\install.ps1" -Version 0.8.14 -InstallDir $installDir -LocalRelease $candidateDir
+Compare-ClassesSnapshot "reinstall"
 if ([IO.File]::ReadAllText($pathFile) -cne "C:\keep;$installDir") {
     throw "reinstall duplicated or modified isolated PATH"
 }
 
 # Explicit rollback to verified v0.7.4 restores that release without touching associations.
 & "$PSScriptRoot\..\install.ps1" -Version 0.7.4 -InstallDir $installDir -LocalRelease $published
+Compare-ClassesSnapshot "rollback"
 $rolledBack = Invoke-InstalledViewr $installed "--version"
 if ($rolledBack -cne "viewr 0.7.4") {
     throw "rolled-back version was '$rolledBack'"
@@ -176,6 +195,7 @@ if ($rolledBack -cne "viewr 0.7.4") {
 
 # Re-update returns cleanly to the workspace candidate.
 & "$PSScriptRoot\..\install.ps1" -Version 0.8.14 -InstallDir $installDir -LocalRelease $candidateDir
+Compare-ClassesSnapshot "re-update"
 $restored = Invoke-InstalledViewr $installed "--version"
 if ($restored -cne "viewr 0.8.14") {
     throw "re-updated version was '$restored'"
@@ -229,12 +249,9 @@ foreach ($name in @("folder-sort", "appearance", "language")) {
     }
 }
 
-& reg.exe export "HKCU\Software\Classes" $classesAfter /y
-if ($LASTEXITCODE -ne 0) { throw "could not re-export HKCU\Software\Classes" }
-$beforeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $classesBefore).Hash
-$afterHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $classesAfter).Hash
-if ($beforeHash -cne $afterHash) {
-    throw "HKCU\Software\Classes changed"
+Compare-ClassesSnapshot "uninstall"
+if ($changedStages.Count -ne 0) {
+    throw "HKCU\Software\Classes changed at checkpoints: $($changedStages -join ', ')"
 }
 
 Write-Host "verified Windows update, reinstall, rollback, and uninstall; HKCU\Software\Classes unchanged"

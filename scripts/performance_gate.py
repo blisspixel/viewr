@@ -317,11 +317,16 @@ def _require_one_adapter(reports: Sequence[ProbeReport]) -> tuple[str, str, str,
 
 
 def _median_report(reports: list[ProbeReport]) -> ProbeReport:
-    """Use medians for noisy timings and maxima for resource/capacity values."""
+    """Aggregate one corpus, keeping the worst navigation, idle, and resource samples."""
 
     adapter_backend, adapter_name, adapter_device_type, adapter_driver = (
         _require_one_adapter(reports)
     )
+    sizes = [report.playlist_entries for report in reports]
+    if len(set(sizes)) != 1:
+        raise PerformanceGateError(
+            f"probe runs scanned different playlist sizes: {sizes}"
+        )
     return ProbeReport(
         adapter_backend=adapter_backend,
         adapter_name=adapter_name,
@@ -374,13 +379,26 @@ def _median_report(reports: list[ProbeReport]) -> ProbeReport:
         idle_window_focused=any(report.idle_window_focused for report in reports),
         idle_pointer_inside=any(report.idle_pointer_inside for report in reports),
         peak_resident_bytes=max(report.peak_resident_bytes for report in reports),
-        playlist_entries=max(report.playlist_entries for report in reports),
+        playlist_entries=sizes[0],
         decoded_cache_entries=max(report.decoded_cache_entries for report in reports),
         decoded_cache_bytes=max(report.decoded_cache_bytes for report in reports),
         thumbnail_texture_entries=max(
             report.thumbnail_texture_entries for report in reports
         ),
     )
+
+
+def _navigation_diagnostics(
+    small: list[ProbeReport], large: list[ProbeReport], cache_stress: ProbeReport
+) -> str:
+    """Return only the maximum navigation time in each process, in launch order."""
+
+    payload = {
+        "small": [report.max_navigation_us for report in small],
+        "large": [report.max_navigation_us for report in large],
+        "cache_stress": cache_stress.max_navigation_us,
+    }
+    return json.dumps(payload, separators=(",", ":"))
 
 
 def _idle_diagnostics(
@@ -582,6 +600,11 @@ def _arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--first-pixel-ms", type=_positive_finite_float, default=5000)
     parser.add_argument("--navigation-ms", type=_positive_finite_float, default=500)
     parser.add_argument("--idle-redraws", type=_nonnegative_int, default=2)
+    parser.add_argument(
+        "--navigation-diagnostics",
+        action="store_true",
+        help="print per-run maximum navigation times by corpus even when the gate passes",
+    )
     parser.add_argument(
         "--idle-diagnostics",
         action="store_true",
@@ -1172,14 +1195,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                 failures,
             ),
         )
+    destination = sys.stderr if failures else sys.stdout
+    if args.navigation_diagnostics or failures:
+        print(
+            "navigation maxima (us): "
+            f"{_navigation_diagnostics(small_reports, large_reports, cache_stress)}",
+            file=destination,
+        )
     if args.idle_diagnostics or failures:
-        destination = sys.stderr if failures else sys.stdout
         print(
             f"idle diagnostics: {_idle_diagnostics(small_reports, large_reports, cache_stress)}",
             file=destination,
         )
     if args.rating_scan_diagnostics or failures:
-        destination = sys.stderr if failures else sys.stdout
         print(
             "rating-scan diagnostics: "
             f"{_rating_scan_diagnostics(small_reports, large_reports, cache_stress)}",

@@ -169,6 +169,25 @@ pub(crate) fn prepare_image_preview(
     let target_height = f64::from(spec.height);
     let linear = crate::color::srgb_decode_table();
 
+    // A column covers the same horizontal span in every row. Only the
+    // two edge pixels can have partial coverage. Keep the original sample
+    // order so the floating point accumulation is identical.
+    // checked_rgba_len bounds each dimension to 65,535, so the temporary
+    // table needs less than 1 MiB even for the widest valid preview.
+    let mut columns = Vec::new();
+    columns
+        .try_reserve_exact(spec.width as usize)
+        .map_err(|error| Error::Gpu(format!("could not allocate preview columns: {error}")))?;
+    for target_x in 0..spec.width {
+        let left = f64::from(target_x) * source_width / target_width;
+        let right = f64::from(target_x + 1) * source_width / target_width;
+        let first = nonnegative_floor_to_u32(left);
+        let end = nonnegative_ceil_to_u32(right).min(image.width);
+        let first_weight = (right.min(f64::from(first + 1)) - left) as f32;
+        let last_weight = (right - left.max(f64::from(end - 1))) as f32;
+        columns.push((first, end, first_weight, last_weight));
+    }
+
     for target_y in 0..spec.height {
         if is_cancelled() {
             return Ok(None);
@@ -177,11 +196,10 @@ pub(crate) fn prepare_image_preview(
         let source_bottom = f64::from(target_y + 1) * source_height / target_height;
         let first_y = nonnegative_floor_to_u32(source_top);
         let last_y = nonnegative_ceil_to_u32(source_bottom).min(image.height);
-        for target_x in 0..spec.width {
-            let source_left = f64::from(target_x) * source_width / target_width;
-            let source_right = f64::from(target_x + 1) * source_width / target_width;
-            let first_x = nonnegative_floor_to_u32(source_left);
-            let last_x = nonnegative_ceil_to_u32(source_right).min(image.width);
+        let start = target_y as usize * spec.width as usize * 4;
+        for (&(first_x, last_x, first_weight, last_weight), output) in
+            columns.iter().zip(rgba[start..].as_chunks_mut::<4>().0)
+        {
             let mut total_weight = 0.0_f32;
             let mut alpha_sum = 0.0_f32;
             let mut red_sum = 0.0_f32;
@@ -191,16 +209,19 @@ pub(crate) fn prepare_image_preview(
             for source_y in first_y..last_y {
                 let vertical = (source_bottom.min(f64::from(source_y + 1))
                     - source_top.max(f64::from(source_y))) as f32;
-                for source_x in first_x..last_x {
-                    let horizontal = (source_right.min(f64::from(source_x + 1))
-                        - source_left.max(f64::from(source_x)))
-                        as f32;
+                let row = source_y as usize * image.width as usize;
+                let start = (row + first_x as usize) * 4;
+                let end = (row + last_x as usize) * 4;
+                let pixels = image.rgba[start..end].as_chunks::<4>().0;
+                for (index, pixel) in pixels.iter().enumerate() {
+                    let horizontal = if index == 0 {
+                        first_weight
+                    } else if index + 1 == pixels.len() {
+                        last_weight
+                    } else {
+                        1.0
+                    };
                     let weight = horizontal * vertical;
-                    let offset = usize::try_from(
-                        (u64::from(source_y) * u64::from(image.width) + u64::from(source_x)) * 4,
-                    )
-                    .map_err(|_| Error::Gpu("image preview offset overflowed".into()))?;
-                    let pixel = &image.rgba[offset..offset + 4];
                     let alpha = f32::from(pixel[3]) / 255.0;
                     let premultiplied_weight = weight * alpha;
                     total_weight += weight;
@@ -211,11 +232,6 @@ pub(crate) fn prepare_image_preview(
                 }
             }
 
-            let output_offset = usize::try_from(
-                (u64::from(target_y) * u64::from(spec.width) + u64::from(target_x)) * 4,
-            )
-            .map_err(|_| Error::Gpu("image preview output offset overflowed".into()))?;
-            let output = &mut rgba[output_offset..output_offset + 4];
             if alpha_sum > 0.0 {
                 output[0] = crate::color::linear_to_srgb_byte(red_sum / alpha_sum);
                 output[1] = crate::color::linear_to_srgb_byte(green_sum / alpha_sum);
@@ -694,6 +710,27 @@ mod tests {
         assert_eq!(preview.rgba.len(), 1024 * 4);
         image.width = 1024;
         assert!(prepare_print_preview(&image).is_err());
+    }
+
+    #[test]
+    fn fractional_area_preview_preserves_edge_weights_and_sample_order() {
+        // Golden bytes from the original area filter. The center column
+        // includes one full pixel between its partially covered edges.
+        let rgba = (0..7 * 5 * 4_u32)
+            .map(|i| i.wrapping_mul(2_654_435_761).wrapping_shr(21).to_le_bytes()[0])
+            .collect();
+        let image = decoded_image(rgba, 7, 5, WorkingColorEncoding::SRGB_RGBA8);
+        let spec = preview_spec((7, 5), 3, 6).unwrap();
+        let preview = prepare_image_preview(&image, spec, || false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            preview.rgba,
+            [
+                166, 201, 187, 123, 181, 169, 197, 124, 158, 146, 204, 147, 156, 143, 193, 130,
+                169, 157, 200, 131, 204, 191, 177, 110,
+            ]
+        );
     }
 
     #[test]

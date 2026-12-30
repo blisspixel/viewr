@@ -24,7 +24,7 @@ case "$arch" in
 esac
 
 candidate_dir="$repo/target/release-artifacts"
-candidate_archive="$candidate_dir/viewr-0.8.14-aarch64-apple-darwin.zip"
+candidate_archive="$candidate_dir/viewr-0.8.15-aarch64-apple-darwin.zip"
 candidate_binary="$repo/target/release/viewr"
 [ -f "$candidate_archive" ] || {
   echo "missing candidate archive: $candidate_archive" >&2
@@ -100,11 +100,11 @@ published_version=$("$published_release" --version)
 [ "$published_version" = "viewr 0.7.4" ]
 [ "$(readlink "$VIEWR_BIN_DIR/viewr")" = "$published_release" ]
 
-VIEWR_VERSION=0.8.14 VIEWR_LOCAL_RELEASE="$candidate_dir" sh "$repo/install.sh"
+VIEWR_VERSION=0.8.15 VIEWR_LOCAL_RELEASE="$candidate_dir" sh "$repo/install.sh"
 
-installed_release="$VIEWR_INSTALL_ROOT/releases/v0.8.14/viewr"
+installed_release="$VIEWR_INSTALL_ROOT/releases/v0.8.15/viewr"
 installed_version=$("$installed_release" --version)
-[ "$installed_version" = "viewr 0.8.14" ]
+[ "$installed_version" = "viewr 0.8.15" ]
 [ "$(readlink "$VIEWR_BIN_DIR/viewr")" = "$installed_release" ]
 retained_version=$("$published_release" --version)
 [ "$retained_version" = "viewr 0.7.4" ]
@@ -158,7 +158,7 @@ printf 'SHA-256 archive=%s viewer=%s worker=%s\n' \
 printf 'Installed %s: doctor and bounded IPC passed, 2-pixel PPM decoded unchanged\n' "$installed_version"
 
 # Same-version reinstall stays idempotent.
-VIEWR_VERSION=0.8.14 VIEWR_LOCAL_RELEASE="$candidate_dir" sh "$repo/install.sh"
+VIEWR_VERSION=0.8.15 VIEWR_LOCAL_RELEASE="$candidate_dir" sh "$repo/install.sh"
 [ "$(readlink "$VIEWR_BIN_DIR/viewr")" = "$installed_release" ]
 
 # Explicit rollback to verified v0.7.4 restores the prior command cleanly.
@@ -167,7 +167,7 @@ VIEWR_VERSION=0.7.4 VIEWR_LOCAL_RELEASE="$published" sh "$repo/install.sh"
 [ "$("$VIEWR_BIN_DIR/viewr" --version)" = "viewr 0.7.4" ]
 
 # Re-update returns cleanly to the workspace candidate.
-VIEWR_VERSION=0.8.14 VIEWR_LOCAL_RELEASE="$candidate_dir" sh "$repo/install.sh"
+VIEWR_VERSION=0.8.15 VIEWR_LOCAL_RELEASE="$candidate_dir" sh "$repo/install.sh"
 [ "$(readlink "$VIEWR_BIN_DIR/viewr")" = "$installed_release" ]
 [ "$(file_sha256 "$installed_release")" = "$candidate_hash" ]
 

@@ -7,7 +7,7 @@ $repo = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Set-Location $repo
 
 $candidateDir = Join-Path $repo "target\release-artifacts"
-$candidateArchive = Join-Path $candidateDir "viewr-0.8.14-x86_64-pc-windows-msvc.zip"
+$candidateArchive = Join-Path $candidateDir "viewr-0.8.15-x86_64-pc-windows-msvc.zip"
 $candidateBinary = Join-Path $repo "target\release\viewr.exe"
 if (-not (Test-Path -LiteralPath $candidateArchive -PathType Leaf)) {
     throw "missing candidate archive: $candidateArchive"
@@ -124,7 +124,7 @@ if (-not $publishedInstalled) {
     throw "published v0.7.4 installer did not finish"
 }
 Compare-ClassesSnapshot "published install"
-& "$PSScriptRoot\..\install.ps1" -Version 0.8.14 -InstallDir $installDir -LocalRelease $candidateDir
+& "$PSScriptRoot\..\install.ps1" -Version 0.8.15 -InstallDir $installDir -LocalRelease $candidateDir
 Compare-ClassesSnapshot "candidate update"
 
 function Invoke-InstalledViewr([string]$Binary, [string]$Argument) {
@@ -161,7 +161,7 @@ function Invoke-InstalledViewr([string]$Binary, [string]$Argument) {
 
 $installed = Join-Path $installDir "viewr.exe"
 $reported = Invoke-InstalledViewr $installed "--version"
-if ($reported -cne "viewr 0.8.14") {
+if ($reported -cne "viewr 0.8.15") {
     throw "installed version was '$reported'"
 }
 $null = Invoke-InstalledViewr $installed "doctor"
@@ -179,7 +179,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $menuDir "viewr.lnk") -PathType Leaf
 }
 
 # Same-version reinstall keeps PATH deduplicated and the candidate intact.
-& "$PSScriptRoot\..\install.ps1" -Version 0.8.14 -InstallDir $installDir -LocalRelease $candidateDir
+& "$PSScriptRoot\..\install.ps1" -Version 0.8.15 -InstallDir $installDir -LocalRelease $candidateDir
 Compare-ClassesSnapshot "reinstall"
 if ([IO.File]::ReadAllText($pathFile) -cne "C:\keep;$installDir") {
     throw "reinstall duplicated or modified isolated PATH"
@@ -194,10 +194,10 @@ if ($rolledBack -cne "viewr 0.7.4") {
 }
 
 # Re-update returns cleanly to the workspace candidate.
-& "$PSScriptRoot\..\install.ps1" -Version 0.8.14 -InstallDir $installDir -LocalRelease $candidateDir
+& "$PSScriptRoot\..\install.ps1" -Version 0.8.15 -InstallDir $installDir -LocalRelease $candidateDir
 Compare-ClassesSnapshot "re-update"
 $restored = Invoke-InstalledViewr $installed "--version"
-if ($restored -cne "viewr 0.8.14") {
+if ($restored -cne "viewr 0.8.15") {
     throw "re-updated version was '$restored'"
 }
 if ((Get-FileHash -Algorithm SHA256 -LiteralPath $installed).Hash -cne $candidateHash) {

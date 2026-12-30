@@ -318,9 +318,19 @@ impl ThumbnailSchedule {
 
 /// Decode `path` and downscale to fit inside a [`THUMB_EDGE`] box.
 #[cfg(test)]
-fn generate_thumb(path: &Path) -> ThumbnailResult {
+pub(crate) fn generate_thumb(path: &Path) -> ThumbnailResult {
     let never = AtomicU64::new(0);
     generate_thumb_with_hook(path, &never, None)?.ok_or(ThumbnailFailure::Decode)
+}
+
+/// Full decode control for the filmstrip benchmark. Keep the worker's
+/// cancellation and final resize identical to the hinted path.
+#[cfg(test)]
+pub(crate) fn full_decode_thumb(path: &Path) -> ThumbnailResult {
+    let never = AtomicU64::new(0);
+    let loaded = crate::decode::DecodedImage::load_background_if_current(path, &never, 0)
+        .map_err(|_| ThumbnailFailure::Decode)?;
+    finish_decoded_thumb(loaded, &never)?.ok_or(ThumbnailFailure::Decode)
 }
 
 fn generate_thumb_with_hook(

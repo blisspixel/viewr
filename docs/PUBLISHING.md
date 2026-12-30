@@ -661,17 +661,40 @@ Record OS build, tool version and TLS provider. Only record negotiation
 from the actual client against a controlled local fixture. Transport
 evidence cannot establish publisher identity.
 
-**Offline acceptance**
+**Offline acceptance matrix (planned)**
 
-Use synthetic assets, test-only roots and a disposable installation.
-Accept the legacy profile under its own policy, a valid overlap release
-and a valid successor. Refuse wrong signer, version, target or installer,
-stripped or unknown profile, revoked key, stale sequence, earlier policy,
-altered package and mismatched worker. Check nonzero exit, no script
-execution on bootstrap failure and unchanged executable hashes, active
-links, preferences and counters on refusal. Exercise failed activation
-and deliberate downgrade separately. Preserve user-run updates, read-only
-`--check` and network denial in packaged sandboxes.
+Use [TUF sections 4.5 and 5.1 through 5.7](https://theupdateframework.github.io/specification/latest/)
+as the reference. Root assigns roles and thresholds. Timestamp pins a fresh
+snapshot, which binds the metadata versions. Targets binds installer and
+archive paths, lengths and hashes. The verifier must enforce pairing,
+channel, target, commit, policy and release sequence itself. TUF treats
+the application fields in `custom` as opaque.
+
+Use a fixed test clock, synthetic assets, disposable identities and a
+working viewer and worker at release sequence 10. Replace the installer
+with a fixture that counts executions. For each case record the inputs,
+exit status, count and before/after state in two groups.
+
+- **Installation** includes both executable hashes, active links,
+  preferences and highest activated sequence and policy.
+- **Trust** includes the independently provisioned root and verified
+  metadata versions. TUF sections 5.3 through 5.6 persist verified
+  metadata in stages. A later refusal must preserve those advances.
+  Never restore old trust data from an installation backup.
+
+Reset the fixture between cases. Vary one input per negative trial.
+Refusal means nonzero exit, zero executions and unchanged installation.
+
+| Trial | Expected observation |
+| --- | --- |
+| Install 11 under the legacy policy, then repair 11 with the identical approved digest | One execution per operation. Both binaries match 11. Refuse a changed digest at the same sequence. |
+| Rotate root by one version, then migrate through overlap to successor | Require old and new root approval. Require both profiles during overlap. Refuse skipped roots, wrong or revoked signers, missing signatures, stripped or unknown profiles and earlier policy. |
+| Expire each final metadata role, mix snapshots or replay an older role | Refuse. Repeat with a fresh root followed by a bad target. Restart and verify the new root remains trusted. |
+| Change product, channel, OS, architecture, version, commit, installer pairing, archive bytes or worker manifest | Refuse before running the fixture. Verify an independently valid installer cannot select an unapproved archive. |
+| From 11, request 10 | Refuse automatic rollback. Allow one execution for a consented downgrade explicitly authorized by current metadata. Keep the highest sequence at 11. Refuse replay after restart and reinstall. |
+| Interrupt activation after staging 11 | One execution and failure. Restore the complete pair at 10 and its links and preferences. Verify both binaries still run. |
+| Remove protected counters and reinstall | Stop pending independently authorized recovery. Never infer freshness from the installed version. |
+| Run `--check` or attempt a packaged network request | The advisory check writes neither group and executes nothing. A later explicit update must refresh and verify independently. Packaged sandboxes remain network-denied. |
 
 Independent root distribution, key recovery and a maintained cross-platform
 post-quantum verification provider remain unqualified. Require compatible

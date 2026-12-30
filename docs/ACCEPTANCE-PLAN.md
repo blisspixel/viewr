@@ -31,20 +31,22 @@ to stop. Keep experimental code off the frozen candidate.
 ### Volume-local Trash and Undo [#477](https://github.com/blisspixel/viewr/issues/477)
 
 Start from the [volume checklist](PRODUCT-QUALITY.md#native-volume-checklist).
-The Linux encrypted FUSE rehearsal covers one provider. Use synthetic copies
+The Linux rehearsals cover encrypted FUSE and same-device bind mounts. Use synthetic copies
 on disposable volumes only. Retain a previous successful Undo before each
 negative case.
 
 | Trial | Discriminating check |
 | --- | --- |
-| Linux | Start with a bind mount sharing a device number with the parent. Compare a valid in-mount Trash and a redirected destination outside it. Repeat on LUKS and removable storage. [Linux rename](https://man7.org/linux/man-pages/man2/rename.2.html) distinguishes mounts even on one filesystem. Keep cross-mount home fallback disabled even where the [Trash specification](https://specifications.freedesktop.org/trash/latest/) permits it. |
+| Linux | Extend the [bind mount rehearsal](PRODUCT-QUALITY.md#linux-encrypted-fuse-and-pdf-results) to provider loss with pending work. Test LUKS and removable storage. [Linux rename](https://man7.org/linux/man-pages/man2/rename.2.html) distinguishes mounts even on one filesystem. Keep cross-mount home fallback disabled even where the [Trash specification](https://specifications.freedesktop.org/trash/latest/) permits it. |
 | Windows | Compare NTFS, unlocked BitLocker, VHD, a mounted folder crossing volumes, removable storage and an unavailable bin. [Bin statistics](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shqueryrecyclebinw) cannot prove that [recycling this item](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-itransfersource-recycleitem) succeeded. Check the actual receipt and restored identity. |
 | macOS | Compare APFS, an unlocked encrypted disk image and removable media. Test [exclusive rename](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/man/man2/rename.2) and a name collision. Verify in-app Undo independently of Finder Put Back. |
 
 For each provider, test a successful move, denied destination, occupied
 restore name and provider loss with work pending. Compare directory entries,
 file identity and hashes at the original, local Trash and home Trash. A
-confirmed refusal preserves bytes, selection and prior Undo. An uncertain
+confirmed refusal preserves bytes, playlist membership and prior Undo.
+Keep any neighbor already displayed and verify navigation back to the
+source, as specified in the [interaction design](DESIGN.md). An uncertain
 result must reconcile before another removal. Check that unsubmitted work
 stops, guidance contains no paths and no permanent retry occurs. Record
 unsupported cases. Require fresh review before changing destructive paths.
@@ -57,13 +59,15 @@ host load, display refresh, storage and adapter. Check each copy before and
 after Undo with `scripts/check_culling.py`, `--require-workers`,
 `--require-frames` and either `--serial` or `--require-backlog`. Preserve
 zero-backlog attempts and interrupted runs separately. The delayed Linux
-trial queued 18 of 20. Repeat on ordinary storage before tuning concurrency.
+trial queued 18 of 20. The [local Btrfs run](PERFORMANCE.md#linux-culling-on-local-btrfs)
+queued four without injected delay. Repeat on a physical desktop with
+comparable load before tuning concurrency.
 
 - Time the first Delete through the final drain directly. Report first
   frame, full frame, accepted, moved, failed, peak pending, oldest wait,
   sampled RGBA and process peak memory separately. For physical latency use
   synchronized input and display footage and report frame uncertainty.
-- Verify pending work never reads as complete. Repeat with one denied move.
+- Verify pending work never reads as complete. Repeat with one denied move while other requests are pending.
   Undo the latest recoverable identity. On the successful 20-move path,
   reopen to five files with four stars on photo 01 and the restored bytes.
 - If navigation exceeds 500 ms, keep the failed result. Separate small,
@@ -99,9 +103,10 @@ archive and the installed sandbox where applicable. Keep protections on.
 Use the [Unrated script](ACCESSIBILITY.md#two-up-culling-with-unrated).
 Confirm the name and side by ear before each rating. Give Moon four stars,
 verify Star takes its place, move focus away and back, then give Star two.
-Confirm Sun alone and the announced exit. Repeat under All on new copies,
-where Moon must remain. Check the `first` and `second` XMP checkpoints
-independently using [the fixture checker](PRODUCT-QUALITY.md#candidate-fixture-artifact).
+Confirm Sun alone and the announced exit. Use [the fixture checker](PRODUCT-QUALITY.md#candidate-fixture-artifact)
+at `first` after Moon and `second` after Star. On fresh copies with All
+selected, repeat only Moon's rating. Confirm Moon stays visible with four
+stars, then check `first`. Recheck the final results after reopening.
 On a separate copy open a malformed PNG after Sun, press 5 and verify
 `blocked`, then reselect Sun, rate it five and verify `recovered`.
 
@@ -184,16 +189,11 @@ and repeat text, surface and color fixtures. Keep the reviewed JXL limits.
 
 ### Independent updates [#446](https://github.com/blisspixel/viewr/issues/446)
 
-Write an offline test matrix before selecting any provider. Map the
-[existing proposal](PUBLISHING.md#independent-update-trust-qualification)
-to the [TUF specification](https://theupdateframework.github.io/specification/latest/).
-Use disposable identities and a fake installer that records execution.
-Start with a valid update, exact repair, authorized downgrade and root
-rotation. Then vary one input at a time, including expired metadata, wrong
-target, mismatched installer and archive, stale sequence and missing
-overlap signature. Require zero execution on failed authentication, no
-state change on refusal and recovery of both binaries after activation
-failure. Repeat across reinstall. Keep [GitHub release verification](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/verify-release-integrity)
+Run the [offline acceptance matrix](PUBLISHING.md#independent-update-trust-qualification)
+with disposable identities before choosing a provider. On refusal, preserve
+the working installation and any independently verified metadata advances.
+Record the provider, OS build, supported profiles, recovery method and
+unresolved cases for each platform. Keep [GitHub release verification](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/verify-release-integrity)
 and transport observations separate. Require an independent bootstrap,
 counter storage, key recovery and maintained provider on all supported OS
 versions before rollout. Use [NIST transition guidance](https://csrc.nist.gov/pubs/ir/8547/final)

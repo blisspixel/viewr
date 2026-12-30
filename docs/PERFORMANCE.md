@@ -250,6 +250,36 @@ bytes stop verification. Preserve the observed results even if a check
 cannot finish. Timing logs omit identity, so the checks cannot establish
 which native receipt was used or when a physical display showed a frame.
 
+### Linux culling on local Btrfs
+
+The [#447 record](https://github.com/blisspixel/viewr/issues/447) covers
+two Xvfb rehearsals at [`d828b49`](https://github.com/blisspixel/viewr/commit/d828b49c3486727c36404972eb332563fc0220ec)
+on Linux x86-64 with software GL. Both used the 24-file corpus below,
+private bind mounts and the [local release binaries](PRODUCT-QUALITY.md#linux-encrypted-fuse-and-pdf-results).
+Both exercised rating with auto-advance, Unrated Compare on 02 and 03,
+and the RAF preview label on 04. Each Delete waited for the preceding full
+frame and matching visible marker. Only the deliberate run also waited for
+worker reconciliation. No storage delays were injected.
+
+| Run | Queued / peak pending | Median first / full frame | Longest wait | First Delete to all moves and full frames observed | Undo |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Deliberate | 0 / 0 | 77.164 / 712.568 ms | 0 ms | 12.921 s | 124 ms |
+| Rapid | 4 / 4 | 116.651 / 1102.385 ms | 4381 ms | 24.640 s | 175 ms |
+
+Each run recorded 20 moves, 20 successor frame pairs, zero missing receipts
+and a peak sample of 88,560,000 RGBA bytes. The rapid run included one
+five-move drain. Undo restored 23 byte for byte. The other 19 payloads
+matched their originals and had relative receipts. Reopening showed 01
+with four stars and 23 at full resolution as photo four of five.
+
+In a separate run, 01 moved and the read-only Trash destination refused
+02. After permissions were restored and the successor fully presented,
+U restored 01 in 190 ms. All 24 originals matched. One earlier attempt
+ended before a restore was recorded. This exercises a single refusal.
+Repeat with queued work, reverse run order and matched host load before
+drawing performance conclusions. The observations include polling delay
+and cannot establish physical display latency.
+
 ### Linux culling with delayed Trash moves
 
 A local optimized build of `b1d6017edb815037a3744ed25e6fd23655616855`
@@ -707,14 +737,52 @@ Each column is timed separately in milliseconds.
 
 | Target | Full file decode | Full resize | Scaled file decode | Scaled resize | In-memory scanlines with resize |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Thumbnail (72 x 48) | 186.17 | 79.71 | 55.74 | 1.53 | 126.43 |
+| Area reference (72 x 48) | 186.17 | 79.71 | 55.74 | 1.53 | 126.43 |
 | Collage (2508 x 1672) | 186.17 | 317.15 | 100.31 | 250.97 | 334.20 |
 | Neighbor (1920 x 1280) | 186.17 | 301.70 | 96.38 | 143.62 | 295.06 |
 
-The thumbnail result favors keeping the fast scaled path. Collage warrants
+The 72 px row uses the same linear-light area filter as the larger rows.
+The filmstrip uses a box reduction followed by Triangle resizing when needed.
+Measure it separately using the worker comparison below. Collage warrants
 a matched file-to-preview comparison on a quieter host before considering
 a change. Test decoder working memory separately, including progressive
 inputs, before claiming a peak-memory improvement.
+
+#### Filmstrip file-to-thumbnail comparison
+
+The test below times each file open through the final 72 px thumbnail,
+including preflight and resize. Its control changes only the decode hint.
+Each path warms up once. Six measured pairs alternate which path goes
+first. The test checks repeated pixels and requires byte identity on full
+fallback. It excludes scheduling, GPU upload and display time.
+
+```sh
+VIEWR_TEST_JPEG_BENCH=1 cargo test --release --locked -p viewr --lib jpeg_filmstrip_paths -- --nocapture
+```
+
+On Linux with `/usr/bin/jpegtran` installed, optionally add
+`VIEWR_TEST_JPEGTRAN=1` to the same command. This converts the synthetic
+detail chart to progressive scans before timing and verifies full fallback.
+The viewer and the default tests never invoke this tool.
+
+Local release-profile results on Linux x86-64, with libjpeg-turbo 3.2.1
+for the optional conversion. Times are medians in milliseconds. Error
+columns pool absolute RGB channel differences in the 72 x 48 output.
+
+| Input | Full | Hinted | Mean | p95 | p99 | Max |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Detail 6000x4000 | 285.73 | 77.57 | 0.267 | 1 | 3 | 6 |
+| Gradient 6000x4000 | 342.54 | 119.81 | 0.481 | 1 | 2 | 9 |
+| Progressive detail 6000x4000 | 429.46 | 457.75 | 0 | 0 | 0 | 0 |
+| Detail 6001x4000 | 287.36 | 313.68 | 0 | 0 | 0 | 0 |
+
+Both aligned baseline inputs benefited from scaled decoding. The progressive
+and unaligned cases fell back to full decoding with identical thumbnails.
+These timings vary with host load. The small errors here apply to the
+filmstrip filter only. The larger collage and neighbor errors below still
+warrant separate investigation.
+
+#### Background decode measurements
 
 On Linux x86-64 with a Ryzen 7 7840U, each cell below reports median load
 time and decoded RGBA size in decimal MB. Each loader ran once to warm up and
@@ -735,7 +803,7 @@ two aligned files decoded at reduced resolution.
 
 For a consistent comparison, the test separately resizes both outputs to
 the same bounds using the viewer's linear-light area filter. Mean absolute
-RGB error in 8-bit levels for thumbnail, collage and neighbor was
+RGB error in 8-bit levels for the 72 px area reference, collage and neighbor was
 5.31, 2.68 and 2.96 at 6000x4000, and 5.27, 2.53 and 4.32 at 9552x6368.
 A repeat on Linux after the [decoder patch update](https://github.com/blisspixel/viewr/pull/474)
 at `1aa18fdf40b45837a580a0af33d7e4dfdfa0deb8` with zune-jpeg 0.5.19
@@ -753,7 +821,7 @@ all 15 hinted loads used reduced decoding. The full buffer was 96 MB.
 
 | Path | Retained RGBA (MB) | Mean absolute error | p95 | p99 | Max |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Thumbnail | 1.5 | 21.573 | 51 | 51 | 51 |
+| 72 px area reference | 1.5 | 21.573 | 51 | 51 | 51 |
 | Collage | 24 | 9.136 | 51 | 56 | 64 |
 | Neighbor | 13.5 | 18.223 | 55 | 71 | 102 |
 
@@ -770,7 +838,7 @@ was scored with the full-decode resize first and the hinted resize second.
 The camera-size scores below use the same comparison sizes as the error
 measurements. Higher scores indicate closer agreement with the reference.
 
-| Chart | Thumbnail | Collage | Neighbor |
+| Chart | 72 px area reference | Collage | Neighbor |
 | --- | ---: | ---: | ---: |
 | Gradient 6000x4000 | 82.63 | 87.25 | 86.22 |
 | Gradient 9552x6368 | 83.10 | 87.25 | 82.17 |

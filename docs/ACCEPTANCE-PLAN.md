@@ -59,13 +59,15 @@ host load, display refresh, storage and adapter. Check each copy before and
 after Undo with `scripts/check_culling.py`, `--require-workers`,
 `--require-frames` and either `--serial` or `--require-backlog`. Preserve
 zero-backlog attempts and interrupted runs separately. The delayed Linux
-trial queued 18 of 20. Repeat on ordinary storage before tuning concurrency.
+trial queued 18 of 20. The [local Btrfs run](PERFORMANCE.md#linux-culling-on-local-btrfs)
+queued four without injected delay. Repeat on a physical desktop with
+comparable load before tuning concurrency.
 
 - Time the first Delete through the final drain directly. Report first
   frame, full frame, accepted, moved, failed, peak pending, oldest wait,
   sampled RGBA and process peak memory separately. For physical latency use
   synchronized input and display footage and report frame uncertainty.
-- Verify pending work never reads as complete. Repeat with one denied move.
+- Verify pending work never reads as complete. Repeat with one denied move while other requests are pending.
   Undo the latest recoverable identity. On the successful 20-move path,
   reopen to five files with four stars on photo 01 and the restored bytes.
 - If navigation exceeds 500 ms, keep the failed result. Separate small,

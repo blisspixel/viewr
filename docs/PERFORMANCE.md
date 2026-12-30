@@ -250,6 +250,36 @@ bytes stop verification. Preserve the observed results even if a check
 cannot finish. Timing logs omit identity, so the checks cannot establish
 which native receipt was used or when a physical display showed a frame.
 
+### Linux culling on local Btrfs
+
+The [#447 record](https://github.com/blisspixel/viewr/issues/447) covers
+two Xvfb rehearsals at [`d828b49`](https://github.com/blisspixel/viewr/commit/d828b49c3486727c36404972eb332563fc0220ec)
+on Linux x86-64 with software GL. Both used the 24-file corpus below,
+private bind mounts and the [local release binaries](PRODUCT-QUALITY.md#linux-encrypted-fuse-and-pdf-results).
+Both exercised rating with auto-advance, Unrated Compare on 02 and 03,
+and the RAF preview label on 04. Each Delete waited for the preceding full
+frame and matching visible marker. Only the deliberate run also waited for
+worker reconciliation. No storage delays were injected.
+
+| Run | Queued / peak pending | Median first / full frame | Longest wait | First Delete to all moves and full frames observed | Undo |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Deliberate | 0 / 0 | 77.164 / 712.568 ms | 0 ms | 12.921 s | 124 ms |
+| Rapid | 4 / 4 | 116.651 / 1102.385 ms | 4381 ms | 24.640 s | 175 ms |
+
+Each run recorded 20 moves, 20 successor frame pairs, zero missing receipts
+and a peak sample of 88,560,000 RGBA bytes. The rapid run included one
+five-move drain. Undo restored 23 byte for byte. The other 19 payloads
+matched their originals and had relative receipts. Reopening showed 01
+with four stars and 23 at full resolution as photo four of five.
+
+In a separate run, 01 moved and the read-only Trash destination refused
+02. After permissions were restored and the successor fully presented,
+U restored 01 in 190 ms. All 24 originals matched. One earlier attempt
+ended before a restore was recorded. This exercises a single refusal.
+Repeat with queued work, reverse run order and matched host load before
+drawing performance conclusions. The observations include polling delay
+and cannot establish physical display latency.
+
 ### Linux culling with delayed Trash moves
 
 A local optimized build of `b1d6017edb815037a3744ed25e6fd23655616855`

@@ -1048,6 +1048,13 @@ class ReleaseArtifactTests(unittest.TestCase):
             "if (-not $message.Contains($resolveFailure) -or $attempt -eq 3)",
             windows,
         )
+        self.assertIn('$headers["Authorization"] = "Bearer $token"', windows)
+        self.assertIn("$env:GITHUB_TOKEN", windows)
+        self.assertIn("$env:GH_TOKEN", windows)
+        self.assertIn(
+            "published v0.7.4 installer will use the job GitHub token for release lookup",
+            windows,
+        )
         self.assertLess(
             windows.index(resolve),
             windows.index("published v0.7.4 installer did not finish"),

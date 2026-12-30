@@ -85,10 +85,47 @@ if ($LASTEXITCODE -ne 0) { throw "could not export HKCU\Software\Classes" }
 
 # The published v0.7.4 installer resolves its release with an anonymous
 # GitHub API call and treats a transport failure as fatal. That lookup has
-# failed once and then succeeded on an identical rerun. Retry only that
-# message. The published installer stays unchanged, and any other failure
-# still stops the job on the first attempt. The candidate installer below
-# uses -LocalRelease, so it does not make this call.
+# failed once and then succeeded on an identical rerun. Hosted runners share
+# IPs, so unauthenticated API quota can exhaust while authenticated gh calls
+# in this job still succeed. When GITHUB_TOKEN or GH_TOKEN is present, inject
+# an Authorization header into this downloaded copy only. The published asset
+# stays unchanged. Retry only the opaque resolve message; do not add retries.
+$apiToken = $env:GITHUB_TOKEN
+if ([string]::IsNullOrWhiteSpace($apiToken)) {
+    $apiToken = $env:GH_TOKEN
+}
+if (-not [string]::IsNullOrWhiteSpace($apiToken)) {
+    $installerText = [IO.File]::ReadAllText($publishedInstaller)
+    $headersMarker = @'
+$headers = @{
+    Accept = "application/vnd.github+json"
+    "User-Agent" = "viewr-installer"
+    "X-GitHub-Api-Version" = "2022-11-28"
+}
+'@
+    if (-not $installerText.Contains($headersMarker)) {
+        throw "published v0.7.4 installer headers block changed; cannot inject API token"
+    }
+    if ($installerText.Contains("Authorization")) {
+        throw "published v0.7.4 installer already sets Authorization"
+    }
+    $headersWithToken = @'
+$headers = @{
+    Accept = "application/vnd.github+json"
+    "User-Agent" = "viewr-installer"
+    "X-GitHub-Api-Version" = "2022-11-28"
+}
+$token = $env:GITHUB_TOKEN
+if ([string]::IsNullOrWhiteSpace($token)) { $token = $env:GH_TOKEN }
+if (-not [string]::IsNullOrWhiteSpace($token)) {
+    $headers["Authorization"] = "Bearer $token"
+}
+'@
+    $installerText = $installerText.Replace($headersMarker, $headersWithToken)
+    [IO.File]::WriteAllText($publishedInstaller, $installerText)
+    Write-Host "published v0.7.4 installer will use the job GitHub token for release lookup"
+}
+
 $resolveFailure = "could not resolve the selected official GitHub release"
 $publishedInstalled = $false
 foreach ($attempt in 1..3) {

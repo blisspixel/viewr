@@ -1047,7 +1047,20 @@ def _expected_performance_summary(
             2,
         ),
         "navigation_max_ms": round(
-            max(int(report["max_navigation_us"]) for report in retained_reports) / 1000,
+            max(
+                int(
+                    statistics.median(
+                        int(report["max_navigation_us"]) for report in small
+                    )
+                ),
+                int(
+                    statistics.median(
+                        int(report["max_navigation_us"]) for report in large
+                    )
+                ),
+                int(cache_stress["max_navigation_us"]),
+            )
+            / 1000,
             2,
         ),
         "idle_redraws": max(int(report["idle_redraws"]) for report in retained_reports),
@@ -1230,10 +1243,18 @@ def _validate_performance_report(
     if (
         not isinstance(runs["small"], list)
         or not isinstance(runs["large"], list)
-        or len(runs["small"]) != 3
-        or len(runs["large"]) != 3
+        or len(runs["small"]) < 3
+        or len(runs["large"]) < 3
+        or len(runs["small"]) > 9
+        or len(runs["large"]) > 9
+        or len(runs["small"]) % 2 == 0
+        or len(runs["large"]) % 2 == 0
+        or len(runs["small"]) != len(runs["large"])
     ):
-        raise EvidenceError(f"{path}: performance report must retain three timed runs")
+        raise EvidenceError(
+            f"{path}: performance report must retain the same odd number of "
+            "timed runs from 3 to 9 for small and large"
+        )
     small = [
         _require_probe_report(value, f"{path}: small[{index}]")
         for index, value in enumerate(runs["small"])

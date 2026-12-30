@@ -5,6 +5,9 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+- Update the Linux accessibility and portal D-Bus dependency to zbus 6.11.0
+  for [RUSTSEC-2026-0740](https://rustsec.org/advisories/RUSTSEC-2026-0740).
+  The published v0.8.14 binaries predate this fix.
 - Refresh cached ratings when a folder scan finds an edited or replaced
   photo, including edits made alongside a rename.
 - Keep Zoom Out from enlarging a photo after switching Compare panes or

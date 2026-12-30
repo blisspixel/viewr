@@ -127,7 +127,7 @@ viewr-seccomp = { path = "../viewr-seccomp" }
 # Session-bus OpenURI chooser and the portal Settings read for high contrast and
 # text size. cargo-deny confines zbus to AccessKit plus these reviewed portal
 # calls; startup still allows only unix: D-Bus transports.
-zbus = { version = "6.9.0", default-features = false, features = ["default-rt", "proxy"] }
+zbus = { version = "6.11.0", default-features = false, features = ["default-rt", "proxy"] }
 # Stream the portal response and cancel a superseded chooser without polling.
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
 

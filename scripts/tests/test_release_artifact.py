@@ -1397,6 +1397,24 @@ class ReleaseArtifactTests(unittest.TestCase):
             self.assertIn(member, archive_file.namelist())
         release_artifact.verify_release_artifact(linked)
 
+    def test_acceptance_plan_follows_the_archived_readme(self) -> None:
+        plan = self.repository / "docs" / "ACCEPTANCE-PLAN.md"
+        plan.write_text("# Desktop acceptance\n", encoding="utf-8")
+        member = (
+            f"viewr-{TEST_WORKSPACE_VERSION}-x86_64-pc-windows-msvc/docs/{plan.name}"
+        )
+        previous = self.build()
+        release_artifact.verify_release_artifact(previous)
+        with zipfile.ZipFile(previous) as archive:
+            self.assertNotIn(member, archive.namelist())
+
+        with (self.repository / "README.md").open("a", encoding="utf-8") as readme:
+            readme.write("\n[Plan](docs/ACCEPTANCE-PLAN.md#desktop-sessions)\n")
+        linked = self.build()
+        release_artifact.verify_release_artifact(linked)
+        with zipfile.ZipFile(linked) as archive:
+            self.assertEqual(archive.read(member), b"# Desktop acceptance\n")
+
     def test_supply_chain_audit_denies_unreviewed_warnings(self) -> None:
         workflow = (PROJECT_ROOT / ".github" / "workflows" / "ci.yml").read_text(
             encoding="utf-8"

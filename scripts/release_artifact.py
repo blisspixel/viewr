@@ -296,12 +296,9 @@ def _load_identity(repository_root: Path) -> tuple[str, str]:
     return version, channel
 
 
-# Docs that are not part of the published v0.7.4 archive floor. An archive
-# includes one only when that archive's own README links to it. Published
-# v0.7.4 through v0.8.4 do not, so verifying those assets must not require
-# the later file. The current tree's README does, so a newly built archive
-# ships it.
-README_LINKED_DOCUMENTATION = frozenset({"docs/CONTROLS.md"})
+# These guides joined after the v0.7.4 archive floor. Check the README
+# inside each archive so older releases keep their original file sets.
+README_LINKED_DOCUMENTATION = frozenset({"docs/ACCEPTANCE-PLAN.md", "docs/CONTROLS.md"})
 
 # Notes published after the static floor. The update job still verifies the
 # published v0.7.4 archive, which does not contain later notes. A listed

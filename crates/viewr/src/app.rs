@@ -13269,6 +13269,7 @@ impl App {
                     && self.playlist.is_some()
                     && !self.session.is_loading()
                     && self.preview_job.is_none()
+                    && self.presented_reduced_from.is_none()
                     && self.session.presented_path.as_deref() == Some(initial_path.as_path())
                     && self.current_image.as_deref().is_some_and(|image| {
                         crate::busy_latency::verify_decoded_marker(image, initial_id)
@@ -15409,7 +15410,12 @@ impl ApplicationHandler<UserEvent> for App {
                         presented,
                         self.session.selected_path.as_deref(),
                         self.session.is_loading() || self.preview_job.is_some(),
-                        self.current_image.as_deref(),
+                        presented.and(self.current_image.as_deref()).map(|image| {
+                            crate::busy_latency::MarkerFrame {
+                                image,
+                                reduced_from: self.presented_reduced_from,
+                            }
+                        }),
                         now,
                         post_release_ready,
                     );

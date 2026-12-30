@@ -87,39 +87,65 @@ pub fn encode_marked_jpeg(width: u32, height: u32, id: u32) -> Result<Vec<u8>, E
 /// Check whether `image` displays the visible color marker for `expected_id`.
 #[must_use]
 pub fn verify_decoded_marker(image: &DecodedImage, expected_id: u32) -> bool {
-    let expected = marker_rgb_for_id(expected_id);
-    let patch_w = MARKER_PATCH_EDGE.min(image.width);
-    let patch_h = MARKER_PATCH_EDGE.min(image.height);
-    if patch_w < 8 || patch_h < 8 {
-        return false;
+    MarkerFrame {
+        image,
+        reduced_from: None,
     }
-    let sample_points = [
-        (patch_w / 4, patch_h / 4),
-        (patch_w / 2, patch_h / 2),
-        ((patch_w * 3) / 4, patch_h / 4),
-        (patch_w / 4, (patch_h * 3) / 4),
-        ((patch_w * 3) / 4, (patch_h * 3) / 4),
-    ];
-    for (x, y) in sample_points {
-        let Some(offset) = usize::try_from(y)
-            .ok()
-            .and_then(|row| row.checked_mul(image.width as usize))
-            .and_then(|base| base.checked_add(x as usize))
-            .and_then(|px| px.checked_mul(4))
-        else {
-            return false;
+    .matches(expected_id)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct MarkerFrame<'a> {
+    pub image: &'a DecodedImage,
+    pub reduced_from: Option<(u32, u32)>,
+}
+
+impl MarkerFrame<'_> {
+    fn matches(self, expected_id: u32) -> bool {
+        let image = self.image;
+        let expected = marker_rgb_for_id(expected_id);
+        // A reduced JPEG contains a proportionally smaller corner patch.
+        let (width, height) = self.reduced_from.unwrap_or((image.width, image.height));
+        let edge = |decoded: u32, source: u32| {
+            if source == 0 || decoded > source {
+                return 0;
+            }
+            (u64::from(MARKER_PATCH_EDGE.min(source)) * u64::from(decoded) / u64::from(source))
+                as u32
         };
-        let Some(pixel) = image.rgba.get(offset..offset + 3) else {
-            return false;
-        };
-        if pixel[0].abs_diff(expected[0]) > MARKER_TOLERANCE
-            || pixel[1].abs_diff(expected[1]) > MARKER_TOLERANCE
-            || pixel[2].abs_diff(expected[2]) > MARKER_TOLERANCE
-        {
+        let patch_w = edge(image.width, width);
+        let patch_h = edge(image.height, height);
+        if patch_w < 8 || patch_h < 8 {
             return false;
         }
+        let sample_points = [
+            (patch_w / 4, patch_h / 4),
+            (patch_w / 2, patch_h / 2),
+            ((patch_w * 3) / 4, patch_h / 4),
+            (patch_w / 4, (patch_h * 3) / 4),
+            ((patch_w * 3) / 4, (patch_h * 3) / 4),
+        ];
+        for (x, y) in sample_points {
+            let Some(offset) = usize::try_from(y)
+                .ok()
+                .and_then(|row| row.checked_mul(image.width as usize))
+                .and_then(|base| base.checked_add(x as usize))
+                .and_then(|px| px.checked_mul(4))
+            else {
+                return false;
+            };
+            let Some(pixel) = image.rgba.get(offset..offset + 3) else {
+                return false;
+            };
+            if pixel[0].abs_diff(expected[0]) > MARKER_TOLERANCE
+                || pixel[1].abs_diff(expected[1]) > MARKER_TOLERANCE
+                || pixel[2].abs_diff(expected[2]) > MARKER_TOLERANCE
+            {
+                return false;
+            }
+        }
+        true
     }
-    true
 }
 
 /// Identify which candidate stable ID matches the visible marker in `image`.
@@ -599,7 +625,7 @@ impl BusyLatencyProbe {
         presented_path: Option<&Path>,
         selected_path: Option<&Path>,
         selected_is_loading: bool,
-        current_image: Option<&DecodedImage>,
+        current_frame: Option<MarkerFrame<'_>>,
         now: Instant,
         post_release_ready: bool,
     ) -> bool {
@@ -607,9 +633,9 @@ impl BusyLatencyProbe {
         let mut frame_stale = false;
 
         // Every presented image must match the visible marker for its own path.
-        if let (Some(path), Some(image)) = (presented_path, current_image)
+        if let (Some(path), Some(frame)) = (presented_path, current_frame)
             && let Some(&path_id) = self.config.path_ids.get(path)
-            && !verify_decoded_marker(image, path_id)
+            && !frame.matches(path_id)
         {
             frame_wrong_marker = true;
             frame_stale = true;
@@ -620,7 +646,7 @@ impl BusyLatencyProbe {
                 presented_path,
                 selected_path,
                 selected_is_loading,
-                current_image,
+                current_frame,
                 now,
                 &mut frame_stale,
                 &mut frame_wrong_marker,
@@ -638,17 +664,20 @@ impl BusyLatencyProbe {
                 }
                 if presented_path != Some(target_path.as_path()) {
                     frame_stale = true;
-                } else if let Some(image) = current_image {
-                    if !verify_decoded_marker(image, *expected_id) {
+                } else if let Some(frame) = current_frame {
+                    if !frame.matches(*expected_id) {
                         frame_wrong_marker = true;
                         frame_stale = true;
                     }
-                    let ids: Vec<u32> = forbidden_ids.iter().copied().collect();
-                    if !ids.is_empty() && identify_decoded_marker(image, &ids).is_some() {
+                    if forbidden_ids.iter().any(|&id| frame.matches(id)) {
                         frame_stale = true;
                     }
                 }
-                if post_release_ready {
+                if post_release_ready
+                    && !selected_is_loading
+                    && !frame_stale
+                    && current_frame.is_some_and(|frame| frame.reduced_from.is_none())
+                {
                     *post_release_frame_seen = true;
                 }
                 false
@@ -674,7 +703,7 @@ impl BusyLatencyProbe {
         presented_path: Option<&Path>,
         selected_path: Option<&Path>,
         selected_is_loading: bool,
-        current_image: Option<&DecodedImage>,
+        current_frame: Option<MarkerFrame<'_>>,
         now: Instant,
         frame_stale: &mut bool,
         frame_wrong_marker: &mut bool,
@@ -707,13 +736,13 @@ impl BusyLatencyProbe {
         {
             *frame_stale = true;
         }
-        if let Some(image) = current_image
+        if let Some(frame) = current_frame
             && presented_path == Some(target_path.as_path())
         {
-            if verify_decoded_marker(image, *expected_id) {
+            if frame.matches(*expected_id) {
                 self.visible_samples_us
                     .push(duration_us(now.saturating_duration_since(*started)));
-                if let Some(proof) = image.decode_proof {
+                if let Some(proof) = frame.image.decode_proof {
                     self.decode_samples_us.push(duration_us(proof.duration));
                 }
                 return true;
@@ -722,15 +751,12 @@ impl BusyLatencyProbe {
             *frame_stale = true;
             return false;
         }
-        if let Some(image) = current_image
-            && !forbidden_ids.is_empty()
+        if let Some(frame) = current_frame
             && selected_path == Some(target_path.as_path())
             && !selected_is_loading
+            && forbidden_ids.iter().any(|&id| frame.matches(id))
         {
-            let ids: Vec<u32> = forbidden_ids.iter().copied().collect();
-            if identify_decoded_marker(image, &ids).is_some() {
-                *frame_stale = true;
-            }
+            *frame_stale = true;
         }
         if !selected_is_loading && presented_path != Some(target_path.as_path()) {
             self.stalled_frames = self.stalled_frames.saturating_add(1);
@@ -781,8 +807,8 @@ mod tests {
 
     use super::{
         BusyLatencyConfig, BusyLatencyMode, BusyLatencyProbe, BusyProbePhase, LatencySummary,
-        MARKER_MAX_ID, WorkRendezvous, encode_marked_jpeg, identify_decoded_marker, json_escape,
-        marker_rgb_for_id, verify_decoded_marker,
+        MARKER_MAX_ID, MarkerFrame, WorkRendezvous, encode_marked_jpeg, identify_decoded_marker,
+        json_escape, marker_rgb_for_id, verify_decoded_marker,
     };
     use crate::decode::DecodedImage;
     use crate::performance::GpuAdapterReport;
@@ -793,6 +819,37 @@ mod tests {
 
     // Serialize tests that deliberately park permits on the process-global DecodeGate.
     static RENDEZVOUS_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn reduced_jpeg_checks_the_scaled_patch_and_rejects_other_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scaled.jpg");
+        std::fs::write(&path, encode_marked_jpeg(640, 480, 42).unwrap()).unwrap();
+        let loaded = DecodedImage::load_background_scaled_if_current_with_hook(
+            &path,
+            crate::decode::JpegScaleHint::for_min_long_edge(160),
+            &std::sync::atomic::AtomicU64::new(1),
+            1,
+            || {},
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(loaded.reduced_from, Some((640, 480)));
+        let frame = MarkerFrame {
+            image: &loaded.image,
+            reduced_from: loaded.reduced_from,
+        };
+        assert!(!verify_decoded_marker(frame.image, 42));
+        assert!(frame.matches(42));
+        assert!(!frame.matches(41));
+        assert!(
+            !MarkerFrame {
+                reduced_from: Some((0, 480)),
+                ..frame
+            }
+            .matches(42)
+        );
+    }
 
     #[test]
     fn marked_jpeg_round_trips_distinct_visible_markers_for_stable_ids() {
@@ -1172,7 +1229,17 @@ mod tests {
         };
         let t = |ms| started + Duration::from_millis(ms);
         let obs = |p: &mut BusyLatencyProbe, pres, sel, loading, img, ms| {
-            p.observe_presented_frame(Some(pres), Some(sel), loading, Some(img), t(ms), false)
+            p.observe_presented_frame(
+                Some(pres),
+                Some(sel),
+                loading,
+                Some(MarkerFrame {
+                    image: img,
+                    reduced_from: None,
+                }),
+                t(ms),
+                false,
+            )
         };
         assert!(!obs(&mut probe, &p_a, &p_b, true, &img_a, 1));
         assert_eq!(probe.responsiveness_samples_us.len(), 0);
@@ -1228,28 +1295,15 @@ mod tests {
     #[test]
     fn busy_probe_post_release_requires_ready_frame_and_flags_overwrites() {
         let dir = tempfile::tempdir().unwrap();
-        let p_b = dir.path().join("b.jpg");
-        let p_c = dir.path().join("c.jpg");
-        std::fs::write(&p_b, encode_marked_jpeg(128, 128, 2).unwrap()).unwrap();
-        std::fs::write(&p_c, encode_marked_jpeg(128, 128, 3).unwrap()).unwrap();
-        let img_b = DecodedImage::load(&p_b).unwrap();
-        let img_c = DecodedImage::load(&p_c).unwrap();
+        let [(p_a, _), (p_b, img_b), (p_c, img_c)] = write_test_jpegs(dir.path());
         let started = Instant::now();
-        let mut probe = BusyLatencyProbe::new(
-            BusyLatencyConfig {
-                mode: BusyLatencyMode::FastAbc,
-                cache_condition: "warmed_os_page_cache".into(),
-                initial_path: p_c.clone(),
-                initial_id: 3,
-                path_ids: HashMap::from([(p_b.clone(), 2), (p_c.clone(), 3)]),
-                navigation_indices: Vec::new(),
-                fast_abc_pairs: Vec::new(),
-                folder_switch_target: None,
-                hold_duration: Duration::from_millis(20),
-                timeout: Duration::from_secs(5),
-            },
-            started,
-        );
+        let mut probe = make_fast_abc_probe(&p_a, &p_b, &p_c, started);
+        let full = |image| {
+            Some(MarkerFrame {
+                image,
+                reduced_from: None,
+            })
+        };
         probe.phase = BusyProbePhase::VerifyingPostRelease {
             target_path: p_c.clone(),
             expected_id: 3,
@@ -1263,7 +1317,7 @@ mod tests {
             Some(&p_c),
             Some(&p_c),
             false,
-            Some(&img_c),
+            full(&img_c),
             started + Duration::from_millis(10),
             false,
         ));
@@ -1281,7 +1335,7 @@ mod tests {
             Some(&p_b),
             Some(&p_c),
             false,
-            Some(&img_b),
+            full(&img_b),
             started + Duration::from_millis(12),
             false,
         ));
@@ -1292,19 +1346,41 @@ mod tests {
             Some(&p_c),
             Some(&p_c),
             false,
-            Some(&img_b),
+            full(&img_b),
             started + Duration::from_millis(15),
             false,
         ));
         assert_eq!(probe.wrong_marker_frames, 1);
         assert_eq!(probe.stale_frames, 2);
 
+        // A correct preview can finish the visible timer, but the post-release
+        // confirmation must see the final full decode.
+        assert!(!probe.observe_presented_frame(
+            Some(&p_c),
+            Some(&p_c),
+            false,
+            Some(MarkerFrame {
+                image: &img_c,
+                reduced_from: Some((512, 512))
+            }),
+            started + Duration::from_millis(22),
+            true,
+        ));
+        assert_eq!(probe.stale_frames, 2);
+        assert!(matches!(
+            probe.phase,
+            BusyProbePhase::VerifyingPostRelease {
+                post_release_frame_seen: false,
+                ..
+            }
+        ));
+
         // Once post_release_ready is true, a clean frame marks post_release_frame_seen.
         assert!(!probe.observe_presented_frame(
             Some(&p_c),
             Some(&p_c),
             false,
-            Some(&img_c),
+            full(&img_c),
             started + Duration::from_millis(25),
             true,
         ));
@@ -1322,7 +1398,7 @@ mod tests {
             Some(&p_c),
             Some(&p_c),
             false,
-            Some(&img_c),
+            full(&img_c),
             started + Duration::from_millis(30),
             true,
         ));

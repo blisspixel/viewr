@@ -471,15 +471,15 @@ fn jpeg_filmstrip_paths() {
     baseline(321, 208, true, 1);
     if std::env::var("VIEWR_TEST_JPEG_BENCH").as_deref() == Ok("1") {
         baseline(6000, 4000, false, 6);
-        if let Some(tool) = std::env::var_os("VIEWR_TEST_JPEGTRAN") {
+        #[cfg(target_os = "linux")]
+        if std::env::var("VIEWR_TEST_JPEGTRAN").as_deref() == Ok("1") {
             // Optional local fixture preparation only. Convert the chart's
             // coefficients into real progressive scans outside the timer.
-            assert!(Path::new(&tool).is_absolute());
             let progressive = directory.path().join("progressive.jpg");
-            let status = std::process::Command::new(tool)
-                .args(["-progressive", "-outfile"])
-                .arg(&progressive)
-                .arg(&path)
+            let status = std::process::Command::new("/usr/bin/jpegtran")
+                .arg("-progressive")
+                .stdin(std::fs::File::open(&path).unwrap())
+                .stdout(std::fs::File::create_new(&progressive).unwrap())
                 .status()
                 .unwrap();
             assert!(status.success());

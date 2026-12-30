@@ -730,8 +730,8 @@ fallback. It excludes scheduling, GPU upload and display time.
 VIEWR_TEST_JPEG_BENCH=1 cargo test --release --locked -p viewr --lib jpeg_filmstrip_paths -- --nocapture
 ```
 
-Optionally set `VIEWR_TEST_JPEGTRAN` to the absolute path of a local
-`jpegtran` executable for the same command. This converts the synthetic
+On Linux with `/usr/bin/jpegtran` installed, optionally add
+`VIEWR_TEST_JPEGTRAN=1` to the same command. This converts the synthetic
 detail chart to progressive scans before timing and verifies full fallback.
 The viewer and the default tests never invoke this tool.
 

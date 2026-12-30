@@ -26,6 +26,32 @@ function Get-Sha256([string]$Path) {
     (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()
 }
 
+function Format-ReleaseLookupFailure($ErrorRecord) {
+    $statusCode = $null
+    $exception = $ErrorRecord.Exception
+    while ($null -ne $exception) {
+        if ($exception -is [Net.WebException] -and $exception.Response -is [Net.HttpWebResponse]) {
+            $statusCode = [int]([Net.HttpWebResponse]$exception.Response).StatusCode
+            break
+        }
+        $exception = $exception.InnerException
+    }
+    $message = [string]$ErrorRecord.Exception.Message
+    if ([string]::IsNullOrWhiteSpace($message)) {
+        $message = "unknown error"
+    }
+    # Never echo credentials if a transport library embeds them in the message.
+    $message = [regex]::Replace(
+        $message,
+        '(?i)\b(Bearer|token|Authorization)\s+\S+',
+        '$1 [redacted]'
+    )
+    if ($null -ne $statusCode) {
+        return "HTTP $statusCode: $message"
+    }
+    return $message
+}
+
 function Invoke-HttpsRequest {
     param(
         [Parameter(Mandatory = $true)][string]$Uri,
@@ -427,6 +453,15 @@ $headers = @{
     "User-Agent" = "viewr-installer"
     "X-GitHub-Api-Version" = "2022-11-28"
 }
+# CI and maintainers may set GITHUB_TOKEN or GH_TOKEN so release lookups use the
+# authenticated GitHub API quota. Tokens are never printed.
+$apiToken = $env:GITHUB_TOKEN
+if ([string]::IsNullOrWhiteSpace($apiToken)) {
+    $apiToken = $env:GH_TOKEN
+}
+if (-not [string]::IsNullOrWhiteSpace($apiToken)) {
+    $headers["Authorization"] = "Bearer $apiToken"
+}
 
 # Maintainers and CI pass -LocalRelease, or set VIEWR_LOCAL_RELEASE, to an absolute
 # directory that already holds one verified archive and its sidecar. Checksum,
@@ -477,7 +512,8 @@ else {
         $release = $releaseJson | ConvertFrom-Json
     }
     catch {
-        Stop-Install "could not resolve the selected official GitHub release"
+        $detail = Format-ReleaseLookupFailure $_
+        Stop-Install "could not resolve the selected official GitHub release ($detail)"
     }
 
     $tag = [string]$release.tag_name

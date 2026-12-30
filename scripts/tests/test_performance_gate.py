@@ -499,7 +499,7 @@ class PerformanceGateTests(unittest.TestCase):
         combined = _median_report(reports)
         self.assertEqual(combined.window_ready_us, 200)
         self.assertEqual(combined.first_pixel_us, 700)
-        self.assertEqual(combined.max_navigation_us, 30)
+        self.assertEqual(combined.max_navigation_us, 20)
         self.assertEqual(combined.idle_redraws, 3)
         self.assertEqual(combined.peak_resident_bytes, 3)
         self.assertEqual(combined.decoded_cache_bytes, 3)

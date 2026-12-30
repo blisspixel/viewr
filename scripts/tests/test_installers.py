@@ -768,6 +768,24 @@ class WindowsInstallerContractTests(unittest.TestCase):
         self.assertIn("$extractedBytes += [int64]$read", ps1)
         self.assertIn("$extractedBytes -gt $maxUncompressedBytes", ps1)
 
+    def test_windows_release_lookup_surfaces_status_and_accepts_job_token(
+        self,
+    ) -> None:
+        ps1 = (REPOSITORY_ROOT / "install.ps1").read_text(encoding="utf-8")
+        self.assertIn("function Format-ReleaseLookupFailure", ps1)
+        self.assertIn("HTTP $statusCode:", ps1)
+        self.assertIn('$headers["Authorization"] = "Bearer $apiToken"', ps1)
+        self.assertIn("$env:GITHUB_TOKEN", ps1)
+        self.assertIn("$env:GH_TOKEN", ps1)
+        self.assertIn(
+            'Stop-Install "could not resolve the selected official GitHub release ($detail)"',
+            ps1,
+        )
+        self.assertNotIn(
+            'Stop-Install "could not resolve the selected official GitHub release"',
+            ps1,
+        )
+
     def test_unix_installer_hardens_ifs_staging_and_stored_zip_check(self) -> None:
         sh = INSTALLER.read_text(encoding="utf-8")
         self.assertIn("IFS=$(printf ' \\t\\nx')", sh)

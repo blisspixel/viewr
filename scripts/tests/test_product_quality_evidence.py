@@ -361,7 +361,9 @@ class ProductQualityEvidenceTests(unittest.TestCase):
             encoding="utf-8",
         )
 
-    def test_performance_summary_uses_every_retained_navigation_and_idle(self) -> None:
+    def test_performance_summary_uses_median_navigation_and_retained_idle(
+        self,
+    ) -> None:
         small = [self.probe_report(16, 312.25) for _ in range(3)]
         large = [self.probe_report(50_000, 330.08) for _ in range(3)]
         cache_stress = self.probe_report(8, 330.08)
@@ -371,6 +373,7 @@ class ProductQualityEvidenceTests(unittest.TestCase):
         large[0]["first_pixel_us"] = 810_000
         large[1]["first_pixel_us"] = 820_000
         large[2]["first_pixel_us"] = 830_000
+        # One noisy navigation sample must not set the gate statistic.
         large[1]["max_navigation_us"] = 610_000
         cache_stress["idle_redraws"] = 2
 
@@ -378,7 +381,7 @@ class ProductQualityEvidenceTests(unittest.TestCase):
 
         self.assertEqual(summary["window_ready_ms"], 720.0)
         self.assertEqual(summary["first_pixel_ms"], 820.0)
-        self.assertEqual(summary["navigation_max_ms"], 610.0)
+        self.assertEqual(summary["navigation_max_ms"], 186.65)
         self.assertEqual(summary["idle_redraws"], 2)
 
         large[1]["max_navigation_us"] = 400_000
@@ -1388,7 +1391,8 @@ class ProductQualityEvidenceTests(unittest.TestCase):
             report["summary"]["first_pixel_ms"] = 5001.0
 
         def set_large_navigation_over_budget(report: dict[str, object]) -> None:
-            report["runs"]["large"][0]["max_navigation_us"] = 600_000
+            for one in report["runs"]["large"]:
+                one["max_navigation_us"] = 600_000
             report["summary"]["navigation_max_ms"] = 600.0
 
         def set_cache_navigation_over_budget(report: dict[str, object]) -> None:

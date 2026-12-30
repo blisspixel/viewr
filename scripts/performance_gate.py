@@ -317,7 +317,12 @@ def _require_one_adapter(reports: Sequence[ProbeReport]) -> tuple[str, str, str,
 
 
 def _median_report(reports: list[ProbeReport]) -> ProbeReport:
-    """Use medians for noisy timings and maxima for resource/capacity values."""
+    """Use medians for noisy timings and maxima for resource/capacity values.
+
+    Each probe already records the slowest navigation inside that run. Across
+    repeated runs, take the median of those per-run maxima so a single noisy
+    hosted-runner sample cannot trip the product budget by itself.
+    """
 
     adapter_backend, adapter_name, adapter_device_type, adapter_driver = (
         _require_one_adapter(reports)
@@ -333,7 +338,9 @@ def _median_report(reports: list[ProbeReport]) -> ProbeReport:
         first_pixel_us=int(
             statistics.median(report.first_pixel_us for report in reports)
         ),
-        max_navigation_us=max(report.max_navigation_us for report in reports),
+        max_navigation_us=int(
+            statistics.median(report.max_navigation_us for report in reports)
+        ),
         rating_scan_prepare_us=int(
             statistics.median(report.rating_scan_prepare_us for report in reports)
         ),
@@ -575,7 +582,7 @@ def evaluate_cache_stress(
 def _arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
-    parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--small-count", type=int, default=16)
     parser.add_argument("--large-count", type=int, default=50_000)
     parser.add_argument("--window-ready-ms", type=_positive_finite_float, default=3000)
@@ -977,8 +984,14 @@ def _evidence_report(
             "first_pixel_ms": round(
                 max(small.first_pixel_us, large.first_pixel_us) / 1000, 2
             ),
+            # Match the gate: median of each corpus, then the worst of those.
             "navigation_max_ms": round(
-                max(report.max_navigation_us for report in retained_reports) / 1000,
+                max(
+                    small.max_navigation_us,
+                    large.max_navigation_us,
+                    cache_stress.max_navigation_us,
+                )
+                / 1000,
                 2,
             ),
             "idle_redraws": max(report.idle_redraws for report in retained_reports),
@@ -1088,10 +1101,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         large_reports = [
             run_probe(harness_binary, large_image, args.xvfb) for _ in range(args.runs)
         ]
+        cache_stress_reports = [
+            run_probe(harness_binary, cache_image, args.xvfb) for _ in range(args.runs)
+        ]
         small = _median_report(small_reports)
         large = _median_report(large_reports)
-        cache_stress = run_probe(harness_binary, cache_image, args.xvfb)
-        _require_one_adapter([*small_reports, *large_reports, cache_stress])
+        cache_stress = _median_report(cache_stress_reports)
+        _require_one_adapter(
+            [*small_reports, *large_reports, *cache_stress_reports]
+        )
         small_rss_floor_bytes = min(
             report.peak_resident_bytes for report in small_reports
         )

@@ -203,7 +203,7 @@ Four version states must not be conflated:
    currently v0.8.14.
 2. **Workspace version:** the semantic version compiled into `viewr`, used in
    archive names, and recorded in `Cargo.toml` and `Cargo.lock`. It is currently
-   `0.8.15`, the D-Bus and viewer candidate.
+   `0.8.15`, verified candidate and tag-ready.
    Previously `0.8.14`, published Trash and print patch.
    Before that came `0.8.13`, published D-Bus and display patch.
    Before that came `0.8.12`, published culling and print patch.
@@ -2317,6 +2317,33 @@ The public Linux x86-64 viewer executable matched the candidate SHA-256
 It reported `viewr 0.8.14` and passed `viewr doctor`, including bounded worker
 IPC and a 64x48 PNG decode in 0.13 ms. The archives include the final public
 documentation. Platform signing and native acceptance remain open.
+
+### v0.8.15 candidate
+
+[Main CI](https://github.com/blisspixel/viewr/actions/runs/52803812947),
+[fuzz](https://github.com/blisspixel/viewr/actions/runs/52803812784) and
+[CodeQL](https://github.com/blisspixel/viewr/actions/runs/52803812982) passed on
+`60643f1173c82a5377de452443735e1952407868`.
+The non-publishing [candidate run 52806010924](https://github.com/blisspixel/viewr/actions/runs/52806010924)
+built five portable archives. Local checks verified the entire set,
+the manifests, checksum sidecars and 44 synthetic fixture entries.
+
+| Target | SHA-256 |
+| --- | --- |
+| aarch64-apple-darwin | `b04b9b4ff519e7dcdde68ea3d579437eed1a4ded6593f9c1e06ebfcbcb3c7e4e` |
+| aarch64-unknown-linux-gnu | `16bea13e0f6c26a1359d1e5ae47840849addcda48c3b0caf27705284d5aa8b7f` |
+| x86_64-apple-darwin | `d903cfaafae0ac8bb79d64f38e57c31fcc7ed0bb44dd5dffd43cf07a19ccc33e` |
+| x86_64-pc-windows-msvc | `39b630d928e013fa127a0ab982408b000f65660ad40d16e7ddeac68c743b6411` |
+| x86_64-unknown-linux-gnu | `ec68a3268a63818a18709d361cb59a16e551754e96723fd936cad69a1efa82f8` |
+| Fixture manifest | `da30ff646d030092c4f1e31ce28933ee1a25925e330b51ffd4fb1d9ddb83e2a6` |
+
+The extracted Linux x86-64 viewer reported `viewr 0.8.15` and passed
+`viewr doctor`, including bounded worker IPC and in-memory PNG decode.
+The default GUI gate on that binary passed under 1280 x 800 Xvfb with
+software Vulkan. First pixel took 146.24 ms. Worst navigation was 65.44 ms
+in the small folder, 75.57 ms across 50,000 files and 122.37 ms in cache
+stress. Idle redraws were zero. Native desktop, physical display, print
+and screen-reader checks remain open.
 
 ## Current limits
 

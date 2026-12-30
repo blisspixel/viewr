@@ -19,11 +19,11 @@ Two rules hold across every phase:
 | Item | State |
 | --- | --- |
 | Published install target | Immutable [v0.8.14](https://github.com/blisspixel/viewr/releases/tag/v0.8.14) with [volume-local Trash and Undo](DESIGN.md#volume-local-trash), single-image removal after a full frame, print transparency and Windows print corrections |
-| Workspace version | `0.8.15`, [D-Bus and viewer candidate](releases/v0.8.15.md) |
+| Workspace version | `0.8.15`, verified candidate and tag-ready |
 | Source after that tag | Linux builds use zbus 6.11.0 for [RUSTSEC-2026-0740](https://rustsec.org/advisories/RUSTSEC-2026-0740). The patch also covers Compare focus and zoom, rating refresh, print alignment, JPEG preview sizing, decoder cancellation, [on-demand RAW pairing](PERFORMANCE.md#raw--jpeg-indexing-in-large-folders) and [backlog checks](PERFORMANCE.md#linux-culling-with-delayed-trash-moves). |
 | Active milestone | **v0.9.0** desktop validation on representative hardware, including assistive technology, installation, rollback and sandbox checks |
 | Next version update | Advance to v0.9.0 in a reviewed change before collecting evidence on the frozen candidate |
-| Next tag allowed | **v0.8.15** after verification of the candidate and final tag commit. The v0.9.0 gates remain open. |
+| Next tag allowed | **v0.8.15** after CI, fuzz and CodeQL pass on the tag commit. The v0.9.0 gates remain open. |
 | Later tags | Blocked until every earlier minor gate is closed |
 
 Phases 0 through 5 and Phase 7 are complete for their local repository scope.

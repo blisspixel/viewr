@@ -43,17 +43,17 @@ composition guides and straighten, and Print Preview with soft-proofing, see
 
 ## Install
 
-v0.8.14 is the preview described here. Its portable archives are checksummed and
+v0.8.15 is the preview described here. Its portable archives are checksummed and
 attested, but they are not Authenticode-signed on Windows or notarized on macOS.
 Normal operating-system trust warnings may appear; do not disable platform
 security controls to launch viewr. The representative-hardware and
 assistive-technology matrices remain open and are recorded in the
-[v0.8.14 release notes](docs/releases/v0.8.14.md).
+[v0.8.15 release notes](docs/releases/v0.8.15.md).
 
 ### Windows 10 or 11 (x64)
 
 ```powershell
-irm https://github.com/blisspixel/viewr/releases/download/v0.8.14/install.ps1 | iex
+irm https://github.com/blisspixel/viewr/releases/download/v0.8.15/install.ps1 | iex
 ```
 
 Installs per-user under `%LOCALAPPDATA%\Programs\viewr`, adds it to your user
@@ -63,17 +63,17 @@ services.
 ### macOS or Linux
 
 ```sh
-curl -fsSL https://github.com/blisspixel/viewr/releases/download/v0.8.14/install.sh | sh
+curl -fsSL https://github.com/blisspixel/viewr/releases/download/v0.8.15/install.sh | sh
 ```
 
 Installs under `~/.local` on Apple Silicon macOS, Intel macOS, and x86-64 and
 ARM64 glibc Linux (built on Ubuntu 24.04; measured GLIBC floor is 2.39, using
 desktop ID `io.github.blisspixel.viewr`).
 
-Each command uses an immutable v0.8.14 installer. It verifies the archive's
+Each command uses an immutable v0.8.15 installer. It verifies the archive's
 SHA-256 sidecar and internal per-file manifest before installing the newest
 stable release (pin with
-`VIEWR_VERSION=0.8.14` or `-Version 0.8.14`). For review-first install, manual
+`VIEWR_VERSION=0.8.15` or `-Version 0.8.15`). For review-first install, manual
 verification, `viewr update`, file associations, uninstall, Linux identity
 migration, or building from source, see [Installing viewr](docs/INSTALL.md).
 
@@ -151,20 +151,17 @@ sockets and network activity on Linux, macOS, and Windows are in
 
 ## Project status
 
-v0.8.14 is the current preview. It checks the volume before moving a
-photo to Trash and waits for a full image frame before accepting Delete
-in single-image view. [Opt-in culling measurements](docs/PERFORMANCE.md#whole-loop-rehearsal)
-separate the first frame, full decode and Trash completion. Print Preview
-now composites transparency over white paper. Windows print tiles share
-pixel edges and exact-size printing requires confirmed 100% scaling.
+v0.8.15 is the tag-ready preview. **Linux users should update** for the
+[local D-Bus security fix](https://rustsec.org/advisories/RUSTSEC-2026-0740).
+Desktop accessibility and portal requests now use zbus 6.11.0.
 
-**Linux users** should build from current source for the
-[zbus advisory fix](https://rustsec.org/advisories/RUSTSEC-2026-0740).
-The v0.8.14 Linux archives still include zbus 6.9.0. The source build uses
-6.11.0 for desktop accessibility and portal requests.
+Large folders skip RAW + JPEG indexing until you turn pairing on.
+Folder scans refresh ratings for changed photos. Compare keeps focus
+on the same photo after a reorder, and Print Preview preserves dimensions
+when you switch units.
 
-See the [v0.8.13 notes](docs/releases/v0.8.13.md) for the Linux D-Bus
-security update and display profile fixes.
+See the [v0.8.14 notes](docs/releases/v0.8.14.md) for volume-local Trash,
+single-image Delete safeguards and print corrections.
 
 The [desktop acceptance plan](docs/ACCEPTANCE-PLAN.md) groups tests by machine
 and lists the open engineering decisions.

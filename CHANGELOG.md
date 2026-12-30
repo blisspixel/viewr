@@ -5,6 +5,8 @@ and organized by user-visible concern.
 
 ## Unreleased
 
+## 0.8.15 - 2026-12-30
+
 - Skip RAW + JPEG indexing when pairing is off. Opening, sorting and
   updating large folders do less work. Turning pairing on builds the
   index from the current files.

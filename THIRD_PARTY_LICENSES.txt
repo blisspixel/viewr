@@ -6491,9 +6491,9 @@ used_by:
   syn 2.0.119
   syn 3.0.10
   thiserror-impl 1.0.69
-  thiserror-impl 2.0.24
+  thiserror-impl 2.0.26
   thiserror 1.0.69
-  thiserror 2.0.24
+  thiserror 2.0.26
   type-map 0.5.1
   unicode-ident 1.0.27
   usvg 0.51.0

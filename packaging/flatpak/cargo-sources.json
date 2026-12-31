@@ -5098,14 +5098,14 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/thiserror/thiserror-2.0.24.crate",
-    "sha256": "c21300cb2a837045128c2d4c73955e9e85128ad08d789c1b41c24ee1b116d8d6",
-    "dest": "cargo/vendor/thiserror-2.0.24"
+    "url": "https://static.crates.io/crates/thiserror/thiserror-2.0.26.crate",
+    "sha256": "eed097e7ea265c0cc610729d5a2542355ca5767d9611d32047dd348bb81eb622",
+    "dest": "cargo/vendor/thiserror-2.0.26"
   },
   {
     "type": "inline",
-    "contents": "{\"package\": \"c21300cb2a837045128c2d4c73955e9e85128ad08d789c1b41c24ee1b116d8d6\", \"files\": {}}",
-    "dest": "cargo/vendor/thiserror-2.0.24",
+    "contents": "{\"package\": \"eed097e7ea265c0cc610729d5a2542355ca5767d9611d32047dd348bb81eb622\", \"files\": {}}",
+    "dest": "cargo/vendor/thiserror-2.0.26",
     "dest-filename": ".cargo-checksum.json"
   },
   {
@@ -5124,14 +5124,14 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/thiserror-impl/thiserror-impl-2.0.24.crate",
-    "sha256": "a34eeede7ab47a68da2c8682932c532f95f05d48040854615b1abea0beb3f2a1",
-    "dest": "cargo/vendor/thiserror-impl-2.0.24"
+    "url": "https://static.crates.io/crates/thiserror-impl/thiserror-impl-2.0.26.crate",
+    "sha256": "9123361536d497a5b4cf8fec9ff0206aeeb0279cf109811f238a64a956fa8e16",
+    "dest": "cargo/vendor/thiserror-impl-2.0.26"
   },
   {
     "type": "inline",
-    "contents": "{\"package\": \"a34eeede7ab47a68da2c8682932c532f95f05d48040854615b1abea0beb3f2a1\", \"files\": {}}",
-    "dest": "cargo/vendor/thiserror-impl-2.0.24",
+    "contents": "{\"package\": \"9123361536d497a5b4cf8fec9ff0206aeeb0279cf109811f238a64a956fa8e16\", \"files\": {}}",
+    "dest": "cargo/vendor/thiserror-impl-2.0.26",
     "dest-filename": ".cargo-checksum.json"
   },
   {
